@@ -35,7 +35,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.3` and `--version 0.7.0-beta.3` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.4` and `--version 0.7.0-beta.4` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
@@ -59,7 +59,7 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.7.0-beta.3` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.7.0-beta.4` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
 installer's `--version` flag; the CLI itself has six verbs and no flag that prints a version.
 
