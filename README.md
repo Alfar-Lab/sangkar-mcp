@@ -18,9 +18,8 @@ one.
 - **macOS and Windows have no native build.** Both stay on the last TypeScript release,
   `sangkar-mcp@0.6.0-beta.1` — still on the registry, unmaintained. The installer refuses every other
   target — macOS, Windows, arm64, 32-bit and musl — with one line naming the platform it supports.
-- Installing creates no database. The first run writes one settings file, `<home>/config.json` beside
-  the registry, and nothing else outside the installation's own home. Reading a graph needs no network,
-  no server and no index step: the daemon keeps it fresh, the server only reads.
+- Reading an existing graph needs no network, daemon or index step: the daemon keeps it fresh,
+  the server only reads.
 
 ### Install
 
@@ -38,12 +37,27 @@ skips pre-releases and every release so far is one.
 |---|---|
 | `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.3` and `--version 0.7.0-beta.3` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
-| `--dry-run` | print the version, the URL and the destination, then stop |
-| `--uninstall` | remove `$HOME/.local/bin/sangkar`, or `DIR/sangkar` under `--bin-dir` |
+| `--no-service` | install only the binary; leave any existing service unchanged |
+| `--dry-run` | print the version, URL, destination and service plan without changing anything |
+| `--uninstall` | stop and remove the installer-managed service for that binary, then remove the binary; keep settings, graphs and user lingering |
 | `-h`, `--help` | usage |
 
 The script supports Linux x86_64 with glibc 2.35 or newer and refuses every other target with one
 line naming what is supported. It prints the `export PATH=` line when `~/.local/bin` is not on `PATH`.
+
+Run the installer as your normal user, not with `sudo`. With a systemd user manager, the
+installer enables `sangkar.service` and starts the daemon in the background. It also tries to
+turn on user lingering so the service starts after reboot **before login** and stays up after
+logout. If the system denies lingering, the enabled service starts at login; a warning explains
+how to enable boot startup. If the user manager is unavailable, the installer exits nonzero but
+keeps the binary. Rerun it from a systemd user session to enable the service, or use `--no-service`
+for a binary-only install. Rerunning also adds the service to an existing installation.
+
+```sh
+systemctl --user status sangkar.service
+journalctl --user -u sangkar.service
+sangkar daemon status
+```
 
 `0.7.0-beta.3` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
@@ -106,7 +120,7 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/sangkar/
   config.json    this installation's defaults, created on the first run
   sangkar.json   the registry of registered trees
   daemon.pid     the daemon's singleton lock
-  daemon.log     the running daemon's log
+  daemon.log     detached daemon log (`sangkar daemon start`); systemd service logs go to the journal
 ```
 
 And, per tree:
@@ -222,7 +236,8 @@ A tree is watched only once it is registered, and registration leaves the tree u
 
 ```sh
 sangkar repo add .            # register this tree in ${XDG_CONFIG_HOME:-$HOME/.config}/sangkar/sangkar.json
-sangkar daemon start          # one process: a watcher per registered repo, plus the report server
+# Only if no systemd service manages Sangkar:
+sangkar daemon start          # manual background daemon for this boot only
 sangkar telemetry --serve     # that server's page: every registered repo, on 127.0.0.1:7317
 ```
 

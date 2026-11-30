@@ -1,6 +1,5 @@
 #!/bin/sh
-# Install the sangkar release binary: download the release tarball, check it against the release's
-# SHA256SUMS, and put one binary in ~/.local/bin. This is the only installation path.
+# Install the verified Sangkar release binary and, by default, its systemd user service.
 #
 #   curl -fsSL https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh | sh
 #
@@ -18,6 +17,9 @@ version=""
 bin_dir=""
 dry_run=0
 uninstall=0
+service=1
+unit_name=sangkar.service
+unit_marker='# Managed by the Sangkar installer.'
 
 usage() {
   cat <<'EOF'
@@ -25,17 +27,99 @@ usage: install.sh [options]
 
   --version V     release to install, with or without the leading v (default: the newest)
   --bin-dir DIR   directory for the binary (default: $HOME/.local/bin)
-  --uninstall     remove DIR/sangkar, if it is there
-  --dry-run       print the version, the URL and the destination, then stop
+  --no-service    install only the binary; leave any existing service unchanged
+  --uninstall     remove the matching installer-managed service and binary
+  --dry-run       print the plan without changing anything
   -h, --help      this text
 
 Only one platform is built: Linux x86_64 with glibc 2.35 or newer.
 EOF
 }
 
-die() {
-  printf 'install.sh: %s\n' "$1" >&2
-  exit 1
+warn() { printf 'install.sh: %s\n' "$1" >&2; }
+die() { warn "$1"; exit 1; }
+
+absolute() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$cwd" "$1" ;;
+  esac
+}
+
+unit_escape() { printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g'; }
+
+managed_unit() {
+  [ ! -L "$unit" ] && [ -f "$unit" ] && grep -Fxq -- "$unit_marker" "$unit"
+}
+
+enable_service() {
+  uid=$(id -u)
+  [ "$uid" != 0 ] || { warn 'binary installed; run the installer as your normal user to enable the service'; return 1; }
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    warn 'binary installed; systemd user manager unavailable. Rerun from a user login session, or use --no-service'
+    return 1
+  fi
+  if [ -e "$unit" ] || [ -L "$unit" ]; then
+    managed_unit || { warn "binary installed; leaving existing $unit unchanged"; return 1; }
+  fi
+  # Keep the service on the same registry as the shell, including installs with a custom home.
+  case "$dest$registry" in
+    *'
+'*|*"$(printf '\r')"*) warn 'binary installed; line breaks in paths prevent service setup'; return 1 ;;
+  esac
+  escaped_home=$(unit_escape "$registry")
+  mkdir -p "${unit%/*}" && unit_tmp=$(mktemp "${unit%/*}/.sangkar.service.XXXXXX") || return 1
+  if ! (printf '%s\n' "$unit_marker"; cat <<EOF
+[Unit]
+Description=Sangkar auto-indexing
+
+[Service]
+Type=exec
+ExecStart="$escaped_dest" daemon run
+Environment="SANGKAR_HOME=$escaped_home"
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+EOF
+  ) > "$unit_tmp" || ! chmod 644 "$unit_tmp" || ! mv -fT "$unit_tmp" "$unit"; then
+    rm -f "$unit_tmp"
+    warn "binary installed; cannot write $unit"
+    return 1
+  fi
+  if ! systemctl --user daemon-reload || ! systemctl --user enable "$unit"; then
+    warn 'binary installed; could not enable sangkar.service'
+    return 1
+  fi
+  # A detached daemon already owns the same lock; let systemd take over on upgrade.
+  if ! systemctl --user is-active --quiet "$unit_name" && SANGKAR_HOME="$registry" "$dest" daemon status >/dev/null 2>&1; then
+    if ! SANGKAR_HOME="$registry" "$dest" daemon stop; then
+      warn 'binary installed; could not stop the existing daemon for systemd takeover'
+      return 1
+    fi
+  fi
+  if ! systemctl --user restart "$unit_name"; then
+    warn 'service enabled but could not start; check journalctl --user -u sangkar.service'
+    return 1
+  fi
+  printf 'enabled and started %s\n' "$unit_name"
+  if [ "$(loginctl show-user "$uid" --property=Linger --value 2>/dev/null)" != yes ] &&
+     ! loginctl --no-ask-password enable-linger "$uid"; then
+    warn 'could not enable lingering; service starts at login. For boot before login, run: loginctl enable-linger "$(id -u)"'
+  fi
+}
+
+remove_service() {
+  if managed_unit && grep -Fxq -- "ExecStart=\"$escaped_dest\" daemon run" "$unit"; then
+    if [ "$dry_run" = 1 ]; then
+      printf 'would stop and remove %s\n' "$unit"
+      return
+    fi
+    systemctl --user disable --now "$unit_name" || die "cannot disable $unit_name; service and binary kept. Rerun from a session with access to the systemd user manager"
+    rm -f "$unit" || die "cannot remove $unit; binary kept"
+    systemctl --user daemon-reload || warn 'could not reload the systemd user manager'
+  fi
 }
 
 while [ $# -gt 0 ]; do
@@ -43,6 +127,7 @@ while [ $# -gt 0 ]; do
     --version) [ $# -ge 2 ] || die "--version needs a value (try --help)"; version="${2#v}"; shift 2 ;;
     --bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a value (try --help)"; bin_dir="$2"; shift 2 ;;
     --uninstall) uninstall=1; shift ;;
+    --no-service) service=0; shift ;;
     --dry-run) dry_run=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -57,9 +142,21 @@ fi
 while [ "$bin_dir" != / ] && [ "${bin_dir%/}" != "$bin_dir" ]; do
   bin_dir=${bin_dir%/}
 done
-dest="$bin_dir/sangkar"
+dest="${bin_dir%/}/sangkar"
+cwd=$(pwd -P) || die 'cannot determine working directory'
+if [ -n "${HOME:-}" ]; then
+  config_dir=$(absolute "${XDG_CONFIG_HOME:-$HOME/.config}")
+  unit="$config_dir/systemd/user/$unit_name"
+  case "${SANGKAR_HOME:-}" in
+    '') registry="$config_dir/sangkar" ;;
+    '~/'*) registry=$(absolute "$HOME/${SANGKAR_HOME#\~/}") ;;
+    *) registry=$(absolute "$SANGKAR_HOME") ;;
+  esac
+fi
+escaped_dest=$(unit_escape "$(absolute "$dest")")
 
 if [ "$uninstall" = 1 ]; then
+  [ -z "${unit:-}" ] || remove_service
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$dry_run" = 1 ]; then
       printf 'would remove %s\n' "$dest"
@@ -132,6 +229,11 @@ if [ "$dry_run" = 1 ]; then
   printf 'version: %s\n' "$version"
   printf 'url: %s\n' "$tarball_url"
   printf 'dest: %s\n' "$dest"
+  if [ "$service" = 1 ] && [ -n "${unit:-}" ]; then
+    printf 'service: enable and start %s; enable user lingering for boot\n' "$unit"
+  else
+    printf 'service: unchanged\n'
+  fi
   exit 0
 fi
 
@@ -173,6 +275,10 @@ mkdir -p "$bin_dir" || die "cannot create $bin_dir"
 install -m 755 "$tmp/sangkar" "$dest" || die "cannot install $dest"
 
 printf 'installed %s (sangkar %s)\n' "$dest" "$version"
+if [ "$service" = 1 ]; then
+  [ -n "${unit:-}" ] || die 'binary installed; HOME not set, service not configured'
+  enable_service || die 'service setup incomplete; the binary can still be used directly'
+fi
 printf "next: run 'sangkar index' in a repository to build its graph, or 'sangkar status' to see what\n"
 printf 'is indexed already.\n'
 

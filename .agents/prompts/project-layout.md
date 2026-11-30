@@ -121,8 +121,8 @@ rust/tests/parity/fixtures/         three checked-in repositories to index: poly
 rust/tests/golden/                  the oracle: 19 envelopes per fixture (57), plus census/ and reader/ dumps
 rust/tests/vectors/                 the cursor vectors the kernel is pinned to and the recorded MCP session
                                     the binary replays end to end
-install.sh                          the installer the canonical URL serves: newest release (pre-releases
-                                    included), sha256 verified, one binary into a `--bin-dir`
+install.sh                          verified release install plus systemd user service by default
+scripts/test-install.sh             installer checks with a local release and simulated user manager
 scripts/parity/                     the TypeScript harness that captured the goldens — it cannot run now
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
                                     so a tool's arguments, defaults or budget ceilings move here in the same commit

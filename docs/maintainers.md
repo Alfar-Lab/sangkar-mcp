@@ -51,7 +51,8 @@ keeps working after every release. Pointing users at a tagged copy would freeze 
 
 `install.sh` at the repository root is the only install path for the binary. It needs a POSIX shell,
 `uname`, `getconf` and `tar`, a downloader (`curl` or `wget`) and a sha256 tool (`sha256sum` or
-`shasum`), and it writes one file: the binary in `$HOME/.local/bin`, or in `--bin-dir DIR`.
+`shasum`). It installs the binary in `$HOME/.local/bin` or `--bin-dir DIR`, then configures a systemd
+user unit by default. `--no-service` installs only the binary.
 
 **It resolves the newest release, pre-releases included.** The default version comes from
 `https://api.github.com/repos/Alfar-Lab/sangkar-mcp/releases?per_page=1`, taking the first `tag_name`.
@@ -71,8 +72,16 @@ musl all have no build to download. The platform check runs before any network c
 anything is written, so the only side effect of a refusal is the exit status. The `export PATH=` line
 is printed when the destination directory is not on `PATH`.
 
-`sh -n install.sh` parses the script without running it, and CI gates on that same check: a shell
-syntax error is caught before it can be the command a user pipes into `sh`.
+**The user manager owns the daemon.** The installer generates `sangkar.service` under the user's systemd
+config directory, points it at the installed binary and the invoking shell's Sangkar registry, then
+enables and starts it. systemd runs `sangkar daemon run` directly and captures logs in the user journal.
+If allowed, `loginctl` enables lingering so the service runs before login. If lingering is denied,
+the installer warns and the service starts at login. Other service setup failures return nonzero
+and leave the verified binary usable. Uninstall removes only a matching installer-managed
+unit and binary; lingering is account-wide and may be needed by other services, so it is not disabled.
+
+CI runs `sh -n install.sh` and `sh scripts/test-install.sh`. The latter uses a local release fixture and
+simulated systemd commands, with no network or changes to the host's user manager.
 
 ## npm is retired
 
@@ -110,6 +119,7 @@ Asset shape, when a change touches packaging — the installer and the workflow 
 
 ```sh
 sh -n install.sh                        # the script parses; CI runs this too
+sh scripts/test-install.sh              # fixture-based release and user service checks
 cd rust
 cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu
 mkdir -p ../dist && cp target/x86_64-unknown-linux-gnu/release/sangkar ../dist/sangkar
