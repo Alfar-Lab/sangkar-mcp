@@ -36,7 +36,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.2` and `--version 0.7.0-beta.2` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.3` and `--version 0.7.0-beta.3` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--dry-run` | print the version, the URL and the destination, then stop |
 | `--uninstall` | remove `$HOME/.local/bin/sangkar`, or `DIR/sangkar` under `--bin-dir` |
@@ -45,7 +45,7 @@ skips pre-releases and every release so far is one.
 The script supports Linux x86_64 with glibc 2.35 or newer and refuses every other target with one
 line naming what is supported. It prints the `export PATH=` line when `~/.local/bin` is not on `PATH`.
 
-`0.7.0-beta.2` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.7.0-beta.3` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
 installer's `--version` flag; the CLI itself has six verbs and no flag that prints a version.
 
@@ -154,11 +154,11 @@ edited by hand afterwards:
 |---|---|
 | `watch` | whether the daemon watches a registered tree that has no `watch` of its own; `false` reports it `skipped` |
 | `watch_interval` | that tree's poll period in milliseconds, clamped to 1000–300000 |
-| `telemetry` | the installation's consent switch: `false` disables usage recording for every repository |
+| `telemetry` | whether to record usage when the selected repository has no `telemetry` setting |
 | `daemon.host` / `daemon.port` | what `sangkar daemon run` and `sangkar telemetry --serve` bind when the flag is absent, so `daemon start` and the foreground run agree; loopback only, `0` asks the kernel for a port |
 | `budgets.default_tokens` / `budgets.max_tokens` | the fallback per-call budget and the ceiling above which a call is refused `budget_too_large`; `default_tokens` is clamped to `max_tokens`, and `max_tokens` can only lower the hard 32000 ceiling |
 
-A repository's own `<repo>/.sangkar/config.json` narrows these three repository keys for that tree —
+A repository's own `<repo>/.sangkar/config.json` overrides these three keys for that tree —
 `watch`, `watch_interval`, `telemetry` — and `sangkar repo config <path>` writes it. A missing or
 malformed key takes the machine value, never a silently invented one; a tree with no file at all is
 the normal state and falls back without a word, and `status` reports which file it read as
@@ -173,7 +173,12 @@ Three settings the process environment decides, so they outrank the file:
 |---|---|---|
 | `SANGKAR_CURSOR_KEY` | empty | HMAC key for pagination cursors, 32 bytes or more; when unset the process generates its own key, so cursors do not survive across invocations — set it to share cursors between processes |
 | `SANGKAR_HOME` | `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar` | the machine-level home, holding `config.json` (the defaults above), `sangkar.json` (the registry), `daemon.pid` and `daemon.log`; an empty value counts as unset |
-| `SANGKAR_TELEMETRY` | the file's `telemetry` | usage records under `<dataDir>/telemetry/`, on by default and local only; the exact value `off` disables them, an empty or any other value enables them, and when off no file and no directory is created |
+| `SANGKAR_TELEMETRY` | the selected repo's `telemetry`, then the global default | exact value `off` disables recording for all repos; any other set value enables the fallback for repos without their own setting |
+
+Completed CLI tool calls, `sangkar index`, and MCP tool calls append one record to the selected
+repo's `<dataDir>/telemetry/YYYY-MM-DD.jsonl` when enabled. Only argument names are recorded, not
+values. `sangkar telemetry` writes `<dataDir>/telemetry/report.html`; it reads both current execution
+records and older logs. No records are uploaded.
 
 Maintainer detail — how a release is cut, what its GitHub Release carries, how the root `install.sh`
 installs it, and the check list to run before a tag — is in [docs/maintainers.md](docs/maintainers.md).
