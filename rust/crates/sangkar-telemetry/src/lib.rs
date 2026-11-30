@@ -1,3 +1,4 @@
+pub mod execution;
 pub mod for_repo;
 pub mod html;
 pub mod html_multi;

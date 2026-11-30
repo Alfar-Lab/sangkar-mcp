@@ -84,15 +84,16 @@ rust/crates/sangkar-index/          the writer — runs in a spawned process, ne
   rust/crates/sangkar-index/src/watch.rs         debounced polling that decides *when* a run is due
 
 rust/crates/sangkar-telemetry/      usage records and the offline report; depends on core and nothing else
-  rust/crates/sangkar-telemetry/src/record.rs    the one place a record line's shape is decided
+  rust/crates/sangkar-telemetry/src/execution.rs compact execution schema and immediate append
+  rust/crates/sangkar-telemetry/src/record.rs    the legacy v1 record shapes
   rust/crates/sangkar-telemetry/src/identity.rs  the install id and the daily session id
   rust/crates/sangkar-telemetry/src/sink.rs      where a serialised line goes (JSONL file, or nowhere)
-  rust/crates/sangkar-telemetry/src/telemetry.rs the recorder: one per process, buffered, flushed on exit
+  rust/crates/sangkar-telemetry/src/telemetry.rs legacy buffered recorder
   rust/crates/sangkar-telemetry/src/report.rs    reader + fold: a directory of JSONL into one aggregate
   rust/crates/sangkar-telemetry/src/html.rs      the report page, self-contained, no network
   rust/crates/sangkar-telemetry/src/html_multi.rs the machine-wide page, one section per repository
   rust/crates/sangkar-telemetry/src/serve.rs     the loopback listener that re-renders it per request
-  rust/crates/sangkar-telemetry/src/for_repo.rs  one tree's recorder: consent, then registration, then the file
+  rust/crates/sangkar-telemetry/src/for_repo.rs  legacy recorder's per-tree consent gate
 
 rust/crates/sangkar-daemon/         the background process; never depends on tools
   rust/crates/sangkar-daemon/src/types.rs        DaemonStatus / RepoRuntime: what one status answer carries

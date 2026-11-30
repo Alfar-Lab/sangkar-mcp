@@ -25,7 +25,7 @@ const HOSTILE_ARG: &str = "<b>depth</b>";
 
 /// The panel order the contract fixes: the header, then these eight sections, and `empty` only for an
 /// empty window.
-const POPULATED_ORDER: [&str; 9] = [
+const POPULATED_ORDER: [&str; 10] = [
     "header",
     "tools",
     "truncation",
@@ -35,6 +35,7 @@ const POPULATED_ORDER: [&str; 9] = [
     "trend",
     "index-runs",
     "sessions",
+    "executions",
 ];
 
 fn mix(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
@@ -52,14 +53,23 @@ fn mix(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
 fn fixture() -> ReportData {
     ReportData {
         totals: Totals {
-            records: 9,
+            records: 10,
             calls: 6,
             index_runs: 2,
             sessions: 1,
+            execution_records: 1,
             unparsed: 0,
             install_ids: 1,
             days: 2,
         },
+        executions: vec![sangkar_telemetry::execution::ExecutionRecord {
+            timestamp: "<time>".to_owned(),
+            function: "cli.<search>".to_owned(),
+            args: vec!["<arg>".to_owned()],
+            status: "<ok>".to_owned(),
+            exit_code: None,
+            duration_ms: 12,
+        }],
         tools: vec![
             ToolStats {
                 tool: "status".to_owned(),
@@ -272,6 +282,11 @@ fn panel_ids_follow_the_documented_order() {
     assert!(page.contains("<h1>sangkar telemetry</h1>"));
     assert!(page.contains("window <strong>7d</strong>"));
     assert!(page.contains("generated <span>2026-11-18T10:00:00.000Z</span>"));
+    assert!(page.contains("executions (1)"));
+    assert!(page.contains("&lt;time&gt;"));
+    assert!(page.contains("cli.&lt;search&gt;"));
+    assert!(page.contains("&lt;arg&gt;"));
+    assert!(page.contains("&lt;ok&gt;"));
 }
 
 #[test]
@@ -305,6 +320,7 @@ fn an_empty_window_appends_the_empty_panel_last() {
             "trend",
             "index-runs",
             "sessions",
+            "executions",
             "empty",
         ],
         "the empty panel is appended after the eight tables"
@@ -449,7 +465,7 @@ fn the_multi_page_states_the_machine_total_once_then_one_section_per_repository(
         "the machine total is the first section and the repositories follow in registry order"
     );
     assert!(page.contains(
-        "window <strong>7d</strong> · generated <span>2026-11-18T10:00:00.000Z</span> · repositories <span>2</span> · records <span>9</span>"
+        "window <strong>7d</strong> · generated <span>2026-11-18T10:00:00.000Z</span> · repositories <span>2</span> · records <span>10</span>"
     ));
     assert!(page.contains("<nav aria-label=\"repositories\"><a href=\"#repo-1\">alpha — /work/alpha</a> · <a href=\"#repo-2\">beta — /work/beta</a></nav>"));
     assert!(page.contains("<h2>alpha — /work/alpha</h2>"));

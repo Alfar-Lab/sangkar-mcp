@@ -1224,7 +1224,7 @@ fn an_unset_telemetry_variable_defers_to_the_machine_file() {
     let config = load_config(&[], &env_lookup(&unset), tree.path()).expect("resolve the config");
     assert!(!config.telemetry.enabled);
 
-    // The variable is the launcher's override, in both directions, and beats the file.
+    // With no project setting, the launcher can force off or turn the global fallback on.
     let off = env_of(&[
         ("SANGKAR_HOME", home_value.as_str()),
         ("SANGKAR_TELEMETRY", "off"),
@@ -1238,4 +1238,55 @@ fn an_unset_telemetry_variable_defers_to_the_machine_file() {
     ]);
     let config = load_config(&[], &env_lookup(&on), tree.path()).expect("resolve the config");
     assert!(config.telemetry.enabled);
+}
+
+#[test]
+fn project_telemetry_can_override_global_but_not_the_hard_off_switch() {
+    let home = home_with_config(
+        "telemetry-local-home",
+        r#"{"watch":true,"watch_interval":2000,"telemetry":false,"daemon":{"host":"127.0.0.1","port":7317},"budgets":{"default_tokens":1200,"max_tokens":32000}}"#,
+    );
+    let enabled = repo_with_config(
+        "telemetry-local-on",
+        r#"{"watch":true,"watch_interval":2000,"telemetry":true}"#,
+    );
+    let disabled = repo_with_config(
+        "telemetry-local-off",
+        r#"{"watch":true,"watch_interval":2000,"telemetry":false}"#,
+    );
+    let unconfigured = TempDir::new("telemetry-local-absent");
+    let home_value = home.path().to_string_lossy();
+    let env = env_of(&[("SANGKAR_HOME", home_value.as_ref())]);
+    let config =
+        load_config(&[], &env_lookup(&env), enabled.path()).expect("load the enabled repo");
+    assert!(config.telemetry.enabled);
+    assert!(
+        !sangkar_core::config::with_repo(&config, unconfigured.path(), None)
+            .telemetry
+            .enabled
+    );
+
+    let env = env_of(&[
+        ("SANGKAR_HOME", home_value.as_ref()),
+        ("SANGKAR_TELEMETRY", "off"),
+    ]);
+    let config = load_config(&[], &env_lookup(&env), enabled.path()).expect("load with hard off");
+    assert!(!config.telemetry.enabled);
+    assert!(
+        !sangkar_core::config::with_repo(&config, enabled.path(), None)
+            .telemetry
+            .enabled
+    );
+
+    let env = env_of(&[
+        ("SANGKAR_HOME", home_value.as_ref()),
+        ("SANGKAR_TELEMETRY", "1"),
+    ]);
+    let config = load_config(&[], &env_lookup(&env), unconfigured.path()).expect("load global on");
+    assert!(config.telemetry.enabled);
+    assert!(
+        !sangkar_core::config::with_repo(&config, disabled.path(), None)
+            .telemetry
+            .enabled
+    );
 }

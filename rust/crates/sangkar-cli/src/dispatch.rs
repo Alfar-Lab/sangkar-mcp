@@ -53,6 +53,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use sangkar_core::config::{self, AppConfig, Env, flag_value};
 use sangkar_core::cursor::Cursor;
@@ -77,13 +78,14 @@ use sangkar_store::read::reader::{
 };
 use sangkar_tools::registry::{
     self as tools, Default as ToolDefault, Descriptor, Items as ToolItems, Kind, RegisteredParam,
+    RegisteredTool,
 };
 use sangkar_tools::status::manifest::STATUS_RETRY_AFTER_MS;
 use serde_json::Value;
 
 use crate::args::{
-    CliUsageError, DefaultValue, InputField, InputLiteral, Items, Verb, parse_cli_args, parse_verb,
-    resolve_command, split_globals, usage_of, verb_spec,
+    CliUsageError, DefaultValue, InputField, InputLiteral, Items, Verb, parse_cli_args_and_names,
+    parse_verb, resolve_command, split_globals, usage_of, verb_spec,
 };
 use crate::index_gate::{confirm_tree, gate_input};
 use crate::render::{EXIT_FAILURE, EXIT_USAGE, exit_code_of, render_output};
@@ -368,6 +370,7 @@ fn daemon_command() -> Result<Vec<OsString>, AppError> {
 /// entry and no telemetry behind, which is why [`confirm_tree`] runs before the worker is started
 /// rather than after it failed.
 fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
+    let started = Instant::now();
     let invocation = match parse_verb(Verb::Index, verb_argv) {
         Ok(invocation) => invocation,
         Err(error) => return usage_refusal(run.stderr, &error),
@@ -385,7 +388,7 @@ fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
     let mode = invocation.args.text("mode").unwrap_or("full");
     let code = match start_worker(&config, mode, invocation.args.switch("force")) {
         Ok(code) => code,
-        Err(error) => return failure_refusal(run.stderr, &error, EXIT_FAILURE),
+        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
     };
     // Only the verb registers, and only a run that published or found nothing to do: `worker` is
     // spawned for a tree the server already knows, and a registration of a failed run would add a
@@ -395,6 +398,22 @@ fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
         log::info(
             &format!("index.registered: added={}", registered.added),
             &[],
+        );
+    }
+    if config.telemetry.enabled {
+        let status = match code {
+            0 => "ok",
+            2 => "nothing_to_do",
+            75 => "busy",
+            _ => "error",
+        };
+        sangkar_telemetry::execution::append(
+            &config.telemetry,
+            "cli.index".to_owned(),
+            invocation.args.supplied_flags(),
+            status,
+            Some(code),
+            started.elapsed(),
         );
     }
     code
@@ -447,6 +466,7 @@ fn start_worker(config: &AppConfig, mode: &str, force: bool) -> Result<i32, AppE
 /// One tool invocation from the command line: the same manifest, the same store guard and the same
 /// envelope a protocol call gets, rendered once to stdout.
 fn run_tool(run: &mut Invocation<'_>, name: &str, argv: &[String]) -> i32 {
+    let started = Instant::now();
     let Some(tool) = tools::find(name) else {
         let _ = writeln!(run.stderr, "sangkar: unknown tool \"{name}\"");
         return EXIT_USAGE;
@@ -468,7 +488,7 @@ fn run_tool(run: &mut Invocation<'_>, name: &str, argv: &[String]) -> i32 {
         Some(first) if first == name => &globals.rest[1..],
         _ => &globals.rest[..],
     };
-    let parsed = match parse_cli_args(name, input_table(tool), tool_argv) {
+    let parsed = match parse_cli_args_and_names(name, input_table(tool), tool_argv) {
         Ok(parsed) => parsed,
         Err(error) => return usage_refusal(run.stderr, &error),
     };
@@ -481,7 +501,7 @@ fn run_tool(run: &mut Invocation<'_>, name: &str, argv: &[String]) -> i32 {
     // only the default a call that names none falls back to.
     let registry = core_registry::read_registry(&startup.registry_path);
     let pinned = flag_value(argv, "repo-root").map(PathBuf::from);
-    let requested = parsed.get("repo").and_then(Value::as_str);
+    let requested = parsed.args.get("repo").and_then(Value::as_str);
     let mut selection = SelectRepoInput::new(&registry, &run.cwd);
     if let Some(requested) = requested {
         selection = selection.requested(requested);
@@ -504,32 +524,67 @@ fn run_tool(run: &mut Invocation<'_>, name: &str, argv: &[String]) -> i32 {
     let explicit_data_dir = flag_value(argv, "data-dir")
         .filter(|value| !value.is_empty())
         .map(|raw| config::resolve_path(&repo_root, Path::new(&raw)));
-    let config = config::with_repo(&startup, &repo_root, explicit_data_dir.as_deref());
+    let data_dir = explicit_data_dir.unwrap_or_else(|| repo_root.join(config::DATA_DIR_NAME));
+    let config = if startup.repo_root == repo_root && startup.data_dir == data_dir {
+        startup
+    } else {
+        config::with_repo(&startup, &repo_root, Some(&data_dir))
+    };
+    let (code, status) = run_tool_for_repo(run, name, tool, &config, &parsed.args, globals.json);
+    if config.telemetry.enabled {
+        sangkar_telemetry::execution::append(
+            &config.telemetry,
+            format!("cli.{name}"),
+            parsed.supplied,
+            status,
+            Some(code),
+            started.elapsed(),
+        );
+    }
+    code
+}
 
+fn run_tool_for_repo(
+    run: &mut Invocation<'_>,
+    name: &str,
+    tool: &RegisteredTool,
+    config: &AppConfig,
+    args: &crate::args::ToolArgs,
+    json: bool,
+) -> (i32, &'static str) {
     let store = match open_store(&config.data_dir) {
         Ok(store) => Rc::new(store),
-        Err(StoreFailure::Missing) => return absent(run, name, &config, globals.json),
+        Err(StoreFailure::Missing) => return (absent(run, name, config, json), "bootstrapping"),
         Err(failure) => {
             let error = failure.error().unwrap_or_else(|| {
                 AppError::internal(format!("the graph could not be opened: {failure:?}"))
             });
-            return failure_refusal(run.stderr, &error, EXIT_FAILURE);
+            return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error");
         }
     };
-    let context = match context_of(&config, Rc::clone(&store), name) {
+    let context = match context_of(config, Rc::clone(&store), name) {
         Ok(context) => context,
-        Err(error) => return failure_refusal(run.stderr, &error, EXIT_FAILURE),
+        Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
     };
 
-    let envelope = (tool.handle)(&context, &parsed);
+    let envelope = (tool.handle)(&context, args);
     // The composition root's post-conditions, applied where the TypeScript applies them
     // (`src/index.ts:1237`): `next_tools` from the routing table and `decisive` derived from the
     // staleness that survived the store. A CLI answer without them is one a caller cannot compare
     // with the protocol's answer to the same call.
     let envelope = crate::route::route(envelope, name, store.stale_reason());
-    match render_output(&envelope, globals.json) {
-        Ok(rendered) => write(run.stdout, rendered.as_bytes(), exit_code_of(&envelope)),
-        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
+    match render_output(&envelope, json) {
+        Ok(rendered) => {
+            let expected = exit_code_of(&envelope);
+            let code = write(run.stdout, rendered.as_bytes(), expected);
+            let status = if code == expected {
+                envelope.status.as_str()
+            } else {
+                "error"
+            };
+            (code, status)
+        }
+        Err(error) => (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
     }
 }
 

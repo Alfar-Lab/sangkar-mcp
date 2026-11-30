@@ -50,7 +50,7 @@ use sangkar_core::registry::{self, Registry};
 
 use crate::html_multi::{ReportSection, render_multi_page};
 use crate::report::{
-    ReportData, Since, TelemetryRecord, aggregate_with, parse_since, read_records,
+    ReportData, Since, TelemetryRecord, aggregate_with_executions, parse_since, read_records,
 };
 
 /// A default, never a promise: a caller that passes `0` gets an ephemeral port instead, which is what
@@ -343,6 +343,7 @@ pub fn report_sections(home: &Path, window: Option<&Since>, since: Option<&str>)
     let registry = read_registry(home);
     let mut sections: Vec<ReportSection> = Vec::with_capacity(registry.repos.len());
     let mut records: Vec<TelemetryRecord> = Vec::new();
+    let mut executions = Vec::new();
     let mut unparsed = 0;
 
     for root in &registry.repos {
@@ -353,13 +354,14 @@ pub fn report_sections(home: &Path, window: Option<&Since>, since: Option<&str>)
         sections.push(ReportSection::new(
             &root_text,
             &source_text,
-            aggregate_with(&read.records, read.unparsed, since),
+            aggregate_with_executions(&read.records, &read.executions, read.unparsed, since),
         ));
         records.extend(read.records);
+        executions.extend(read.executions);
     }
 
     ReportSections {
-        machine: aggregate_with(&records, unparsed, since),
+        machine: aggregate_with_executions(&records, &executions, unparsed, since),
         sections,
     }
 }

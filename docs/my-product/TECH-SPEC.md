@@ -568,13 +568,10 @@ Error codes used so far (from `DATABASE.md` §5 and the tool specs): `wrong_proj
 
 Usage telemetry is the second write path, and it is local-only: records go to
 `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, never to stdout and never to the network, and the whole path is
-gated by the consent chain — `SANGKAR_TELEMETRY`, else `<home>/config.json`'s `telemetry`
-(`shared/config.ts`, §5.1; `TELEMETRY.md` §2). It changes none of the rules above — a record
-is written from a `finally` after the answer, a throwing sink is logged once and disabled instead of
-propagating, and `sangkar telemetry` answers with one human line about the file or the page it wrote,
-never with an envelope. The record
-schemas and the privacy prohibition are specified in [TELEMETRY.md](TELEMETRY.md) and are not repeated
-here, because a second copy is the thing that drifts.
+gated by the selected repository's `telemetry` setting, with the global config as fallback and
+`SANGKAR_TELEMETRY=off` overriding both. A completed operation appends one record without a buffer;
+write errors do not change the answer. `sangkar telemetry` answers with one human line about the
+report, never with an envelope. See [TELEMETRY.md](TELEMETRY.md) for schemas and privacy rules.
 
 ---
 

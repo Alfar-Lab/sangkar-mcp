@@ -164,6 +164,66 @@ fn envelope_of(run: &Run) -> Value {
 }
 
 #[test]
+fn cli_telemetry_uses_project_settings_then_global_and_reports_completed_calls() {
+    let machine = Machine::new("cli-telemetry");
+    let tree = machine.tree("project");
+    let data = tree.join(".sangkar");
+    let logs = data.join("telemetry");
+    let global = machine.home().join("config.json");
+    fs::write(&global, r#"{"watch":true,"watch_interval":2000,"telemetry":false,"daemon":{"host":"127.0.0.1","port":7317},"budgets":{"default_tokens":1200,"max_tokens":32000}}"#)
+        .expect("disable telemetry globally");
+
+    let flags = [
+        "search",
+        "--query",
+        "private-symbol",
+        "--json",
+        "--repo-root",
+        tree.to_str().unwrap(),
+    ];
+    assert_eq!(machine.run_in(&tree, &flags).code, 1);
+    assert!(
+        !logs.exists(),
+        "a missing project config inherits global off"
+    );
+
+    fs::create_dir_all(&data).expect("create the local data dir");
+    fs::write(
+        data.join("config.json"),
+        r#"{"watch":true,"watch_interval":2000,"telemetry":true}"#,
+    )
+    .expect("enable telemetry for this project");
+    let run = machine.run_in(&tree, &flags);
+    assert_eq!(run.code, 1);
+    assert_eq!(envelope_of(&run)["status"], "bootstrapping");
+
+    let files: Vec<_> = fs::read_dir(&logs).expect("open logs").collect();
+    assert_eq!(files.len(), 1);
+    let entry: Value = serde_json::from_slice(
+        &fs::read(files.into_iter().next().unwrap().expect("daily log").path()).expect("read log"),
+    )
+    .expect("one record written immediately");
+    assert_eq!(entry["function"], "cli.search");
+    assert_eq!(entry["args"], serde_json::json!(["query"]));
+    assert_eq!(entry["status"], "bootstrapping");
+    assert_eq!(entry["exit_code"], 1);
+    assert!(
+        entry["timestamp"]
+            .as_str()
+            .is_some_and(|ts| ts.ends_with('Z'))
+    );
+    assert!(entry["duration_ms"].is_u64());
+    assert!(!entry.to_string().contains("private-symbol"));
+
+    let report = machine.run_in(&tree, &["telemetry"]);
+    assert_eq!(report.code, 0, "{}", report.stderr);
+    assert!(report.stdout.contains("(1 records, 0 unparsed lines)"));
+    let html = fs::read_to_string(logs.join("report.html")).expect("read the report");
+    assert!(html.contains("cli.search"));
+    assert!(!html.contains("private-symbol"));
+}
+
+#[test]
 fn the_name_is_the_first_token_that_is_not_a_global_flag() {
     let machine = Machine::new("globals");
     let tree = machine.tree("tree");

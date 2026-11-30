@@ -709,6 +709,51 @@ fn envelope_of(result: &rmcp::model::CallToolResult) -> Value {
 }
 
 #[test]
+fn mcp_telemetry_uses_the_selected_projects_consent_and_records_only_argument_names() {
+    let machine = Machine::new("mcp-telemetry");
+    let selected = machine.home().join("selected");
+    let data = selected.join(".sangkar");
+    fs::create_dir_all(&data).expect("create selected project's data dir");
+    fs::write(
+        machine.data_dir.join("config.json"),
+        r#"{"watch":true,"watch_interval":2000,"telemetry":false}"#,
+    )
+    .expect("disable telemetry in the pinned project");
+    fs::write(
+        machine.home().join("sangkar.json"),
+        serde_json::to_vec(&serde_json::json!({"version": 1, "repos": [selected]}))
+            .expect("serialize registry"),
+    )
+    .expect("register the selected project");
+    let surface = surface_of(&machine, &TOOLS);
+    let args = Map::from_iter([
+        ("repo".to_owned(), Value::from("selected")),
+        ("query".to_owned(), Value::from("private-mcp-symbol")),
+    ]);
+    let answer = surface.call("search", Some(&args));
+    assert_eq!(envelope_of(&answer)["status"], "bootstrapping");
+    assert!(!machine.data_dir.join("telemetry").exists());
+
+    let mut files = fs::read_dir(data.join("telemetry"))
+        .expect("the selected project inherits global on")
+        .filter_map(Result::ok)
+        .filter(|file| file.path().extension().is_some_and(|ext| ext == "jsonl"));
+    let raw = fs::read_to_string(files.next().expect("one daily log").path()).expect("read log");
+    assert!(files.next().is_none());
+    let entry: Value = serde_json::from_str(&raw).expect("one execution record");
+    assert_eq!(entry["function"], "mcp.search");
+    assert!(entry["args"].as_array().is_some_and(|names| {
+        names.len() == 2
+            && names.contains(&Value::from("repo"))
+            && names.contains(&Value::from("query"))
+    }));
+    assert_eq!(entry["status"], "bootstrapping");
+    assert_eq!(entry.get("exit_code"), Some(&Value::Null));
+    assert!(!raw.contains("private-mcp-symbol"));
+    assert!(!raw.contains("selected"));
+}
+
+#[test]
 fn a_panicking_handler_answers_internal_and_the_surface_keeps_answering() {
     let machine = Machine::new("panic");
     publish(

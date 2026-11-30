@@ -51,7 +51,8 @@ payload that moves on purpose moves its golden in the same commit.
 | the graph the writer produces, against the TypeScript indexer's census of the same corpus | `rust/crates/sangkar-index/tests/census.rs`, over `rust/tests/golden/census/polyglot.ts.json` and `rust/tests/golden/census/broken.ts.json` |
 | the telemetry record's bytes, the install id's rotation, the sink's failure path | `rust/crates/sangkar-telemetry/tests/record_sink.rs`; `rust/crates/sangkar-telemetry/src/record.rs` |
 | the recorder: its flush triggers, the per-session `seq`, the consent gate | `rust/crates/sangkar-telemetry/tests/recorder.rs` |
-| the report's arithmetic: counts, percentiles, ratios, the torn-line skip rule | `rust/crates/sangkar-telemetry/tests/report.rs` |
+| execution telemetry: config precedence, immediate CLI/MCP append, and argument-name privacy | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-cli/tests/dispatch.rs`; `rust/crates/sangkar-cli/tests/mcp_surface.rs` |
+| the report's arithmetic: mixed execution/v1 JSONL, time windows, counts, percentiles, ratios, torn lines | `rust/crates/sangkar-telemetry/tests/report.rs` |
 | the report page — panel order, escaping, self-containment — and the machine-wide page | `rust/crates/sangkar-telemetry/tests/html.rs`; `rust/crates/sangkar-telemetry/src/html_multi.rs` |
 | the report server: its three routes, the re-render per request, the `--since` refusal | `rust/crates/sangkar-telemetry/tests/serve.rs` |
 | the `telemetry` verb's arguments and exits | `rust/crates/sangkar-cli/src/telemetry_cmd.rs` |

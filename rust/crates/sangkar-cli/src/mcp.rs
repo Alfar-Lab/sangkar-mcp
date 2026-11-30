@@ -74,6 +74,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, set_hook, take_hook};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -91,7 +92,6 @@ use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::instructions::INSTRUCTIONS_TEXT;
 use sangkar_core::log;
 use sangkar_core::registry::{self as core_registry, Registry, SelectRepoInput, canonical_root};
-use sangkar_core::repo_config::read_repo_config;
 use sangkar_core::runtime::server_version;
 use sangkar_store::pool::DATABASE_FILE;
 use sangkar_store::read::context::{LogField, Logger};
@@ -188,6 +188,7 @@ impl Surface {
     /// [`Self::call`]'s envelope: the handler's own answer with [`route`]'s post-conditions, or one
     /// of the boundary answers this composition root builds itself.
     fn answer(&self, name: &str, arguments: Option<&JsonObject>) -> Envelope<Value> {
+        let started = Instant::now();
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             let error = AppError::new(
                 ErrorCode::NOT_FOUND,
@@ -248,13 +249,37 @@ impl Surface {
         };
 
         let config = self.repo_config(&repo_root);
-        let ready = match opened(&config) {
+        let envelope = Self::answer_for_repo(&config, tool, parsed);
+        if config.telemetry.enabled {
+            let args = input_table(tool)
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| arguments.is_some_and(|raw| raw.contains_key(*name)))
+                .map(str::to_owned)
+                .collect();
+            sangkar_telemetry::execution::append(
+                &config.telemetry,
+                format!("mcp.{}", tool.name),
+                args,
+                envelope.status.as_str(),
+                None,
+                started.elapsed(),
+            );
+        }
+        envelope
+    }
+
+    fn answer_for_repo(
+        config: &AppConfig,
+        tool: &RegisteredTool,
+        parsed: crate::args::ToolArgs,
+    ) -> Envelope<Value> {
+        let ready = match opened(config) {
             Opened::Ready {
                 facts,
                 stale_reason,
                 store,
             } => Ready {
-                config,
                 facts,
                 stale_reason,
                 store,
@@ -283,7 +308,7 @@ impl Surface {
         // `repo` chose the store above; the handler gets the arguments that describe the question.
         let mut args = parsed;
         args.remove("repo");
-        let context = match context_of(&ready.config, Rc::clone(&ready.store), tool.name) {
+        let context = match context_of(config, Rc::clone(&ready.store), tool.name) {
             Ok(context) => context,
             Err(error) => {
                 return boundary_fail(
@@ -330,21 +355,13 @@ impl Surface {
     /// about *that* tree, so rebuilding it from the root would send the server looking for a graph
     /// the caller explicitly placed somewhere else.
     fn repo_config(&self, repo_root: &Path) -> AppConfig {
-        let base = if canonical_root(&self.startup.repo_root, Some(&self.startup.home))
-            == canonical_root(repo_root, Some(&self.startup.home))
-        {
-            self.startup.clone()
-        } else {
-            config::with_repo(&self.startup, repo_root, None)
-        };
-        // The one place the source is settled: this is the first point that knows which tree the
-        // call answers from, because `--repo-root` is only a default and an explicit `repo`
-        // outranks it.
-        let repo = read_repo_config(&base.repo_root, Some(&base.data_dir), base.repo_defaults);
-        AppConfig {
-            repo_config_source: repo.source,
-            ..base
-        }
+        let same_root = canonical_root(&self.startup.repo_root, Some(&self.startup.home))
+            == canonical_root(repo_root, Some(&self.startup.home));
+        config::with_repo(
+            &self.startup,
+            repo_root,
+            same_root.then_some(self.startup.data_dir.as_path()),
+        )
     }
 
     /// The graph facts a boundary answer may still claim, read from the tree this process started
@@ -362,7 +379,6 @@ impl Surface {
 
 /// A graph that opened and passed the identity guard: what the handler and the route need.
 struct Ready {
-    config: AppConfig,
     facts: GraphFacts,
     /// `root_mismatch` when the graph's recorded tree has moved, `None` when it is this one. The
     /// refusal half of the same comparison never reaches a handler, so it never reaches here.

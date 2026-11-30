@@ -1,11 +1,33 @@
 # Telemetry design
 
-**Normative for** `src/shared/telemetry/**`, the `SANGKAR_TELEMETRY` switch in `src/shared/config.ts`,
-the per-repo settings in `src/shared/repo-config.ts` and the `sangkar telemetry` verb. Companion to
-`TECH-SPEC.md` §11 (stdout discipline) and to the environment table in `README.md`.
+## Current Rust behavior
 
-Every claim here is checkable against the code that ships today. Where the implementation and this
-document disagree, one of them is a defect — there is no third story.
+The selected repository's `<dataDir>/config.json` (`<repo>/.sangkar/config.json` by default) decides
+whether to record. Missing or invalid settings inherit `<home>/config.json`, which defaults to
+`telemetry: true`. `SANGKAR_TELEMETRY=off` disables recording everywhere. Other set values enable the
+fallback without overriding an explicit project setting.
+
+A CLI tool call, `sangkar index` run, or MCP tool call with a selected repository appends one line
+on completion, including failed operations. Calls refused before repository selection, internal
+workers, and the report itself don't record. No session, buffer, or registration check is needed.
+The destination is `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, using the UTC date at completion. Write
+errors are logged without changing the operation's result. No records are uploaded.
+
+```jsonl
+{"timestamp":"2026-11-30T08:00:01.000Z","function":"mcp.search","args":["query","limit"],"status":"ok","exit_code":null,"duration_ms":18}
+```
+
+`args` contains only declared names actually supplied, never values. `status` describes the
+operation, `exit_code` is the CLI process exit code or `null` for MCP, and `duration_ms` is elapsed
+wall-clock time measured with a monotonic clock. Both `sangkar telemetry` and `--serve` read this
+format and legacy records. They display compact entries in **Executions** and count them in total
+records, without counting them as legacy calls, index runs, or sessions. `--since` applies to both
+formats. The file and server commands are described in §6.
+
+## Legacy reference
+
+Sections 1–5 and 7–9 document the historical TypeScript recorder, its v1 schema and the legacy report
+panels retained in Rust. They do not describe how new execution records are written.
 
 ---
 
@@ -310,7 +332,7 @@ sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since
 | relative `--out` | resolved against the repo root, not the process cwd — the same rule `--data-dir` follows, because a relative path is the caller's spelling of "inside this tree" |
 | `--out` with no value, or `--out=` | usage error |
 | `--since` default | all records |
-| `--since YYYY-MM-DD` | one calendar day, floored to UTC midnight; a date that does not exist (`2026-02-31`) is malformed |
+| `--since YYYY-MM-DD` | include records from that date's UTC midnight onward; a date that does not exist (`2026-02-31`) is malformed |
 | `--since Nd` | N days before now, floored to UTC midnight; `N` an integer ≥ 1 (`0d` is refused rather than read as "today") |
 | malformed `--since` | usage error: exit `2`, usage on stderr, no file written |
 | zero records | the report is still written, with its empty-state panel, and the process exits `0` |
@@ -324,9 +346,7 @@ at UTC midnight, so a host's timezone cannot split one day's records across two 
 
 The verb reads the telemetry directory and nothing else — no graph, no store, no kernel — so it
 answers on a tree that was never indexed; `--serve` additionally reads the registry, which is a file.
-Its dependencies are the config loader, `report.ts`, `html.ts`, `serve.ts` and the two exit-code
-constants. It opens no outbound connection and imports no reader, and the only socket it ever owns is
-the loopback listener below.
+It opens no outbound connection; the only socket it owns is the loopback listener below.
 
 ### 6.1 `sangkar telemetry --serve [--port] [--host]`
 
@@ -346,8 +366,7 @@ the loopback listener below.
 | stop | `SIGINT` or `SIGTERM` closes the listener and the verb exits `0` |
 
 **Loopback only, and nothing else.** A report of every repository on the machine is not something the
-network gets to read, so the host is checked against a literal allow-list before `Bun.serve` is
-reached. `localhost` is in the list because it is the spelling a person types; a hostname that merely
+network gets to read, so the host is checked against a literal allow-list before binding. `localhost` is in the list because it is the spelling a person types; a hostname that merely
 *resolves* to loopback is not, because accepting one would need a DNS lookup whose answer can change
 between the check and the bind.
 

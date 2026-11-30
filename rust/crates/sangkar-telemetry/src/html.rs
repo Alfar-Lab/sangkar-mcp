@@ -404,6 +404,7 @@ fn header_panel(totals: &Totals, window_label: &str, generated_at: &str) -> Stri
         totals_entry("calls", totals.calls),
         totals_entry("index runs", totals.index_runs),
         totals_entry("sessions", totals.sessions),
+        totals_entry("execution records", totals.execution_records),
         totals_entry("unparsed lines", totals.unparsed),
         totals_entry("install ids", totals.install_ids),
         totals_entry("days", totals.days),
@@ -413,6 +414,43 @@ fn header_panel(totals: &Totals, window_label: &str, generated_at: &str) -> Stri
         "<header class=\"panel\">\n<h1>sangkar telemetry</h1>\n<p class=\"meta\">window <strong>{}</strong> · generated <span>{}</span></p>\n<dl class=\"totals\">\n{entries}\n</dl>\n</header>",
         escape_html(window_label),
         escape_html(generated_at),
+    )
+}
+
+fn executions_panel(data: &ReportData) -> String {
+    let rows = data
+        .executions
+        .iter()
+        .map(|entry| {
+            row_of(&[
+                cell(&escape_html(&entry.timestamp)),
+                cell(&escape_html(&entry.function)),
+                cell(&escape_html(&entry.args.join(", "))),
+                cell(&escape_html(&entry.status)),
+                cell(&escape_html(
+                    &entry
+                        .exit_code
+                        .map_or_else(|| "—".to_owned(), |code| code.to_string()),
+                )),
+                num_cell(&fmt_int(entry.duration_ms as f64)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let body = table_of(
+        &[
+            "timestamp",
+            "function",
+            "arguments",
+            "status",
+            "exit code",
+            "duration ms",
+        ],
+        &rows,
+        "no execution records in this window",
+    );
+    format!(
+        "<section id=\"executions\" class=\"panel\">\n<h2>executions ({})</h2>\n{body}\n</section>",
+        data.totals.execution_records
     )
 }
 
@@ -710,6 +748,7 @@ pub fn render_body(data: &ReportData) -> String {
         trend_panel(&data.unresolved_trend, empty),
         index_runs_panel(&data.index_runs, empty),
         sessions_panel(&data.sessions, empty),
+        executions_panel(data),
     ]
     .join("\n");
     if empty {

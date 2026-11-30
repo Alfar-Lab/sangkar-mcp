@@ -75,7 +75,7 @@ pub struct Budgets {
 /// The consent switch as a value, so the recorder never reads the environment itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TelemetryConfig {
-    /// Whether this installation may record usage events at all.
+    /// Whether the selected repository records usage events.
     pub enabled: bool,
     /// Where events would be written; always computed so a caller can name the path without one.
     pub dir: PathBuf,
@@ -164,6 +164,8 @@ pub struct AppConfig {
     pub budgets: Budgets,
     /// The consent switch as a value, so the recorder never reads the environment itself.
     pub telemetry: TelemetryConfig,
+    machine_repo_defaults: RepoDefaults,
+    telemetry_off: bool,
     /// Machine-level home: `$SANGKAR_HOME`, else `<config root>/sangkar`. It belongs to the
     /// machine, not to the tree, so [`with_repo`] leaves it alone while swapping the repository
     /// fields.
@@ -399,15 +401,12 @@ pub fn load_config(argv: &[String], env: Env<'_>, cwd: &Path) -> Result<AppConfi
     // installation, so it is silent; a broken one is one warning and the values above.
     let global = global_config::read_global_config(&home);
 
-    // One spelling only: `off` disables, everything else (empty, "0", "false", "OFF") enables.
-    // Aliases would make an operator's typo silently opt a machine in. An unset variable defers to
-    // the machine-level file (`config.ts:302`), so the file is the installation's default and the
-    // variable is the launcher's override; a missing file and this default are the same `true`.
-    // Deferring is why the file is read first: an operator who wrote `"telemetry": false` must
-    // not be recorded over just because the launcher left the variable unset.
-    let telemetry_enabled = match env("SANGKAR_TELEMETRY") {
-        Some(value) => value != "off",
-        None => global.telemetry,
+    // Keep the launcher's hard off separate so a repo can override the global default but not off.
+    let telemetry_env = env("SANGKAR_TELEMETRY");
+    let telemetry_off = telemetry_env.as_deref() == Some("off");
+    let machine_repo_defaults = RepoDefaults {
+        telemetry: telemetry_env.is_some() && !telemetry_off || global.telemetry,
+        ..global_config::repo_defaults_of(&global)
     };
     let daemon = DaemonPaths {
         pid_path: home.join("daemon.pid"),
@@ -420,11 +419,7 @@ pub fn load_config(argv: &[String], env: Env<'_>, cwd: &Path) -> Result<AppConfi
     // The selected tree's own `<dataDir>/config.json`, settled here because this is the one place
     // both the tree and its machine defaults are known. No tree file is the normal state of a tree
     // that was never configured, and it answers the machine values with `source: Global`.
-    let repo = repo_config::read_repo_config(
-        &repo_root,
-        Some(&data_dir),
-        global_config::repo_defaults_of(&global),
-    );
+    let repo = repo_config::read_repo_config(&repo_root, Some(&data_dir), machine_repo_defaults);
 
     Ok(AppConfig {
         data_dir: data_dir.clone(),
@@ -436,9 +431,11 @@ pub fn load_config(argv: &[String], env: Env<'_>, cwd: &Path) -> Result<AppConfi
             max_tokens: global.budgets.max_tokens,
         },
         telemetry: TelemetryConfig {
-            enabled: telemetry_enabled,
+            enabled: !telemetry_off && repo.telemetry,
             dir: data_dir.join("telemetry"),
         },
+        machine_repo_defaults,
+        telemetry_off,
         home,
         registry_path,
         config_path,
@@ -455,22 +452,29 @@ pub fn load_config(argv: &[String], env: Env<'_>, cwd: &Path) -> Result<AppConfi
 
 /// The same machine-level config rebound to another working tree: one process can serve N repos
 /// without re-reading the environment, because the home, the registry, the daemon files, the key,
-/// the budgets and the repository defaults are machine state rather than repo state.
+/// the budgets and the machine defaults stay unchanged. The new tree resolves its own settings.
 ///
 /// `data_dir` is taken as the caller resolved it; without one it is `<root>/.sangkar`.
 #[must_use]
 pub fn with_repo(config: &AppConfig, repo_root: &Path, data_dir: Option<&Path>) -> AppConfig {
     let root = resolve_path(&current_dir(), repo_root);
     let data_dir = data_dir.map_or_else(|| root.join(DATA_DIR_NAME), Path::to_path_buf);
+    let repo = repo_config::read_repo_config(&root, Some(&data_dir), config.machine_repo_defaults);
     AppConfig {
         repo_root: root.clone(),
         // A caller that named the tree is speaking about that tree; the walk that produced the
         // previous root describes nothing here.
         repo_detection: named(&root),
         telemetry: TelemetryConfig {
-            enabled: config.telemetry.enabled,
+            enabled: !config.telemetry_off && repo.telemetry,
             dir: data_dir.join("telemetry"),
         },
+        repo_defaults: RepoDefaults {
+            watch: repo.watch,
+            watch_interval_ms: repo.watch_interval_ms,
+            telemetry: repo.telemetry,
+        },
+        repo_config_source: repo.source,
         data_dir,
         ..config.clone()
     }

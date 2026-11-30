@@ -24,6 +24,7 @@ use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::execution::ExecutionRecord;
 use crate::record::{Kind, RECORD_VERSION};
 
 /// One telemetry directory read back, folded in the same call.
@@ -37,6 +38,7 @@ pub struct TelemetryReadResult {
     /// the read is counted here and contributes no line, which is what the TypeScript does too.
     pub files: usize,
     pub records: Vec<TelemetryRecord>,
+    pub executions: Vec<ExecutionRecord>,
     /// Lines that were not v1 records: not JSON, not an object, another version, an unknown `kind`,
     /// or missing a field the table below requires.
     pub unparsed: usize,
@@ -145,6 +147,7 @@ pub struct Totals {
     pub calls: u64,
     pub index_runs: u64,
     pub sessions: u64,
+    pub execution_records: u64,
     pub unparsed: u64,
     pub install_ids: u64,
     pub days: u64,
@@ -262,6 +265,7 @@ pub struct Window {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ReportData {
     pub totals: Totals,
+    pub executions: Vec<ExecutionRecord>,
     pub tools: Vec<ToolStats>,
     pub status_mix: BTreeMap<String, u64>,
     pub error_mix: BTreeMap<String, u64>,
@@ -415,6 +419,7 @@ pub fn read_records(dir: &Path, since: Option<Since>) -> TelemetryReadResult {
     let files = jsonl_files_of(dir);
     let window = since.as_ref();
     let mut records: Vec<TelemetryRecord> = Vec::new();
+    let mut executions = Vec::new();
     let mut unparsed = 0;
 
     for file in &files {
@@ -426,6 +431,12 @@ pub fn read_records(dir: &Path, since: Option<Since>) -> TelemetryReadResult {
         };
         let text = String::from_utf8_lossy(&bytes);
         for line in lines_of(&text) {
+            if let Some(record) = execution_of(line) {
+                if !window.is_some_and(|window| is_before(&record.timestamp, window)) {
+                    executions.push(record);
+                }
+                continue;
+            }
             let Some(record) = record_of(line) else {
                 unparsed += 1;
                 continue;
@@ -437,10 +448,16 @@ pub fn read_records(dir: &Path, since: Option<Since>) -> TelemetryReadResult {
         }
     }
 
-    let data = aggregate_with(&records, unparsed, since.as_ref().map(Since::raw));
+    let data = aggregate_with_executions(
+        &records,
+        &executions,
+        unparsed,
+        since.as_ref().map(Since::raw),
+    );
     TelemetryReadResult {
         files: files.len(),
         records,
+        executions,
         unparsed,
         data,
     }
@@ -482,6 +499,28 @@ fn is_before(ts: &str, window: &Since) -> bool {
 /// The five skip clauses. A line is dropped — counted in `unparsed` and folded into no ratio and no
 /// count — when it is not JSON, not an object, at another `v`, of an unknown `kind`, or missing a
 /// field this module reads.
+fn execution_of(line: &str) -> Option<ExecutionRecord> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if !value.is_object()
+        || !has_fields(
+            &value,
+            &[
+                ("timestamp", FieldType::Str),
+                ("function", FieldType::Str),
+                ("args", FieldType::List),
+                ("status", FieldType::Str),
+                ("duration_ms", FieldType::Num),
+            ],
+        )
+        || !value
+            .get("exit_code")
+            .is_some_and(|field| field.is_null() || field.is_i64())
+    {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
 fn record_of(line: &str) -> Option<TelemetryRecord> {
     let value: Value = serde_json::from_str(line).ok()?;
     // Not an object at all: no key to read, so the two clauses below would only fail slower.
@@ -608,6 +647,16 @@ pub fn aggregate_with(
     unparsed: usize,
     since: Option<&str>,
 ) -> ReportData {
+    aggregate_with_executions(records, &[], unparsed, since)
+}
+
+#[must_use]
+pub fn aggregate_with_executions(
+    records: &[TelemetryRecord],
+    executions: &[ExecutionRecord],
+    unparsed: usize,
+    since: Option<&str>,
+) -> ReportData {
     let mut by_tool: BTreeMap<String, ToolAccumulator> = BTreeMap::new();
     let mut status_mix: Tally = BTreeMap::new();
     let mut error_mix: Tally = BTreeMap::new();
@@ -705,8 +754,18 @@ pub fn aggregate_with(
     let mut last_ts: Option<&str> = None;
     for record in records {
         install_ids.insert(record.install_id());
-        record_days.insert(day_of(record.ts()));
         let ts = record.ts();
+        record_days.insert(day_of(ts));
+        if first_ts.is_none_or(|first| ts < first) {
+            first_ts = Some(ts);
+        }
+        if last_ts.is_none_or(|last| ts > last) {
+            last_ts = Some(ts);
+        }
+    }
+    for execution in executions {
+        let ts = execution.timestamp.as_str();
+        record_days.insert(day_of(ts));
         if first_ts.is_none_or(|first| ts < first) {
             first_ts = Some(ts);
         }
@@ -737,14 +796,16 @@ pub fn aggregate_with(
 
     ReportData {
         totals: Totals {
-            records: records.len() as u64,
+            records: (records.len() + executions.len()) as u64,
             calls: calls_count,
             index_runs: runs.len() as u64,
             sessions: sessions_count,
+            execution_records: executions.len() as u64,
             unparsed: unparsed as u64,
             install_ids: install_ids.len() as u64,
             days: record_days.len() as u64,
         },
+        executions: executions.to_vec(),
         tools,
         status_mix,
         error_mix,

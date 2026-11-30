@@ -1061,6 +1061,12 @@ impl VerbArgs {
         }
     }
 
+    /// Declared flag names supplied by the caller, without values.
+    #[must_use]
+    pub fn supplied_flags(&self) -> Vec<String> {
+        self.flags.keys().map(|name| (*name).to_owned()).collect()
+    }
+
     /// One flag's value.
     #[must_use]
     pub fn value(&self, name: &str) -> Option<&ArgValue> {

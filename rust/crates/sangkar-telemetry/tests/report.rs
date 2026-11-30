@@ -207,6 +207,7 @@ fn three_tools_produce_the_exact_counts_and_mixes() {
             calls: 6,
             index_runs: 0,
             sessions: 0,
+            execution_records: 0,
             unparsed: 0,
             install_ids: 1,
             days: 1,
@@ -507,6 +508,28 @@ fn the_run_table_is_chronological_and_carries_the_file_counters() {
 // -------------------------------------------------------------------------------------------
 // The skip rule
 // -------------------------------------------------------------------------------------------
+
+#[test]
+fn compact_execution_lines_are_read_filtered_counted_and_not_misclassified() {
+    let dir = TempDir::new("report-executions");
+    let old = json!({"timestamp":"2026-11-17T10:00:00.000Z","function":"cli.search","args":["old"],"status":"ok","exit_code":0,"duration_ms":7});
+    let current = json!({"timestamp":"2026-11-18T10:00:00.000Z","function":"mcp.search","args":["<x>"],"status":"error","exit_code":null,"duration_ms":11});
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        &[old.to_string(), current.to_string()],
+    );
+
+    let read = read_records(dir.path(), Some(parse_since("2026-11-18", now()).unwrap()));
+    assert_eq!(read.records.len(), 0);
+    assert_eq!(read.executions.len(), 1);
+    assert_eq!(read.executions[0].function, "mcp.search");
+    assert_eq!(read.data.totals.records, 1);
+    assert_eq!(read.data.totals.execution_records, 1);
+    assert_eq!(read.data.totals.calls, 0);
+    assert_eq!(read.data.totals.install_ids, 0);
+    assert_eq!(read.data.totals.unparsed, 0);
+}
 
 #[test]
 fn three_good_and_one_malformed_line_reports_three_records_and_one_unparsed() {

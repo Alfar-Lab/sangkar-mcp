@@ -104,9 +104,8 @@ measurement rather than a consent.
 
 ### 3.1 Per-repo policy: `<repo>/.sangkar/config.json`
 
-The daemon re-reads this file on every reconcile tick; the server reads it once per process, next to
-`sangkar.json`. It is the file that replaced the per-tree environment variables, and each key it omits
-inherits the machine value from §3.0.
+The daemon re-reads this file on every reconcile tick; CLI and MCP tool calls read it for the
+selected repository. Each omitted key inherits the machine value from §3.0.
 
 ```json
 { "watch": true, "watch_interval": 2000, "telemetry": true }
@@ -116,11 +115,9 @@ inherits the machine value from §3.0.
 |---|---|---|
 | `watch` | a JSON boolean — `false` means the daemon reports the repo as `skipped` and holds no watcher for it | the machine value, one warning |
 | `watch_interval` | an integer, clamped into **1000–300000 ms** | a non-integer, a zero, a negative or a wrong type takes the machine interval |
-| `telemetry` | a JSON boolean — narrows recording for this tree | the machine value, one warning |
+| `telemetry` | a JSON boolean — overrides the global recording default for this tree | the machine value, one warning |
 
 Both ends of the interval are clamped rather than honoured: a number outside the band is a mistake in
-the file, not a reason to stop watching. A missing, unreadable or unparseable file is not an error
-either — it is the normal state of a repository that was indexed but never configured, and it degrades
-to all three machine values with one warning naming the path and the reason. Both switches only ever
-narrow what the machine allows: `telemetry: true` here cannot opt a tree in past the installation's
-consent switch, and an unregistered tree is never recorded whatever its file says.
+the file, not a reason to stop watching. A missing file silently falls back to the machine values;
+an unreadable or invalid file makes the same fallback with a warning. `SANGKAR_TELEMETRY=off`
+disables recording even for trees with `telemetry: true`.
