@@ -405,17 +405,23 @@ fn totals_entry(label: &str, value: u64) -> String {
 }
 
 fn header_panel(totals: &Totals, window_label: &str, generated_at: &str) -> String {
-    let entries = [
-        totals_entry("records", totals.records),
-        totals_entry("calls", totals.calls),
-        totals_entry("index runs", totals.index_runs),
-        totals_entry("sessions", totals.sessions),
-        totals_entry("execution records", totals.execution_records),
-        totals_entry("unparsed lines", totals.unparsed),
-        totals_entry("install ids", totals.install_ids),
-        totals_entry("days", totals.days),
-    ]
-    .join("\n");
+    let mut entries = vec![totals_entry("records", totals.records)];
+    for (label, count) in [
+        ("legacy calls", totals.calls),
+        ("legacy index runs", totals.index_runs),
+        ("legacy sessions", totals.sessions),
+        ("execution records", totals.execution_records),
+    ] {
+        if count > 0 {
+            entries.push(totals_entry(label, count));
+        }
+    }
+    entries.push(totals_entry("unparsed lines", totals.unparsed));
+    if totals.install_ids > 0 {
+        entries.push(totals_entry("install ids", totals.install_ids));
+    }
+    entries.push(totals_entry("days", totals.days));
+    let entries = entries.join("\n");
     format!(
         "<header class=\"panel\">\n<h1>sangkar telemetry</h1>\n<p class=\"meta\">window <strong>{}</strong> · generated <span>{}</span></p>\n<dl class=\"totals\">\n{entries}\n</dl>\n</header>",
         escape_html(window_label),
@@ -464,30 +470,26 @@ fn executions_panel(data: &ReportData) -> String {
     )
 }
 
-fn tools_panel(tools: &[ToolStats], empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        tools
-            .iter()
-            .map(|tool| {
-                row_of(&[
-                    cell(&escape_html(&tool.tool)),
-                    num_cell(&fmt_int(tool.calls as f64)),
-                    cell(&pairs_of(&tool.statuses)),
-                    cell(&pairs_of(&tool.error_codes)),
-                    num_cell(&fmt_int(tool.duration_ms.p50)),
-                    num_cell(&fmt_int(tool.duration_ms.p95)),
-                    num_cell(&fmt_ratio(tool.duration_ms.mean)),
-                    num_cell(&fmt_int(tool.duration_ms.max)),
-                    num_cell(&fmt_int(tool.truncated as f64)),
-                    num_cell(&optional_ratio(tool.mean_budget_used_ratio)),
-                    num_cell(&fmt_int(tool.eq as f64)),
-                    num_cell(&fmt_int(tool.gte as f64)),
-                ])
-            })
-            .collect()
-    };
+fn tools_panel(tools: &[ToolStats]) -> String {
+    let rows: Vec<String> = tools
+        .iter()
+        .map(|tool| {
+            row_of(&[
+                cell(&escape_html(&tool.tool)),
+                num_cell(&fmt_int(tool.calls as f64)),
+                cell(&pairs_of(&tool.statuses)),
+                cell(&pairs_of(&tool.error_codes)),
+                num_cell(&fmt_int(tool.duration_ms.p50)),
+                num_cell(&fmt_int(tool.duration_ms.p95)),
+                num_cell(&fmt_ratio(tool.duration_ms.mean)),
+                num_cell(&fmt_int(tool.duration_ms.max)),
+                num_cell(&fmt_int(tool.truncated as f64)),
+                num_cell(&optional_ratio(tool.mean_budget_used_ratio)),
+                num_cell(&fmt_int(tool.eq as f64)),
+                num_cell(&fmt_int(tool.gte as f64)),
+            ])
+        })
+        .collect();
     panel_of(
         "tools",
         "per tool",
@@ -495,22 +497,18 @@ fn tools_panel(tools: &[ToolStats], empty: bool) -> String {
     )
 }
 
-fn truncation_panel(truncation: &TruncationSummary, empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        vec![
-            row_of(&[
-                label_cell("truncated calls"),
-                num_cell(&fmt_int(truncation.count as f64)),
-            ]),
-            row_of(&[
-                label_cell("truncation rate"),
-                num_cell(&fmt_ratio(truncation.rate)),
-            ]),
-            row_of(&[label_cell("reasons"), cell(&pairs_of(&truncation.reasons))]),
-        ]
-    };
+fn truncation_panel(truncation: &TruncationSummary) -> String {
+    let rows = [
+        row_of(&[
+            label_cell("truncated calls"),
+            num_cell(&fmt_int(truncation.count as f64)),
+        ]),
+        row_of(&[
+            label_cell("truncation rate"),
+            num_cell(&fmt_ratio(truncation.rate)),
+        ]),
+        row_of(&[label_cell("reasons"), cell(&pairs_of(&truncation.reasons))]),
+    ];
     panel_of(
         "truncation",
         "truncation",
@@ -518,25 +516,21 @@ fn truncation_panel(truncation: &TruncationSummary, empty: bool) -> String {
     )
 }
 
-fn relations_panel(relations: &Relations, empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        vec![
-            row_of(&[
-                label_cell("eq (total is complete)"),
-                num_cell(&fmt_int(relations.eq as f64)),
-            ]),
-            row_of(&[
-                label_cell("gte (total is a lower bound)"),
-                num_cell(&fmt_int(relations.gte as f64)),
-            ]),
-            row_of(&[
-                label_cell("eq ratio of calls"),
-                num_cell(&fmt_ratio(relations.eq_ratio)),
-            ]),
-        ]
-    };
+fn relations_panel(relations: &Relations) -> String {
+    let rows = [
+        row_of(&[
+            label_cell("eq (total is complete)"),
+            num_cell(&fmt_int(relations.eq as f64)),
+        ]),
+        row_of(&[
+            label_cell("gte (total is a lower bound)"),
+            num_cell(&fmt_int(relations.gte as f64)),
+        ]),
+        row_of(&[
+            label_cell("eq ratio of calls"),
+            num_cell(&fmt_ratio(relations.eq_ratio)),
+        ]),
+    ];
     panel_of(
         "relations",
         "relations",
@@ -544,21 +538,17 @@ fn relations_panel(relations: &Relations, empty: bool) -> String {
     )
 }
 
-fn coverage_panel(coverage: &Coverage, empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        vec![
-            row_of(&[
-                label_cell("stale calls"),
-                num_cell(&fmt_int(coverage.stale_calls as f64)),
-            ]),
-            row_of(&[
-                label_cell("mean unresolved edges per call"),
-                num_cell(&fmt_ratio(coverage.mean_unresolved_edges)),
-            ]),
-        ]
-    };
+fn coverage_panel(coverage: &Coverage) -> String {
+    let rows = [
+        row_of(&[
+            label_cell("stale calls"),
+            num_cell(&fmt_int(coverage.stale_calls as f64)),
+        ]),
+        row_of(&[
+            label_cell("mean unresolved edges per call"),
+            num_cell(&fmt_ratio(coverage.mean_unresolved_edges)),
+        ]),
+    ];
     panel_of(
         "coverage",
         "coverage",
@@ -566,20 +556,16 @@ fn coverage_panel(coverage: &Coverage, empty: bool) -> String {
     )
 }
 
-fn arg_names_panel(arg_names: &[ArgNameCount], empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        arg_names
-            .iter()
-            .map(|entry| {
-                row_of(&[
-                    cell(&escape_html(&entry.name)),
-                    num_cell(&fmt_int(entry.calls as f64)),
-                ])
-            })
-            .collect()
-    };
+fn arg_names_panel(arg_names: &[ArgNameCount]) -> String {
+    let rows: Vec<String> = arg_names
+        .iter()
+        .map(|entry| {
+            row_of(&[
+                cell(&escape_html(&entry.name)),
+                num_cell(&fmt_int(entry.calls as f64)),
+            ])
+        })
+        .collect();
     panel_of(
         "argument-names",
         "argument names",
@@ -594,11 +580,8 @@ fn arg_names_panel(arg_names: &[ArgNameCount], empty: bool) -> String {
     )
 }
 
-fn trend_panel(points: &[TrendPoint], empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        points
+fn trend_panel(points: &[TrendPoint]) -> String {
+    let rows: Vec<String> = points
             .iter()
             .map(|point| {
                 row_of(&[
@@ -611,8 +594,7 @@ fn trend_panel(points: &[TrendPoint], empty: bool) -> String {
                     ),
                 ])
             })
-            .collect()
-    };
+        .collect();
     panel_of(
         "trend",
         "unresolved edges per day",
@@ -627,33 +609,30 @@ fn trend_panel(points: &[TrendPoint], empty: bool) -> String {
     )
 }
 
-fn index_runs_panel(runs: &[IndexRunRow], empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        runs.iter()
-            .map(|run| {
-                row_of(&[
-                    cell(&escape_html(&run.ts)),
-                    cell(&escape_html(&run.mode)),
-                    num_cell(&fmt_int(run.exit_code as f64)),
-                    num_cell(&fmt_int(run.duration_ms)),
-                    num_cell(&fmt_int(run.files_seen as f64)),
-                    num_cell(&fmt_int(run.files_indexed as f64)),
-                    num_cell(&fmt_int(run.files_skipped as f64)),
-                    num_cell(&fmt_int(run.files_failed as f64)),
-                    num_cell(&fmt_int(run.files_changed_in_run as f64)),
-                    num_cell(&fmt_ratio(run.unresolved_ratio)),
-                    num_cell(&fmt_int(run.db_size_bytes as f64)),
-                    cell(if run.generation_advanced {
-                        "advanced"
-                    } else {
-                        "unchanged"
-                    }),
-                ])
-            })
-            .collect()
-    };
+fn index_runs_panel(runs: &[IndexRunRow]) -> String {
+    let rows: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            row_of(&[
+                cell(&escape_html(&run.ts)),
+                cell(&escape_html(&run.mode)),
+                num_cell(&fmt_int(run.exit_code as f64)),
+                num_cell(&fmt_int(run.duration_ms)),
+                num_cell(&fmt_int(run.files_seen as f64)),
+                num_cell(&fmt_int(run.files_indexed as f64)),
+                num_cell(&fmt_int(run.files_skipped as f64)),
+                num_cell(&fmt_int(run.files_failed as f64)),
+                num_cell(&fmt_int(run.files_changed_in_run as f64)),
+                num_cell(&fmt_ratio(run.unresolved_ratio)),
+                num_cell(&fmt_int(run.db_size_bytes as f64)),
+                cell(if run.generation_advanced {
+                    "advanced"
+                } else {
+                    "unchanged"
+                }),
+            ])
+        })
+        .collect();
     panel_of(
         "index-runs",
         "index runs",
@@ -661,25 +640,21 @@ fn index_runs_panel(runs: &[IndexRunRow], empty: bool) -> String {
     )
 }
 
-fn sessions_panel(sessions: &SessionBreakdown, empty: bool) -> String {
-    let rows: Vec<String> = if empty {
-        Vec::new()
-    } else {
-        vec![
-            row_of(&[
-                label_cell("by session mode"),
-                cell(&pairs_of(&sessions.by_mode)),
-            ]),
-            row_of(&[
-                label_cell("by root kind"),
-                cell(&pairs_of(&sessions.by_root_kind)),
-            ]),
-            row_of(&[
-                label_cell("by repo size bucket"),
-                cell(&pairs_of(&sessions.by_size_bucket)),
-            ]),
-        ]
-    };
+fn sessions_panel(sessions: &SessionBreakdown) -> String {
+    let rows = [
+        row_of(&[
+            label_cell("by session mode"),
+            cell(&pairs_of(&sessions.by_mode)),
+        ]),
+        row_of(&[
+            label_cell("by root kind"),
+            cell(&pairs_of(&sessions.by_root_kind)),
+        ]),
+        row_of(&[
+            label_cell("by repo size bucket"),
+            cell(&pairs_of(&sessions.by_size_bucket)),
+        ]),
+    ];
     panel_of(
         "sessions",
         "sessions",
@@ -687,10 +662,10 @@ fn sessions_panel(sessions: &SessionBreakdown, empty: bool) -> String {
     )
 }
 
-/// Shown last, and only for an empty window: the tables above already say which record is missing.
+/// Shown instead of metric panels when the window has no readable records.
 fn empty_panel() -> String {
     String::from(
-        "<section id=\"empty\" class=\"panel empty-state\">\n<h2>nothing recorded yet</h2>\n<p>No record matches this window. Run the server or the indexer once and the same panels fill in; the layout does not move.</p>\n</section>",
+        "<section id=\"empty\" class=\"panel empty-state\">\n<h2>nothing recorded yet</h2>\n<p>No record matches this window. Run a tool with telemetry enabled or choose a wider window.</p>\n</section>",
     )
 }
 
@@ -748,24 +723,33 @@ fn trend_script(data: &ReportData) -> String {
 /// belong to the caller, and the machine-wide page states both once for the whole machine.
 #[must_use]
 pub fn render_body(data: &ReportData) -> String {
-    let empty = data.totals.records == 0;
-    let panels = [
-        tools_panel(&data.tools, empty),
-        truncation_panel(&data.truncation, empty),
-        relations_panel(&data.relations, empty),
-        coverage_panel(&data.coverage, empty),
-        arg_names_panel(&data.arg_names, empty),
-        trend_panel(&data.unresolved_trend, empty),
-        index_runs_panel(&data.index_runs, empty),
-        sessions_panel(&data.sessions, empty),
-        executions_panel(data),
-    ]
-    .join("\n");
-    if empty {
-        format!("{panels}\n{}", empty_panel())
-    } else {
-        panels
+    if data.totals.records == 0 {
+        return empty_panel();
     }
+    let mut panels = Vec::new();
+    // Execution rows do not supply legacy metrics. A missing source is not a measured zero.
+    if data.totals.calls > 0 {
+        panels.extend([
+            tools_panel(&data.tools),
+            truncation_panel(&data.truncation),
+            relations_panel(&data.relations),
+            coverage_panel(&data.coverage),
+            arg_names_panel(&data.arg_names),
+        ]);
+    }
+    if data.totals.index_runs > 0 {
+        panels.extend([
+            trend_panel(&data.unresolved_trend),
+            index_runs_panel(&data.index_runs),
+        ]);
+    }
+    if data.totals.sessions > 0 {
+        panels.push(sessions_panel(&data.sessions));
+    }
+    if data.totals.execution_records > 0 {
+        panels.push(executions_panel(data));
+    }
+    panels.join("\n")
 }
 
 /// The whole file: everything before the panels — doctype, the one stylesheet and this report's

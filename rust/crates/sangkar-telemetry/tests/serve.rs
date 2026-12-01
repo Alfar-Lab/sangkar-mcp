@@ -27,18 +27,15 @@ use sangkar_telemetry::serve::{
 /// The fixture stamp the TypeScript suite uses.
 const FIXED_TS: &str = "2026-11-18T10:00:00.000Z";
 
-/// The eight panels a body has to carry, by the ids `html.rs` gives them. Named rather than counted:
-/// a page that lost a panel and gained another has the same length.
-const PANEL_IDS: [&str; 8] = [
+/// Metric panels grouped by which record kind can populate them.
+const CALL_PANEL_IDS: [&str; 5] = [
     "tools",
     "truncation",
     "relations",
     "coverage",
     "argument-names",
-    "trend",
-    "index-runs",
-    "sessions",
 ];
+const OTHER_PANEL_IDS: [&str; 4] = ["trend", "index-runs", "sessions", "executions"];
 
 // -------------------------------------------------------------------------------------------
 // Fixtures
@@ -338,8 +335,11 @@ fn get_root_renders_every_repository_and_the_machine_total() {
     );
 
     let body = &answer.body;
-    for id in PANEL_IDS {
+    for id in CALL_PANEL_IDS {
         assert!(body.contains(&format!("id=\"{id}\"")), "the page has {id}");
+    }
+    for id in OTHER_PANEL_IDS {
+        assert!(!body.contains(&format!("id=\"{id}\"")), "no data for {id}");
     }
     assert!(body.contains("id=\"machine\""), "the machine total panel");
     // One section per registered root, in registry order, each labelled with its basename and path.
@@ -574,8 +574,8 @@ fn an_empty_registry_answers_the_machine_panel_alone() {
     let body = get(server.url(), "GET").body;
     assert!(body.contains("records <span>0</span>"));
     assert!(body.contains("no registered repository has recorded anything yet"));
-    for id in PANEL_IDS {
-        assert!(body.contains(&format!("id=\"{id}\"")), "the page has {id}");
+    for id in CALL_PANEL_IDS.into_iter().chain(OTHER_PANEL_IDS) {
+        assert!(!body.contains(&format!("id=\"{id}\"")), "no data for {id}");
     }
     server.close();
 }
