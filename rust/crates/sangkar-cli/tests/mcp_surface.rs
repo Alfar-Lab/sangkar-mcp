@@ -913,7 +913,9 @@ fn mcp_telemetry_uses_the_selected_projects_consent_and_records_only_argument_na
             && names.contains(&Value::from("query"))
     }));
     assert_eq!(entry["status"], "bootstrapping");
-    assert_eq!(entry.get("exit_code"), Some(&Value::Null));
+    assert_eq!(entry["exit_code"], 1);
+    assert_eq!(entry["error_code"], "bootstrapping");
+    assert_eq!(entry["exit_message"], "Index not ready");
     assert!(!raw.contains("private-mcp-symbol"));
     assert!(!raw.contains("selected"));
 }
@@ -963,6 +965,30 @@ fn a_panicking_handler_answers_internal_and_the_surface_keeps_answering() {
     let status = ordinary.call("status", None);
     assert_eq!(status.is_error, Some(false), "status answers: {status:?}");
     assert_eq!(envelope_of(&status)["status"], "ok");
+
+    let mut entries = Vec::new();
+    for file in fs::read_dir(machine.data_dir.join("telemetry")).expect("telemetry directory") {
+        let raw = fs::read_to_string(file.expect("daily file").path()).expect("read log");
+        assert!(!raw.contains("the handler panicked on purpose"));
+        entries.extend(
+            raw.lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("an execution record")),
+        );
+    }
+    assert_eq!(entries.len(), 3);
+    let successes: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["status"] == "ok")
+        .collect();
+    assert_eq!(successes.len(), 1);
+    assert_eq!(successes[0]["exit_code"], 0);
+    assert_eq!(successes[0]["error_code"], Value::Null);
+    assert_eq!(successes[0]["exit_message"], "Completed successfully");
+    for entry in entries.iter().filter(|entry| entry["status"] == "error") {
+        assert_eq!(entry["exit_code"], 1);
+        assert_eq!(entry["error_code"], "internal");
+        assert_eq!(entry["exit_message"], "Internal error");
+    }
 }
 
 // -------------------------------------------------------------------------------------------

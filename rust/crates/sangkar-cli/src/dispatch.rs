@@ -61,7 +61,7 @@ use sangkar_core::cursor::Cursor;
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TestCensus, bootstrapping,
 };
-use sangkar_core::errors::AppError;
+use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::global_config;
 use sangkar_core::instructions;
 use sangkar_core::log;
@@ -386,12 +386,12 @@ fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
     if let Some(code) = confirm_tree(&gate, &mut run.stdin, &mut run.stderr) {
         return code;
     }
-    let code = if invocation.globals.json {
+    let (code, error_code) = if invocation.globals.json {
         run_index_json(run, &config, &invocation)
     } else {
         run_index_human(run, &config, &invocation)
     };
-    index_telemetry(&config, &invocation, code, started);
+    index_telemetry(&config, &invocation, code, error_code, started);
     code
 }
 
@@ -401,13 +401,16 @@ fn run_index_human(
     run: &mut Invocation<'_>,
     config: &AppConfig,
     invocation: &VerbInvocation,
-) -> i32 {
+) -> (i32, Option<ErrorCode>) {
     // An unrecognised mode is impossible here (`--mode` is a declared enum), and the worker's own
     // `full` default is what the caller who named none gets.
     let mode = invocation.args.text("mode").unwrap_or("full");
-    let code = match start_worker(config, mode, invocation.args.switch("force")) {
-        Ok(code) => code,
-        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
+    let (code, error_code) = match start_worker(config, mode, invocation.args.switch("force")) {
+        Ok(code) => (code, None),
+        Err(error) => (
+            failure_refusal(run.stderr, &error, EXIT_FAILURE),
+            Some(error.code),
+        ),
     };
     // Only the verb registers, and only a run that published or found nothing to do: `worker` is
     // spawned for a tree the server already knows, and a registration of a failed run would add a
@@ -419,7 +422,7 @@ fn run_index_human(
             &[],
         );
     }
-    code
+    (code, error_code)
 }
 
 /// The `--json` index run after the gate: the shared graphless report, one envelope on stdout, and
@@ -429,7 +432,7 @@ fn run_index_json(
     run: &mut Invocation<'_>,
     config: &AppConfig,
     invocation: &VerbInvocation,
-) -> i32 {
+) -> (i32, Option<ErrorCode>) {
     let mut args = Map::new();
     args.insert(
         "force".to_owned(),
@@ -446,20 +449,32 @@ fn run_index_json(
         run_without_graph(config, &Logger::new("index"), now_iso, &index_args(&args));
     let envelope = crate::route::route(payload_as_value(envelope), "index", None);
     match render_output(&envelope, "index", true) {
-        Ok(rendered) => write(run.stdout, rendered.as_bytes(), code),
-        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
+        Ok(rendered) => (
+            write(run.stdout, rendered.as_bytes(), code),
+            envelope.error.map(|error| error.code),
+        ),
+        Err(error) => (
+            failure_refusal(run.stderr, &error, EXIT_FAILURE),
+            Some(error.code),
+        ),
     }
 }
 
 /// The telemetry record of one index run, written only when telemetry is enabled.
-fn index_telemetry(config: &AppConfig, invocation: &VerbInvocation, code: i32, started: Instant) {
+fn index_telemetry(
+    config: &AppConfig,
+    invocation: &VerbInvocation,
+    code: i32,
+    error_code: Option<ErrorCode>,
+    started: Instant,
+) {
     if !config.telemetry.enabled {
         return;
     }
-    let status = match code {
-        0 => "ok",
-        2 => "nothing_to_do",
-        75 => "busy",
+    let status = match (code, error_code) {
+        (0, None) => "ok",
+        (2, None) => "nothing_to_do",
+        (75, None | Some(ErrorCode::INDEX_LOCKED)) => "busy",
         _ => "error",
     };
     sangkar_telemetry::execution::append(
@@ -467,7 +482,8 @@ fn index_telemetry(config: &AppConfig, invocation: &VerbInvocation, code: i32, s
         "cli.index".to_owned(),
         invocation.args.supplied_flags(),
         status,
-        Some(code),
+        code,
+        error_code,
         started.elapsed(),
     );
 }
@@ -583,14 +599,16 @@ fn run_tool(run: &mut Invocation<'_>, name: &str, argv: &[String]) -> i32 {
     } else {
         config::with_repo(&startup, &repo_root, Some(&data_dir))
     };
-    let (code, status) = run_tool_for_repo(run, name, tool, &config, &parsed.args, globals.json);
+    let (code, status, error_code) =
+        run_tool_for_repo(run, name, tool, &config, &parsed.args, globals.json);
     if config.telemetry.enabled {
         sangkar_telemetry::execution::append(
             &config.telemetry,
             format!("cli.{name}"),
             parsed.supplied,
             status,
-            Some(code),
+            code,
+            error_code,
             started.elapsed(),
         );
     }
@@ -604,15 +622,15 @@ fn run_tool_for_repo(
     config: &AppConfig,
     args: &crate::args::ToolArgs,
     json: bool,
-) -> (i32, &'static str) {
+) -> (i32, &'static str, Option<ErrorCode>) {
     let store = match open_store(&config.data_dir) {
         Ok(store) => Rc::new(store),
-        Err(StoreFailure::Missing) => return (absent(run, name, config, json), "bootstrapping"),
+        Err(StoreFailure::Missing) => return absent(run, name, config, json),
         Err(failure) => {
             let error = failure.error().unwrap_or_else(|| {
                 AppError::internal(format!("the graph could not be opened: {failure:?}"))
             });
-            return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error");
+            return tool_failure(run, &error);
         }
     };
     // The identity guard `mcp::opened` applies, on the same store: a moved tree is served with its
@@ -624,13 +642,13 @@ fn run_tool_for_repo(
             &config.data_dir.join(DATABASE_FILE),
         ) {
             Ok(stale_reason) => stale_reason,
-            Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+            Err(error) => return tool_failure(run, &error),
         },
-        Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+        Err(error) => return tool_failure(run, &error),
     };
     let context = match context_of(config, Rc::clone(&store), name) {
         Ok(context) => context,
-        Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+        Err(error) => return tool_failure(run, &error),
     };
 
     let envelope = (tool.handle)(&context, args);
@@ -640,18 +658,24 @@ fn run_tool_for_repo(
     // with the protocol's answer to the same call.
     let envelope = crate::route::route(envelope, name, stale_reason.as_deref());
     match render_output(&envelope, name, json) {
-        Ok(rendered) => {
-            let expected = exit_code_of(&envelope);
-            let code = write(run.stdout, rendered.as_bytes(), expected);
-            let status = if code == expected {
-                envelope.status.as_str()
-            } else {
-                "error"
-            };
-            (code, status)
-        }
-        Err(error) => (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+        Ok(rendered) => (
+            write(run.stdout, rendered.as_bytes(), exit_code_of(&envelope)),
+            envelope.status.as_str(),
+            envelope.error.map(|error| error.code),
+        ),
+        Err(error) => tool_failure(run, &error),
     }
+}
+
+fn tool_failure(
+    run: &mut Invocation<'_>,
+    error: &AppError,
+) -> (i32, &'static str, Option<ErrorCode>) {
+    (
+        failure_refusal(run.stderr, error, EXIT_FAILURE),
+        "error",
+        Some(error.code),
+    )
 }
 
 /// The configuration every tool path and the `index` verb share, with a start-up failure reported as
@@ -673,11 +697,16 @@ fn load(run: &Invocation<'_>, argv: &[String]) -> Result<AppConfig, i32> {
 /// `status` without `--json` is the deliberate exception to "every tool answers with an envelope" —
 /// "no index yet" is its whole job. Every other tool's absence answer is a failure, because a tool that could not read
 /// a graph has not answered the question it was asked, and an exit 0 would say it had.
-fn absent(run: &mut Invocation<'_>, name: &str, config: &AppConfig, json: bool) -> i32 {
+fn absent(
+    run: &mut Invocation<'_>,
+    name: &str,
+    config: &AppConfig,
+    json: bool,
+) -> (i32, &'static str, Option<ErrorCode>) {
     let reason = absent_reason(&config.data_dir.join(DATABASE_FILE));
     if name == "status" && !json {
         let line = format!("{reason}\n");
-        return write(run.stdout, line.as_bytes(), 0);
+        return (write(run.stdout, line.as_bytes(), 0), "bootstrapping", None);
     }
     let spec = EnvelopeSpec::new(
         reason,
@@ -691,8 +720,12 @@ fn absent(run: &mut Invocation<'_>, name: &str, config: &AppConfig, json: bool) 
         ),
     );
     match render_output(&envelope, name, json) {
-        Ok(rendered) => write(run.stdout, rendered.as_bytes(), EXIT_FAILURE),
-        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
+        Ok(rendered) => (
+            write(run.stdout, rendered.as_bytes(), EXIT_FAILURE),
+            envelope.status.as_str(),
+            envelope.error.map(|error| error.code),
+        ),
+        Err(error) => tool_failure(run, &error),
     }
 }
 

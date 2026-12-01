@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use sangkar_core::errors::ErrorCode;
+use sangkar_telemetry::execution::ExecutionRecord;
 use sangkar_telemetry::html::{escape_html, render_body, render_html};
 use sangkar_telemetry::html_multi::{ReportSection, render_multi_page, render_multi_report};
 use sangkar_telemetry::report::{
@@ -62,12 +64,14 @@ fn fixture() -> ReportData {
             install_ids: 1,
             days: 2,
         },
-        executions: vec![sangkar_telemetry::execution::ExecutionRecord {
+        executions: vec![ExecutionRecord {
             timestamp: "<time>".to_owned(),
             function: "cli.<search>".to_owned(),
             args: vec!["<arg>".to_owned()],
             status: "<ok>".to_owned(),
             exit_code: None,
+            error_code: Some(ErrorCode::BUDGET_TOO_LARGE),
+            exit_message: Some("Result does not fit the output budget".to_owned()),
             duration_ms: 12,
         }],
         tools: vec![
@@ -367,6 +371,59 @@ fn a_hostile_tool_name_is_escaped_and_never_becomes_markup() {
     assert!(
         page.contains("&lt;b&gt;depth&lt;/b&gt;"),
         "an argument name is escaped too"
+    );
+}
+
+#[test]
+fn execution_metadata_columns_follow_exit_code_and_read_absent_as_a_dash() {
+    let mut data = fixture();
+    data.executions.push(ExecutionRecord {
+        timestamp: "2026-11-18T10:00:00.000Z".to_owned(),
+        function: "cli.status".to_owned(),
+        args: Vec::new(),
+        status: "ok".to_owned(),
+        exit_code: Some(0),
+        error_code: None,
+        exit_message: None,
+        duration_ms: 3,
+    });
+    let page = render_html(&data, GENERATED_AT, Some("7d"));
+    let executions = panel(&page, "executions");
+
+    assert!(
+        executions.contains(
+            "<th scope=\"col\">exit code</th><th scope=\"col\">error code</th><th scope=\"col\">exit message</th><th scope=\"col\">duration ms</th>"
+        ),
+        "the two metadata columns sit between exit code and duration: {executions}"
+    );
+    assert!(
+        executions.contains(
+            "<td>&lt;ok&gt;</td><td>—</td><td>budget_too_large</td><td>Result does not fit the output budget</td><td class=\"num\">12</td>"
+        ),
+        "a present error code and message fill their cells: {executions}"
+    );
+    assert!(
+        executions.contains("<td>0</td><td>—</td><td>—</td><td class=\"num\">3</td>"),
+        "an absent error code and message read as the em dash, not as a blank: {executions}"
+    );
+}
+
+#[test]
+fn execution_metadata_is_escaped_in_its_own_cells() {
+    let mut data = fixture();
+    data.executions[0].error_code = None;
+    data.executions[0].exit_message = Some("<b>bad</b> & \"quoted\"".to_owned());
+    let page = render_html(&data, GENERATED_AT, Some("7d"));
+    let executions = panel(&page, "executions");
+
+    assert!(
+        executions.contains("&lt;b&gt;bad&lt;/b&gt; &amp; &quot;quoted&quot;"),
+        "the exit message is escaped: {executions}"
+    );
+    assert!(!executions.contains("<b>bad"));
+    assert!(
+        executions.contains("<td>—</td><td>—</td><td>&lt;b&gt;bad"),
+        "an absent error code beside a present message still reads as a dash: {executions}"
     );
 }
 

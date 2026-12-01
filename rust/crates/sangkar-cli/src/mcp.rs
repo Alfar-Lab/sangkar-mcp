@@ -102,7 +102,7 @@ use sangkar_tools::status::manifest::STATUS_RETRY_AFTER_MS;
 
 use crate::args::parse_args;
 use crate::dispatch::{context_of, input_table};
-use crate::render::{EXIT_FAILURE, mcp_text};
+use crate::render::{EXIT_FAILURE, exit_code_of, mcp_text};
 use crate::route::{GraphFacts, boundary_fail, boundary_spec, guard_root, is_error_status, route};
 use crate::store_lifecycle::{Store, StoreFailure, absent_reason, open_store};
 
@@ -270,7 +270,8 @@ impl Surface {
                 format!("mcp.{}", tool.name),
                 args,
                 envelope.status.as_str(),
-                None,
+                exit_code_of(&envelope),
+                envelope.error.as_ref().map(|error| error.code),
                 started.elapsed(),
             );
         }

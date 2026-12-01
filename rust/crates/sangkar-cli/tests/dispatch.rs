@@ -211,6 +211,8 @@ fn cli_telemetry_uses_project_settings_then_global_and_reports_completed_calls()
     assert_eq!(entry["args"], serde_json::json!(["query"]));
     assert_eq!(entry["status"], "bootstrapping");
     assert_eq!(entry["exit_code"], 1);
+    assert_eq!(entry["error_code"], "bootstrapping");
+    assert_eq!(entry["exit_message"], "Index not ready");
     assert!(
         entry["timestamp"]
             .as_str()
@@ -224,6 +226,7 @@ fn cli_telemetry_uses_project_settings_then_global_and_reports_completed_calls()
     assert!(report.stdout.contains("(1 records, 0 unparsed lines)"));
     let html = fs::read_to_string(logs.join("report.html")).expect("read the report");
     assert!(html.contains("cli.search"));
+    assert!(html.contains("Index not ready"));
     assert!(!html.contains("private-symbol"));
 }
 
@@ -647,6 +650,23 @@ fn index_json_answers_one_envelope_line_for_each_worker_outcome() {
             lines[0]
         );
     }
+
+    let mut statuses = Vec::new();
+    for file in fs::read_dir(tree.join(".sangkar/telemetry")).expect("telemetry directory") {
+        let raw = fs::read_to_string(file.expect("daily file").path()).expect("read log");
+        assert!(!raw.contains("WORKER-NOISE"));
+        statuses.extend(
+            raw.lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("an execution record")),
+        );
+    }
+    let no_report = statuses
+        .iter()
+        .find(|entry| entry["exit_code"] == 0)
+        .expect("worker exit 0");
+    assert_eq!(no_report["status"], "error", "the worker did not publish");
+    assert_eq!(no_report["error_code"], "internal");
+    assert_eq!(no_report["exit_message"], "Internal error");
 
     // A worker that cannot start answers the failure envelope and exits 1, still on one line.
     let missing = machine.home().join("no-such-worker");

@@ -25,6 +25,7 @@
 
 use std::collections::BTreeMap;
 
+use sangkar_core::errors::ErrorCode;
 use sangkar_core::log;
 
 use crate::report::{
@@ -337,6 +338,11 @@ fn optional_ratio(value: Option<f64>) -> String {
     value.map_or_else(|| String::from(NO_VALUE), fmt_ratio)
 }
 
+/// An absent metadata field reads as the em dash, like an absent exit code; a present one is escaped.
+fn optional_text(value: Option<&str>) -> String {
+    value.map_or_else(|| String::from(NO_VALUE), escape_html)
+}
+
 /// `key: count` with the keys ascending.
 ///
 /// `BTreeMap`'s order is the byte order of the keys, which is the code-unit order
@@ -432,6 +438,8 @@ fn executions_panel(data: &ReportData) -> String {
                         .exit_code
                         .map_or_else(|| "—".to_owned(), |code| code.to_string()),
                 )),
+                cell(&optional_text(entry.error_code.map(ErrorCode::as_str))),
+                cell(&optional_text(entry.exit_message.as_deref())),
                 num_cell(&fmt_int(entry.duration_ms as f64)),
             ])
         })
@@ -443,6 +451,8 @@ fn executions_panel(data: &ReportData) -> String {
             "arguments",
             "status",
             "exit code",
+            "error code",
+            "exit message",
             "duration ms",
         ],
         &rows,

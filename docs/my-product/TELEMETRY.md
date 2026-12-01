@@ -14,15 +14,21 @@ The destination is `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, using the UTC date at
 errors are logged without changing the operation's result. No records are uploaded.
 
 ```jsonl
-{"timestamp":"2026-11-30T08:00:01.000Z","function":"mcp.search","args":["query","limit"],"status":"ok","exit_code":null,"duration_ms":18}
+{"timestamp":"2026-11-30T08:00:01.000Z","function":"mcp.search","args":["query","limit"],"status":"error","exit_code":1,"error_code":"budget_too_large","exit_message":"Result does not fit the output budget","duration_ms":18}
 ```
 
 `args` contains only declared names actually supplied, never values. `status` describes the
-operation, `exit_code` is the CLI process exit code or `null` for MCP, and `duration_ms` is elapsed
-wall-clock time measured with a monotonic clock. Both `sangkar telemetry` and `--serve` read this
-format and legacy records. They display compact entries in **Executions** and count them in total
-records, without counting them as legacy calls, index runs, or sessions. `--since` applies to both
-formats. The file and server commands are described in §6.
+operation. `exit_code` is the CLI process exit code or, for MCP, a per-call outcome using the CLI
+convention: `0` for `ok`, `not_found`, and `ambiguous`; `1` for `error` and `bootstrapping`. It is
+not the MCP server's process exit code. `error_code` is the structured application error code when
+available, otherwise `null`. `exit_message` is a fixed summary of the error code or status, never
+raw error text, queries, paths, or argument values. `duration_ms` is elapsed wall-clock time measured
+with a monotonic clock.
+
+Both `sangkar telemetry` and `--serve` display these fields in **Executions**. Older execution rows
+with `exit_code: null` or missing `error_code` and `exit_message` still read and display missing values
+as a dash. Execution rows count toward total records, not legacy calls, index runs, or sessions.
+`--since` applies to both execution and legacy records. See §6 for file and server commands.
 
 ## Legacy reference
 

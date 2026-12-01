@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 
+use sangkar_core::errors::ErrorCode;
 use sangkar_telemetry::record::{
     CallSpec, Kind, RecordContext, RecordStatus, RepoSizeBucket, RootKind, SessionFacts,
     SessionMode, call_record_of, session_record_of,
@@ -512,20 +513,37 @@ fn the_run_table_is_chronological_and_carries_the_file_counters() {
 #[test]
 fn compact_execution_lines_are_read_filtered_counted_and_not_misclassified() {
     let dir = TempDir::new("report-executions");
-    let old = json!({"timestamp":"2026-11-17T10:00:00.000Z","function":"cli.search","args":["old"],"status":"ok","exit_code":0,"duration_ms":7});
-    let current = json!({"timestamp":"2026-11-18T10:00:00.000Z","function":"mcp.search","args":["<x>"],"status":"error","exit_code":null,"duration_ms":11});
+    // Before the window: dropped by `since`, whatever its shape.
+    let before = json!({"timestamp":"2026-11-17T10:00:00.000Z","function":"cli.search","args":["old"],"status":"ok","exit_code":0,"duration_ms":7});
+    // Written before the metadata columns existed: no `error_code` or `exit_message` key at all.
+    let legacy = json!({"timestamp":"2026-11-18T09:00:00.000Z","function":"cli.status","args":[],"status":"error","exit_code":null,"duration_ms":5});
+    let current = json!({"timestamp":"2026-11-18T10:00:00.000Z","function":"mcp.search","args":["<x>"],"status":"error","exit_code":null,"error_code":"budget_too_large","exit_message":"Result does not fit the output budget","duration_ms":11});
     write_jsonl(
         dir.path(),
         "2026-11-18.jsonl",
-        &[old.to_string(), current.to_string()],
+        &[before.to_string(), legacy.to_string(), current.to_string()],
     );
 
     let read = read_records(dir.path(), Some(parse_since("2026-11-18", now()).unwrap()));
     assert_eq!(read.records.len(), 0);
-    assert_eq!(read.executions.len(), 1);
-    assert_eq!(read.executions[0].function, "mcp.search");
-    assert_eq!(read.data.totals.records, 1);
-    assert_eq!(read.data.totals.execution_records, 1);
+    assert_eq!(read.executions.len(), 2);
+    assert_eq!(read.executions[0].function, "cli.status");
+    assert_eq!(read.executions[0].exit_code, None);
+    assert_eq!(read.executions[0].error_code, None);
+    assert_eq!(read.executions[0].exit_message, None);
+    assert_eq!(read.executions[1].function, "mcp.search");
+    assert_eq!(read.executions[1].exit_code, None);
+    assert_eq!(
+        read.executions[1].error_code,
+        Some(ErrorCode::BUDGET_TOO_LARGE)
+    );
+    assert_eq!(
+        read.executions[1].exit_message.as_deref(),
+        Some("Result does not fit the output budget")
+    );
+    assert_eq!(read.data.totals.records, 2);
+    assert_eq!(read.data.totals.execution_records, 2);
+    assert_eq!(read.unparsed, 0);
     assert_eq!(read.data.totals.calls, 0);
     assert_eq!(read.data.totals.install_ids, 0);
     assert_eq!(read.data.totals.unparsed, 0);

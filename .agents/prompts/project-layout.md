@@ -176,10 +176,10 @@ list in `registry.rs`, never directory scanning. If the tool takes arguments, `a
 the nine envelope fields stay intact, and the tool's own test gains the assertion. Payload keys are a public
 contract; `rust/crates/sangkar-cli/tests/goldens.rs` compares key sets, key order and array order exactly.
 
-**Add a telemetry field.** `rust/crates/sangkar-telemetry/src/record.rs`, `docs/my-product/TELEMETRY.md` §4
-and the report panel in `rust/crates/sangkar-telemetry/src/html.rs` change in the same commit; a record field
-the doc does not name is a defect. The record shape is pinned byte for byte by
-`rust/crates/sangkar-telemetry/tests/record_sink.rs`.
+**Add a telemetry field.** Update `rust/crates/sangkar-telemetry/src/execution.rs`, the Current Rust
+behavior section of `docs/my-product/TELEMETRY.md`, and the Executions panel in
+`rust/crates/sangkar-telemetry/src/html.rs` together. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
+The legacy schemas remain in `rust/crates/sangkar-telemetry/src/record.rs` and §4 of the telemetry doc.
 
 **Add a table or column.** Write the file under `rust/crates/sangkar-store/migrations/raw/` — the 0000 stream
 stays the drizzle-kit capture of the eleven tables and is never edited — add its constant and its
