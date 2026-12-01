@@ -26,7 +26,7 @@ v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION]
 
 | Component | Named | Bumped by | Resets |
 |---|---|---|---|
-| `MAJOR` | major release | a breaking change: removed endpoint, changed API or data shape, re-architected core | `MINOR` and `PATCH` → 0 |
+| `MAJOR` | major release | a breaking change: removed endpoint, changed API or database shape, re-architected core or any non-backward-compatible addition | `MINOR` and `PATCH` → 0 |
 | `MINOR` | new feature | a backward-compatible addition | `PATCH` → 0 |
 | `PATCH` | fix | a bug, a performance or security fix, no new feature, no break | nothing |
 
