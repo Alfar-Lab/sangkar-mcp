@@ -35,7 +35,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.8.0-beta.1` and `--version 0.8.0-beta.1` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.9.0-beta.1` and `--version 0.9.0-beta.1` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
@@ -59,7 +59,7 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.8.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.9.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
 installer's `--version` flag; the CLI itself has six verbs and no flag that prints a version.
 
@@ -190,8 +190,10 @@ Three settings the process environment decides, so they outrank the file:
 
 Completed CLI tool calls, `sangkar index`, and MCP tool calls append one record to the selected
 repo's `<dataDir>/telemetry/YYYY-MM-DD.jsonl` when enabled. Only argument names are recorded, not
-values. `sangkar telemetry` writes `<dataDir>/telemetry/report.html`; it reads both current execution
-records and older logs. No records are uploaded.
+values. New records include an exit code and a fixed exit message, not raw error text.
+`sangkar telemetry` writes `<dataDir>/telemetry/report.html`; the file and `--serve` show calls,
+outcomes, and median / maximum latency by tool, followed by individual executions. Older logs
+remain readable. No records are uploaded.
 
 Maintainer detail — how a release is cut, what its GitHub Release carries, how the root `install.sh`
 installs it, and the check list to run before a tag — is in [docs/maintainers.md](docs/maintainers.md).
