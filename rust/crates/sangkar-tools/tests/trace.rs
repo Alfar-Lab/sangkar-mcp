@@ -15,9 +15,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use sangkar_core::budget::budget_floor_of;
 use sangkar_core::config::load_config;
 use sangkar_core::cursor::{Cursor, CursorExpectation};
-use sangkar_core::envelope::{Envelope, Status, TestCensus};
+use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason};
 use sangkar_core::errors::AppError;
 use sangkar_domain::resolve::CANDIDATE_CAP;
 use sangkar_domain::unresolved::UNRESOLVED_BUCKETS;
@@ -817,8 +818,6 @@ fn a_resolved_trace_groups_both_directions_in_the_contracts_order() {
         payload["resolution"],
         serde_json::json!({
             "query": "alpha",
-            "matched": "src/a.ts::alpha",
-            "kind": "function",
             "how": "exact name, 1 of 1 candidate",
             "confidence": "extracted",
         })
@@ -941,7 +940,8 @@ fn the_unresolved_rows_explain_the_scope_and_an_unbound_site_makes_totals_a_lowe
             "tier": "unresolved",
         }])
     );
-    assert_eq!(payload["not_indexed"], serde_json::json!([]));
+    assert!(payload.get("not_indexed").is_none());
+    assert!(envelope.coverage.not_indexed.is_empty());
     assert_eq!(envelope.coverage.indexed, 1);
     assert_eq!(envelope.coverage.unresolved_edges, 1);
     assert!(envelope.coverage.complete);
@@ -1051,12 +1051,17 @@ fn every_unresolved_row_carries_the_bucket_the_store_names() {
         .iter()
         .map(|row| row["bucket"].as_str().expect("a bucket"))
         .collect();
-    assert_eq!(buckets, UNRESOLVED_BUCKETS.to_vec());
+    // Default listing is material-only; the non-material buckets stay in the unfiltered census.
+    assert_eq!(buckets, vec!["receiver_type_unknown", "ambiguous"]);
     assert!(
         buckets
             .iter()
             .all(|bucket| UNRESOLVED_BUCKETS.contains(bucket)),
         "the closed taxonomy only"
+    );
+    assert_eq!(
+        envelope.payload.as_ref().expect("payload")["unresolved_census"]["total"],
+        6
     );
 }
 
@@ -1208,6 +1213,58 @@ fn a_tie_is_ambiguous_with_a_capped_candidate_list_and_no_body() {
 }
 
 #[test]
+fn a_budget_cut_reports_only_candidates_trace_returned() {
+    let ctx = ctx();
+    let whole = handle(&ctx, &TraceArgs::new("dup"));
+    let candidates = whole.payload.as_ref().expect("a tie payload")["candidates"]
+        .as_array()
+        .expect("candidate rows");
+    assert_eq!(candidates.len(), CANDIDATE_CAP);
+    let mut returned_none = false;
+    let mut returned_some = false;
+    for budget in 1..budget_floor_of(&whole) {
+        let envelope = handle(
+            &ctx,
+            &TraceArgs {
+                budget: Some(budget),
+                ..TraceArgs::new("dup")
+            },
+        );
+        if !envelope.truncated {
+            continue;
+        }
+        assert_eq!(envelope.status, Status::Ambiguous);
+        assert_eq!(envelope.truncation_reason, Some(TruncationReason::Budget));
+        assert_eq!(envelope.next, None);
+        assert!(budget_floor_of(&envelope) <= budget);
+        let rows = envelope.payload.as_ref().expect("a tie payload")["candidates"]
+            .as_array()
+            .expect("candidate rows");
+        assert_eq!(rows, &candidates[..rows.len()]);
+        assert_eq!(
+            envelope.totals.get("total_relation"),
+            Some(&Value::from("gte"))
+        );
+        assert_eq!(
+            envelope.totals.get("candidates_total"),
+            Some(&Value::from(7))
+        );
+        assert_eq!(
+            envelope.totals.get("candidates_shown"),
+            Some(&Value::from(rows.len())),
+            "budget {budget}"
+        );
+        returned_none |= rows.is_empty();
+        returned_some |= !rows.is_empty() && rows.len() < candidates.len();
+    }
+    assert!(returned_none, "a tight budget must remove every candidate");
+    assert!(
+        returned_some,
+        "a tight budget must also leave a proper prefix"
+    );
+}
+
+#[test]
 fn kinds_narrow_resolution_so_a_tie_across_kinds_can_resolve() {
     let tied = handle(&ctx(), &TraceArgs::new("run"));
     assert_eq!(tied.status, Status::Ambiguous);
@@ -1232,13 +1289,9 @@ fn a_tie_wider_than_the_cap_reports_the_matched_total_and_the_shown_count() {
     let payload = envelope.payload.as_ref().expect("a candidates payload");
     let shown = payload["candidates"].as_array().map(Vec::len);
     assert_eq!(shown, Some(CANDIDATE_CAP));
-    assert_eq!(payload["candidates_total"], 7);
-    assert_eq!(payload["candidates_shown"], CANDIDATE_CAP as u64);
-    assert!(
-        payload["candidates_total"].as_u64() > payload["candidates_shown"].as_u64(),
-        "the tie is wider than the list this payload carries"
-    );
-    // One number per name: the totals, the payload and the prose cannot disagree.
+    // The tie's size lives in totals only: the payload carries the list, never a second count.
+    assert!(payload.get("candidates_total").is_none());
+    assert!(payload.get("candidates_shown").is_none());
     assert_eq!(
         envelope.totals.get("candidates_total"),
         Some(&Value::from(7))
@@ -1792,7 +1845,7 @@ fn polyglot() -> FakeReader {
     let legacy_entry = polyglot_node(30, "src/legacy.js::legacyEntry", "function", 3);
     let duplicate_parse = polyglot_node(27, "src/duplicate.ts::parseInput", "function", 4);
     let uses_ghost = polyglot_node(20, "src/broken-import.ts::usesGhost", "function", 5);
-    let test_alpha = polyglot_node(79, "tests/chain.test.ts::testAlpha", "test", 3);
+    let test_alpha = polyglot_node(79, "tests/chain.test.ts::testAlpha", "test", 5);
     let chain_parse = polyglot_node(25, "src/chain.ts::parseInput", "function", 15);
     let widget = polyglot_node(70, "src/widget.tsx::Widget", "class", 3);
     let chain_file = polyglot_node(21, "src/chain.ts::chain.ts", "file", 1);
@@ -2037,8 +2090,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
     };
     let envelope = handle(&context, &args);
 
-    // The Done-when: the page-2 token the Rust binary mints is byte-identical to the TypeScript's,
-    // which pins the generation, the repo, the argument digest and the page position (3 of 16).
+    // Exact golden bytes pin the generation, repo, argument digest and page position (5 of 16).
     assert_eq!(
         envelope.next.as_deref(),
         expected["next"].as_str(),
@@ -2065,9 +2117,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         "the served envelope is the golden's, minus the root-owned `read_status.decisive`"
     );
 
-    // The token the golden carries verifies under the same key, the same call and the same repo, and
-    // it addresses the third neighbour: the two implementations agree on the position, not just on
-    // the bytes.
+    // The golden token verifies under the same key and call, and resumes after five of sixteen.
     let verified = context.cursor.verify(
         expected["next"].as_str().expect("the golden's next"),
         &CursorExpectation {
@@ -2076,5 +2126,5 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
             args_hash: args_hash_of(&args),
         },
     );
-    assert_eq!(verified.position(), Some(3));
+    assert_eq!(verified.position(), Some(5));
 }

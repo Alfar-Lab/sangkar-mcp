@@ -735,7 +735,7 @@ fn every_what_answers_with_its_own_payload_shape_in_the_contracts_key_order() {
                 ..ExpandArgs::new("src/a.ts::Widget")
             },
             What::Members,
-            vec!["target", "what", "why", "members"],
+            vec!["target", "what", "members"],
         ),
         (
             ExpandArgs {
@@ -743,7 +743,7 @@ fn every_what_answers_with_its_own_payload_shape_in_the_contracts_key_order() {
                 ..ExpandArgs::new("src/a.ts::Widget.render")
             },
             What::Edges,
-            vec!["target", "what", "why", "direction", "depth", "in", "out"],
+            vec!["target", "what", "direction", "depth", "in", "out"],
         ),
         (
             ExpandArgs {
@@ -754,7 +754,6 @@ fn every_what_answers_with_its_own_payload_shape_in_the_contracts_key_order() {
             vec![
                 "target",
                 "what",
-                "why",
                 "path",
                 "source_drift",
                 "window",
@@ -767,7 +766,7 @@ fn every_what_answers_with_its_own_payload_shape_in_the_contracts_key_order() {
                 ..ExpandArgs::new("src/a.ts::Widget")
             },
             What::Coverage,
-            vec!["target", "what", "why", "prefix", "files", "not_indexed"],
+            vec!["target", "what", "prefix", "files", "not_indexed"],
         ),
         (
             ExpandArgs {
@@ -775,7 +774,7 @@ fn every_what_answers_with_its_own_payload_shape_in_the_contracts_key_order() {
                 ..ExpandArgs::new("src/a.ts::Widget")
             },
             What::Outline,
-            vec!["target", "what", "why", "path", "members"],
+            vec!["target", "what", "path", "members"],
         ),
     ];
 
@@ -967,7 +966,33 @@ fn an_explicit_what_wins_and_is_echoed_as_requested() {
         },
     );
     let payload = payload_of(&envelope);
-    assert_eq!(payload["why"], Value::String("requested: edges".to_owned()));
+    assert!(
+        payload.get("why").is_none(),
+        "an explicit success omits why"
+    );
+}
+
+#[test]
+fn explicit_success_omits_why_while_inference_keeps_it() {
+    let scratch = Scratch::new("why-gate");
+    let ctx = context(graph(), &scratch.root);
+
+    // Explicit `what` on a successful answer: `payload.what` already says it, so no `why`.
+    let explicit = handle(
+        &ctx,
+        &ExpandArgs {
+            what: Some(What::Members),
+            ..ExpandArgs::new("src/a.ts::Widget")
+        },
+    );
+    assert!(payload_of(&explicit).get("why").is_none());
+
+    // Inferred from kind: the selection is disclosed, so `why` stays.
+    let inferred = handle(&ctx, &ExpandArgs::new("src/a.ts::Widget"));
+    assert_eq!(
+        payload_of(&inferred)["why"],
+        Value::String("inferred: class -> members".to_owned())
+    );
 }
 
 #[test]
@@ -984,9 +1009,9 @@ fn coverage_on_a_node_answers_for_that_nodes_file() {
     );
     let payload = payload_of(&envelope);
 
-    assert_eq!(
-        payload["why"],
-        Value::String("requested: coverage".to_owned())
+    assert!(
+        payload.get("why").is_none(),
+        "an explicit success omits why"
     );
     assert_eq!(payload["prefix"], Value::String(A_PATH.to_owned()));
     assert_eq!(payload["target"]["kind"], Value::String("class".to_owned()));
@@ -1015,9 +1040,9 @@ fn outline_lists_a_classs_members_in_source_order_with_signature() {
     );
     let payload = payload_of(&envelope);
 
-    assert_eq!(
-        payload["why"],
-        Value::String("requested: outline".to_owned())
+    assert!(
+        payload.get("why").is_none(),
+        "an explicit success omits why"
     );
     assert_eq!(payload["path"], Value::String(A_PATH.to_owned()));
     assert_eq!(
@@ -1121,6 +1146,72 @@ fn a_tie_is_ambiguous_with_candidates_and_no_answer_body() {
         // A score is a float on the wire, and 0.9 is written the way `JSON.stringify` writes it.
         assert_eq!(candidate["score"], serde_json::json!(0.9));
     }
+}
+
+#[test]
+fn a_budget_cut_reports_only_candidates_expand_returned() {
+    let scratch = Scratch::new("ambiguous-budget");
+    let mut fake = graph();
+    // A wider tie can leave one or more rows even after reserving space for truncation metadata.
+    for index in 0..3 {
+        let qn = format!("src/extra{index}.ts::dup");
+        fake.nodes
+            .push(row(100 + index, &qn, "dup", "function", 30, 31));
+    }
+    let ctx = context(fake, &scratch.root);
+    let whole = handle(&ctx, &ExpandArgs::new("dup"));
+    let candidates = array_of(whole.payload.as_ref().expect("a tie payload"), "candidates");
+    assert_eq!(candidates.len(), 5);
+    let mut returned_none = false;
+    let mut returned_some = false;
+    for budget in 1..budget_floor_of(&whole) {
+        let envelope = handle(
+            &ctx,
+            &ExpandArgs {
+                budget: Some(budget),
+                ..ExpandArgs::new("dup")
+            },
+        );
+        if envelope.status != Status::Ambiguous || !envelope.truncated {
+            continue;
+        }
+        assert_eq!(envelope.truncation_reason, Some(TruncationReason::Budget));
+        assert_eq!(envelope.next, None);
+        assert!(budget_floor_of(&envelope) <= budget);
+        let payload = envelope.payload.as_ref().expect("a tie payload");
+        let rows = array_of(payload, "candidates");
+        let shown = Value::from(rows.len());
+        assert_eq!(rows, &candidates[..rows.len()]);
+        assert_eq!(
+            envelope.totals.get("total_relation"),
+            Some(&Value::from("gte"))
+        );
+        assert_eq!(
+            envelope.totals.get("candidates_total"),
+            Some(&Value::from(5))
+        );
+        assert_eq!(payload["candidates_total"], Value::from(5));
+        assert_eq!(
+            envelope.totals.get("candidates_shown"),
+            Some(&shown),
+            "budget {budget}"
+        );
+        assert_eq!(payload["candidates_shown"], shown, "budget {budget}");
+        assert_eq!(
+            envelope.summary,
+            format!(
+                "\"dup\" matches 5 nodes, showing {}; pass the qn of the one you meant",
+                rows.len()
+            )
+        );
+        returned_none |= rows.is_empty();
+        returned_some |= !rows.is_empty() && rows.len() < candidates.len();
+    }
+    assert!(returned_none, "a tight budget must remove every candidate");
+    assert!(
+        returned_some,
+        "a tight budget must also leave a proper prefix"
+    );
 }
 
 #[test]
@@ -1268,10 +1359,10 @@ fn a_range_inside_the_node_returns_exactly_those_lines() {
         array_of(payload, "content")[0]["text"],
         Value::String("const v6 = 6;".to_owned())
     );
-    // Nothing was clamped, so `why` is the plain disclosure it was before the range existed.
-    assert_eq!(
-        payload["why"],
-        Value::String("requested: source".to_owned())
+    // Nothing was clamped and nothing was inferred, so an explicit read carries no `why`.
+    assert!(
+        payload.get("why").is_none(),
+        "an explicit success omits why"
     );
     assert_eq!(envelope.totals.get("lines_total"), Some(&Value::from(2)));
     assert_eq!(envelope.summary, format!("lines 6-7 of {A_PATH}."));
@@ -1297,7 +1388,7 @@ fn a_range_crossing_the_nodes_boundary_is_clamped_and_why_says_so() {
     assert_eq!(array_of(payload, "content").len(), 4);
     assert_eq!(
         payload["why"],
-        Value::String("requested: source; range 2-30 clamped to the node's extent 5-8".to_owned())
+        Value::String("range 2-30 clamped to the node's extent 5-8".to_owned())
     );
     assert_eq!(envelope.totals.get("lines_total"), Some(&Value::from(4)));
 }
@@ -1325,9 +1416,7 @@ fn a_range_entirely_outside_the_node_clamps_to_its_nearest_line() {
     );
     assert_eq!(
         payload["why"],
-        Value::String(
-            "requested: source; range 100-200 clamped to the node's extent 5-8".to_owned()
-        )
+        Value::String("range 100-200 clamped to the node's extent 5-8".to_owned())
     );
 }
 
@@ -1353,9 +1442,7 @@ fn an_inverted_range_selects_nothing_without_failing_the_call() {
     assert_eq!(payload["window"], serde_json::json!([8, 5]));
     assert_eq!(
         payload["why"],
-        Value::String(
-            "requested: source; range 8-5 is inverted, so no lines were selected".to_owned()
-        )
+        Value::String("range 8-5 is inverted, so no lines were selected".to_owned())
     );
     assert_eq!(envelope.totals.get("lines_total"), Some(&Value::from(0)));
     assert_eq!(envelope.summary, format!("no lines of {A_PATH} in 8-5."));
@@ -1380,9 +1467,7 @@ fn a_range_that_is_not_a_pair_is_ignored_with_a_note() {
     assert_eq!(payload["window"], serde_json::json!([5, 8]));
     assert_eq!(
         payload["why"],
-        Value::String(
-            "requested: source; range ignored: pass exactly two integers, [from, to]".to_owned()
-        )
+        Value::String("range ignored: pass exactly two integers, [from, to]".to_owned())
     );
 }
 

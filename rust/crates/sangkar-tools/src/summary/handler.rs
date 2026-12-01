@@ -296,14 +296,18 @@ impl UnresolvedBuckets {
 /// The scope's unresolved call sites, explained instead of totalled: a flat count tells an agent that
 /// an absence answer is a caveat and nothing about which part of it to go and fix.
 ///
-/// `total` is copied from `coverage.unresolved_edges` — the same rows, counted once — and `material`
-/// is the narrower population that could still be user-defined code, which is the only part an
-/// absence claim has to answer for.
+/// Present only when the scope has findings. The flat total is `coverage.unresolved_edges` and the
+/// material count is `totals.unresolved_material`, so the payload carries the bucket breakdown alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 struct UnresolvedCensusPayload {
-    total: u64,
-    material: u64,
     buckets: UnresolvedBuckets,
+}
+
+/// One scope's census: `material` feeds the envelope totals, `payload` is the body's breakdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CensusTotals {
+    material: u64,
+    payload: Option<UnresolvedCensusPayload>,
 }
 
 /// `scope: "change"` — the working-tree diff with risk, the untested symbols and the next calls.
@@ -316,7 +320,8 @@ struct ChangePayload {
     test_gaps: Vec<TestGap>,
     removed_symbols: Vec<RemovedSymbol>,
     suggested_next: Vec<SuggestedNext>,
-    unresolved: UnresolvedCensusPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved: Option<UnresolvedCensusPayload>,
 }
 
 /// The generation's own identity counts, copied from the publish row rather than re-counted.
@@ -375,10 +380,15 @@ struct RepoPayload {
     size: SizeBlock,
     languages: Vec<LanguageRow>,
     entry_points: Vec<EntryPointPayload>,
+    // Optional lists are omitted when empty: an absent key says "nothing measured", and `totals`
+    // keeps the zero count for anyone asking.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     coupling_hotspots: Vec<HotspotPayload>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     flows: Vec<FlowRow>,
     not_indexed: Vec<NotIndexedRow>,
-    unresolved: UnresolvedCensusPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved: Option<UnresolvedCensusPayload>,
 }
 
 /// One declaration a reader of an area sees first: identity, not detail.
@@ -393,7 +403,7 @@ struct SurfaceRow {
 struct AreaPayload {
     target: String,
     surface: Vec<SurfaceRow>,
-    dependents_total: u64,
+    incoming_edges_total: u64,
     risk: RiskPayload,
 }
 
@@ -564,12 +574,14 @@ fn symbol_risk(node: &NodeRow, metrics: Option<&NodeMetrics>, untested: bool) ->
 /// `total` is the coverage count of that same array, so the two fields are one number and cannot
 /// drift. A scope that measured nothing reports zeros, because a missing key would read as "no
 /// caveat" — the opposite of what an empty answer means.
-fn census_of(assembly: &CoverageAssembly) -> UnresolvedCensusPayload {
+fn census_of(assembly: &CoverageAssembly) -> CensusTotals {
     let census = bucket_census(&assembly.unresolved);
-    UnresolvedCensusPayload {
-        total: assembly.coverage.unresolved_edges,
+    let findings = assembly.coverage.unresolved_edges > 0;
+    CensusTotals {
         material: count(census.material),
-        buckets: UnresolvedBuckets::of(&census),
+        payload: findings.then(|| UnresolvedCensusPayload {
+            buckets: UnresolvedBuckets::of(&census),
+        }),
     }
 }
 
@@ -617,7 +629,7 @@ fn build_change(
     base: &str,
     start: u64,
     relation: TotalRelation,
-    census: &UnresolvedCensusPayload,
+    census: &CensusTotals,
 ) -> Result<Built, AppError> {
     let entries = collapse_renames(&changes.entries);
 
@@ -831,7 +843,7 @@ fn build_change(
         test_gaps,
         removed_symbols: removed,
         suggested_next,
-        unresolved: *census,
+        unresolved: census.payload,
     };
     let totals = Totals::new(relation)
         .with_total("changed_files", Some(count(entries.len())))
@@ -858,7 +870,7 @@ fn build_repo(
     rows: &PathCoverage,
     start: u64,
     relation: TotalRelation,
-    census: &UnresolvedCensusPayload,
+    census: &CensusTotals,
 ) -> Result<Built, AppError> {
     let languages: Vec<LanguageRow> = ctx
         .reader
@@ -968,7 +980,7 @@ fn build_repo(
         coupling_hotspots: hotspots,
         flows,
         not_indexed: slice_from(&not_indexed, start),
-        unresolved: *census,
+        unresolved: census.payload,
     };
     let totals = Totals::new(relation)
         .with_total("languages", Some(count(payload.languages.len())))
@@ -1001,7 +1013,7 @@ fn build_area(
     rows: &PathCoverage,
     start: u64,
     relation: TotalRelation,
-    census: &UnresolvedCensusPayload,
+    census: &CensusTotals,
 ) -> Result<Built, AppError> {
     // The surface is the declarations a reader of this area sees first; a member is reached through
     // its parent, which is what `expand(what="members")` is for. Source order inside a file, files in
@@ -1023,13 +1035,13 @@ fn build_area(
     let node_ids: Vec<i64> = nodes.iter().map(|node| node.id).collect();
     let gaps = ctx.reader.test_gaps(&node_ids)?;
 
-    let mut dependents_total = 0_u64;
+    let mut incoming_edges_total = 0_u64;
     let mut max_indegree = 0_u64;
     let mut top_qn: Option<&str> = None;
     let mut files_with_dependents: HashSet<&str> = HashSet::new();
     for node in &nodes {
         let indegree = in_degree_of(metric_of(node.id));
-        dependents_total += indegree;
+        incoming_edges_total += indegree;
         if indegree > 0 {
             files_with_dependents.insert(node.path.as_str());
         }
@@ -1050,7 +1062,7 @@ fn build_area(
         removed: 0,
     };
     let impacted = ImpactedFacts {
-        nodes: usize::try_from(dependents_total).unwrap_or(usize::MAX),
+        nodes: usize::try_from(incoming_edges_total).unwrap_or(usize::MAX),
         files: files_with_dependents.len(),
         max_indegree: usize::try_from(max_indegree).unwrap_or(usize::MAX),
         top_qn: top_qn.map(str::to_owned),
@@ -1073,14 +1085,14 @@ fn build_area(
     let payload = AreaPayload {
         target: target.to_owned(),
         surface: slice_from(&surface, start),
-        dependents_total,
+        incoming_edges_total,
         risk: RiskPayload::of(&risk),
     };
     let totals = Totals::new(relation)
         .with_total("surface", Some(count(surface.len())))
         .with_unresolved_material(census.material);
     let summary = format!(
-        "{label}: {} symbols in {} files. {dependents_total} dependents. risk {} ({}).",
+        "{label}: {} symbols in {} files. {incoming_edges_total} incoming edges. risk {} ({}).",
         surface.len(),
         rows.files.len(),
         RiskValue::from_f64(risk.score),

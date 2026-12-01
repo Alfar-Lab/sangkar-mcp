@@ -51,9 +51,14 @@ pub const STATUS_RETRY_AFTER_MS: u64 = 5_000;
 pub enum ParamType {
     Str,
     Integer,
+    /// A closed set of strings; the one declared value set `status` has is [`DETAIL_DIAGNOSTICS`].
+    Enum(&'static [&'static str]),
     /// An array whose every item is one of the set; empty means "any string".
     Array(&'static [&'static str]),
 }
+
+/// The only `detail` value: the diagnostic payload. Absent `detail` is the compact answer.
+pub const DETAIL_DIAGNOSTICS: &str = "diagnostics";
 
 /// A declared default. Three shapes are all the seven manifests carry: a word, a number, and a
 /// list (an absent `paths` is the empty list, not the repository root).
@@ -79,7 +84,7 @@ const REPO_DESCRIPTION: &str = concat!(
     "Omit it to use the working directory's repository, or the only registered one."
 );
 
-/// Three optional arguments, in the order `tools/list` publishes the properties — no argument here
+/// Four optional arguments, in the order `tools/list` publishes the properties — no argument here
 /// is required, which is what makes `status` the call an agent can make before it knows anything.
 ///
 /// `paths` being absent means "the whole repository", so its default is the empty list rather than
@@ -87,7 +92,7 @@ const REPO_DESCRIPTION: &str = concat!(
 /// be indistinguishable from an explicit request for that one path). `repo` has no default: an
 /// absent `repo` means "unselected", which the root answers from the working directory; a default
 /// here would make that indistinguishable from a named repository.
-pub const PARAMETERS: [Param; 3] = [
+pub const PARAMETERS: [Param; 4] = [
     Param {
         name: "paths",
         ty: ParamType::Array(&[]),
@@ -108,6 +113,13 @@ pub const PARAMETERS: [Param; 3] = [
         required: false,
         default: None,
         description: REPO_DESCRIPTION,
+    },
+    Param {
+        name: "detail",
+        ty: ParamType::Enum(&[DETAIL_DIAGNOSTICS]),
+        required: false,
+        default: None,
+        description: "Set to diagnostics for the language census, the config source, the graph path and size, per-path SHA-256, the unresolved bucket breakdown, the test census and health. Absent returns the compact answer.",
     },
 ];
 
@@ -139,9 +151,18 @@ pub enum ExampleValue {
 pub struct StatusArgs {
     pub paths: Option<Vec<String>>,
     pub budget: Option<i64>,
+    pub detail: Option<String>,
 }
 
 impl StatusArgs {
+    /// Whether the caller asked for the diagnostic payload. Any value other than
+    /// [`DETAIL_DIAGNOSTICS`] is the compact answer: the parser refuses other values, and an
+    /// in-process caller gets the default rather than a second vocabulary.
+    #[must_use]
+    pub fn diagnostics(&self) -> bool {
+        self.detail.as_deref() == Some(DETAIL_DIAGNOSTICS)
+    }
+
     /// The token ceiling this call asked for: a positive integer, else the declared default.
     #[must_use]
     pub fn budget(&self) -> u64 {

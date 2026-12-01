@@ -41,6 +41,11 @@ pub const DESCRIPTION: &str = concat!(
 /// kind — a toggled flag, not a value that can be filtered on.
 pub const SEARCH_KINDS: [&str; 5] = ["function", "method", "class", "file", "decorator"];
 
+/// The only `detail` value: the raw ranking evidence (`score` as bm25 and `degree`). Absent `detail`
+/// is the compact answer, which keeps the order, identity, location, signature and `mode` but hides
+/// the ranking math.
+pub const DETAIL_RANKING: &str = "ranking";
+
 /// The default token budget, kept here because it is a property of the schema the root advertises;
 /// the handler reads it so the advertised default and the fallback can never disagree
 /// (`TOOLS-SPEC.md` §9: about twenty hits with their degrees).
@@ -89,7 +94,7 @@ const REPO_DESCRIPTION: &str = concat!(
 ///
 /// `query` appears with `required: true` exactly once — TOOLS-SPEC.md §1's at-most-one-required-arg
 /// rule — and it is declared first because it is the one argument the tool cannot do without.
-pub const PARAMETERS: [Param; 6] = [
+pub const PARAMETERS: [Param; 7] = [
     Param {
         name: "query",
         ty: ParamType::Str,
@@ -146,6 +151,15 @@ pub const PARAMETERS: [Param; 6] = [
         max: None,
         description: REPO_DESCRIPTION,
     },
+    Param {
+        name: "detail",
+        ty: ParamType::Enum(&[DETAIL_RANKING]),
+        required: false,
+        default: None,
+        min: None,
+        max: None,
+        description: "Set to ranking to include each hit's raw bm25 score and in/out degree. Absent returns the compact answer without them.",
+    },
 ];
 
 /// One call a caller can paste verbatim: the schema says which arguments exist, not what a real one
@@ -184,9 +198,16 @@ pub struct SearchArgs {
     pub budget: Option<i64>,
     pub cursor: Option<String>,
     pub repo: Option<String>,
+    pub detail: Option<String>,
 }
 
 impl SearchArgs {
+    /// Whether the caller asked for the raw ranking evidence. Any other value is the compact answer.
+    #[must_use]
+    pub fn ranking(&self) -> bool {
+        self.detail.as_deref() == Some(DETAIL_RANKING)
+    }
+
     /// The one required argument; everything else is absent until a caller says otherwise.
     #[must_use]
     pub fn new(query: impl Into<String>) -> Self {
@@ -197,6 +218,7 @@ impl SearchArgs {
             budget: None,
             cursor: None,
             repo: None,
+            detail: None,
         }
     }
 

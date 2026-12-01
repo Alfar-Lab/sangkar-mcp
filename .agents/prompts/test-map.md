@@ -38,6 +38,7 @@ payload that moves on purpose moves its golden in the same commit.
 | `expand`'s three modes, including the SHA-256 check before `what: "source"` | `rust/crates/sangkar-tools/tests/expand.rs` |
 | `index`: the child's exit status mapped onto an envelope, and the command coming from `AppConfig` | `rust/crates/sangkar-tools/tests/index.rs`; `rust/crates/sangkar-tools/src/index/manifest.rs` |
 | the seven manifests as tools/list returns them — names, descriptions, argument schemas, order | `rust/crates/sangkar-cli/tests/mcp_surface.rs`, against the recorded session; the descriptor parser in `rust/crates/sangkar-cli/tests/args_render.rs` |
+| the two intentional `detail` additions to the recorded `tools/list` (`status`, `search`) — the expected overlay both tests compare against | `rust/crates/sangkar-cli/tests/support/tools_list.rs`, used by `rust/crates/sangkar-cli/tests/mcp_surface.rs` and `rust/crates/sangkar-cli/tests/dispatch.rs`; the capture in `rust/tests/vectors/` stays unedited |
 | the language table: every declared node type, probed against the grammar this binary loads | `rust/crates/sangkar-index/tests/lang.rs`; the rows in `rust/crates/sangkar-index/src/lang/registry.rs` |
 | parsing, the stored error ranges, the parser pool's bound | `rust/crates/sangkar-index/tests/parse.rs`; `rust/crates/sangkar-index/src/parse.rs` |
 | discovery: what is accepted, what is excluded, the reason for every skipped path | `rust/crates/sangkar-index/tests/discover.rs`; `rust/crates/sangkar-index/src/discover.rs` |

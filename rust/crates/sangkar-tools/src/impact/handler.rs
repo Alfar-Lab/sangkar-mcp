@@ -78,7 +78,7 @@ use sangkar_domain::diff::{
     changed_since, sha256_hex,
 };
 use sangkar_domain::neighbors::{Direction, NeighbourGroup, NeighbourSource, expand};
-use sangkar_domain::risk::{ChangedFacts, ImpactedFacts, RiskScore, score};
+use sangkar_domain::risk::{ChangedFacts, ImpactedFacts, RiskBand, RiskScore, score};
 use sangkar_domain::unresolved::{UnresolvedBucket, UnresolvedCensus, bucket_census};
 use sangkar_store::read::context::ToolContext;
 use sangkar_store::read::edges::NeighbourEdge;
@@ -201,15 +201,19 @@ impl fmt::Display for RiskValue {
 struct RiskPayload {
     score: RiskValue,
     band: &'static str,
-    drivers: Vec<String>,
+    /// Present for medium and high bands only; a low-band or empty driver list is omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drivers: Option<Vec<String>>,
 }
 
 impl RiskPayload {
     fn of(risk: &RiskScore) -> Self {
+        let drivers =
+            (risk.band != RiskBand::Low && !risk.drivers.is_empty()).then(|| risk.drivers.clone());
         Self {
             score: RiskValue::from_f64(risk.score),
             band: risk.band.as_str(),
-            drivers: risk.drivers.clone(),
+            drivers,
         }
     }
 }
@@ -314,17 +318,10 @@ impl UnresolvedBuckets {
     }
 }
 
-/// The change set's unresolved call sites, explained instead of totalled (#5). `total` is copied from
-/// `coverage.unresolved_edges` — one count of one array — and `material` is the narrower population
-/// that could still be user-defined code: a lower bound because the indexer gave up, and a lower
-/// bound because the target was stdlib, are not the same fact.
-///
-/// An explicit change set that matched nothing reports zeros: it measured nothing, and the key is
-/// present because an absent census would read as "nothing unresolved".
+/// The `unresolved` container: the six-bucket breakdown under `buckets`, as the payload has always
+/// spelled it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-struct UnresolvedCensusPayload {
-    total: u64,
-    material: u64,
+struct UnresolvedPayload {
     buckets: UnresolvedBuckets,
 }
 
@@ -335,7 +332,10 @@ struct ImpactPayload {
     impacted: Vec<ImpactedNodeRow>,
     unmatched_files: Vec<UnmatchedFileRow>,
     risk: RiskPayload,
-    unresolved: UnresolvedCensusPayload,
+    /// Absent when the change scope has no unresolved rows; the counts of the total live in
+    /// `coverage.unresolved_edges` and `totals.unresolved_material`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unresolved: Option<UnresolvedPayload>,
 }
 
 /// One visited node before its metrics are attached; `file` is for counting, not for the payload.
@@ -455,15 +455,14 @@ fn staleness_of(changed: usize, removed: usize) -> Option<String> {
 }
 
 /// The census of the rows `assemble` already returned, never a second query: `total` is that
-/// array's own coverage count, so `payload.unresolved.total` and `coverage.unresolved_edges` cannot
-/// disagree.
-fn census_of(assembly: &CoverageAssembly) -> UnresolvedCensusPayload {
+/// array's own coverage count. Returns the payload container (absent when there are no rows) and
+/// the material count that feeds `totals.unresolved_material`.
+fn census_of(assembly: &CoverageAssembly) -> (Option<UnresolvedPayload>, u64) {
     let census = bucket_census(&assembly.unresolved);
-    UnresolvedCensusPayload {
-        total: assembly.coverage.unresolved_edges,
-        material: count(census.material),
+    let payload = (!assembly.unresolved.is_empty()).then(|| UnresolvedPayload {
         buckets: UnresolvedBuckets::of(&census),
-    }
+    });
+    (payload, count(census.material))
 }
 
 /// A rename arrives as two entries, not one: [`ChangeSet::entries`] is derived from
@@ -931,7 +930,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
             include_tests: false,
         },
     )?;
-    let unresolved = census_of(&assembly);
+    let (unresolved, unresolved_material) = census_of(&assembly);
 
     // One census per answer, never per node: the sentence explains its own numerator, and the
     // published census itself belongs to `status` and `summary`.
@@ -972,7 +971,7 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
     })?;
 
     let read_status = read_status_of(&generation, &indexed_at, &checked_at, staleness.as_deref());
-    let totals = totals_of(impacted.len(), unresolved.material, assembly.relation);
+    let totals = totals_of(impacted.len(), unresolved_material, assembly.relation);
     let spec = EnvelopeSpec::new(summary.clone(), read_status, assembly.coverage.clone())
         .with_totals(totals.clone())
         .with_next_tools(NEXT_TOOLS);

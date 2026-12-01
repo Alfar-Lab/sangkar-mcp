@@ -773,6 +773,7 @@ fn answers_ok_with_all_nine_fields_and_the_documented_payload() {
         &StatusArgs {
             paths: Some(vec!["src/a.ts".to_owned()]),
             budget: None,
+            detail: Some("diagnostics".to_owned()),
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -838,8 +839,6 @@ fn answers_ok_with_all_nine_fields_and_the_documented_payload() {
             "branch": DEFAULT_PROJECT_BRANCH,
             "remote": DEFAULT_PROJECT_REMOTE,
             "commit": BASE_COMMIT,
-            // Derived from `config.data_dir`: the reader deliberately exposes no database path.
-            "db_path": dirs.db_path_text(),
         })
     );
     // Which file the three repository settings were read from; this fixture's config carries the
@@ -928,7 +927,10 @@ fn size_bytes_is_the_size_recorded_at_open() {
     let reader: Rc<dyn GraphReader> = Rc::new(FakeReader::new(Fixture::clean(), &dirs.repo));
     let envelope = handle(
         &context_with(reader, &dirs, 172_032, test_cursor()),
-        &StatusArgs::default(),
+        &StatusArgs {
+            detail: Some("diagnostics".to_owned()),
+            ..StatusArgs::default()
+        },
     );
     let payload = expect_ok(envelope);
 
@@ -947,6 +949,7 @@ fn a_directory_request_expands_to_the_files_and_skips_under_it() {
         &StatusArgs {
             paths: Some(vec!["docs".to_owned()]),
             budget: None,
+            detail: None,
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -986,7 +989,13 @@ fn a_store_published_before_identity_existed_still_answers_with_nulls() {
         project_remote: None,
         ..Fixture::clean()
     };
-    let envelope = handle(&fake_context(fixture, &dirs), &StatusArgs::default());
+    let envelope = handle(
+        &fake_context(fixture, &dirs),
+        &StatusArgs {
+            detail: Some("diagnostics".to_owned()),
+            ..StatusArgs::default()
+        },
+    );
     let payload = expect_ok(envelope.clone());
 
     // An unrecorded root is not a refusal and not a `root_mismatch`: the graph claims no tree, so
@@ -1000,13 +1009,12 @@ fn a_store_published_before_identity_existed_still_answers_with_nulls() {
             "branch": null,
             "remote": null,
             "commit": BASE_COMMIT,
-            "db_path": dirs.db_path_text(),
         })
     );
     // A payload must spell the absent fact as `null`, and an absent key would vanish from the JSON.
     assert_eq!(
         keys_of(&payload["project"]),
-        vec!["name", "root", "branch", "remote", "commit", "db_path"]
+        vec!["name", "root", "branch", "remote", "commit"]
     );
     assert_eq!(payload["graph"]["nodes"], serde_json::json!(13_955));
 }
@@ -1020,7 +1028,10 @@ fn the_census_names_every_bucket_and_sums_to_the_count_it_explains() {
     let dirs = Dirs::new("bucketed");
     let envelope = handle(
         &fake_context(Fixture::bucketed(), &dirs),
-        &StatusArgs::default(),
+        &StatusArgs {
+            detail: Some("diagnostics".to_owned()),
+            ..StatusArgs::default()
+        },
     );
     let payload = expect_ok(envelope.clone());
 
@@ -1039,10 +1050,15 @@ fn the_census_names_every_bucket_and_sums_to_the_count_it_explains() {
     // (two candidates) and a receiver the indexer could not type. Everything else is stdlib, a
     // package that is not in the graph, a broken relative import, or a call with no target.
     assert_eq!(payload["unresolved"]["material"], serde_json::json!(2));
-    assert_eq!(payload["unresolved"]["total"], serde_json::json!(6));
+    assert_eq!(envelope.coverage.unresolved_edges, 6);
     assert_eq!(
-        payload["unresolved"]["total"],
-        serde_json::json!(envelope.coverage.unresolved_edges)
+        envelope.coverage.unresolved_edges,
+        payload["unresolved"]["buckets"]
+            .as_object()
+            .expect("an object")
+            .values()
+            .map(|count| count.as_u64().expect("a count"))
+            .sum::<u64>()
     );
     let summed: u64 = payload["unresolved"]["buckets"]
         .as_object()
@@ -1063,7 +1079,10 @@ fn a_graph_with_no_unresolved_rows_reports_a_full_set_of_zeros() {
     let dirs = Dirs::new("no-unresolved");
     let envelope = handle(
         &fake_context(Fixture::clean(), &dirs),
-        &StatusArgs::default(),
+        &StatusArgs {
+            detail: Some("diagnostics".to_owned()),
+            ..StatusArgs::default()
+        },
     );
     let payload = expect_ok(envelope.clone());
 
@@ -1072,7 +1091,6 @@ fn a_graph_with_no_unresolved_rows_reports_a_full_set_of_zeros() {
     assert_eq!(
         payload["unresolved"],
         serde_json::json!({
-            "total": 0,
             "material": 0,
             "buckets": {
                 "builtin_stdlib": 0,
@@ -1107,13 +1125,14 @@ fn the_census_counts_the_rows_the_envelope_counts_whichever_paths_were_requested
             &StatusArgs {
                 paths: Some(paths.clone()),
                 budget: None,
+                detail: Some("diagnostics".to_owned()),
             },
         );
         let payload = payload_of(&envelope);
         assert_eq!(
-            payload["unresolved"]["total"],
-            serde_json::json!(envelope.coverage.unresolved_edges),
-            "paths {paths:?}"
+            payload["unresolved"].get("total"),
+            None,
+            "paths {paths:?}: the total lives only on coverage.unresolved_edges"
         );
         let summed: u64 = payload["unresolved"]["buckets"]
             .as_object()
@@ -1140,6 +1159,7 @@ fn a_skipped_path_comes_back_with_its_reason_not_as_a_zero() {
         &StatusArgs {
             paths: Some(vec!["docs/legacy.xslt".to_owned()]),
             budget: None,
+            detail: Some("diagnostics".to_owned()),
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -1180,6 +1200,7 @@ fn the_census_reports_a_language_that_parsed_nothing_with_a_note() {
         &StatusArgs {
             paths: Some(vec!["docs/legacy.xslt".to_owned()]),
             budget: None,
+            detail: Some("diagnostics".to_owned()),
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -1240,6 +1261,7 @@ fn a_path_in_neither_file_nor_not_indexed_is_reported_as_not_indexed_unknown() {
         &StatusArgs {
             paths: Some(vec!["src/missing.ts".to_owned()]),
             budget: None,
+            detail: None,
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -1270,6 +1292,7 @@ fn a_scoped_request_counts_its_own_skipped_paths_and_quotes_the_graph_total() {
         &StatusArgs {
             paths: Some(vec!["src".to_owned()]),
             budget: None,
+            detail: Some("diagnostics".to_owned()),
         },
     );
     let payload = expect_ok(envelope.clone());
@@ -1360,6 +1383,7 @@ fn a_file_row_from_an_earlier_generation_makes_the_answer_stale_dated() {
         &StatusArgs {
             paths: Some(vec!["src/a.ts".to_owned()]),
             budget: None,
+            detail: None,
         },
     );
 
@@ -1435,6 +1459,7 @@ fn answers_bootstrapping_with_a_retry_interval_and_no_payload() {
         &StatusArgs {
             paths: Some(vec!["src".to_owned()]),
             budget: None,
+            detail: None,
         },
     );
 
@@ -1602,6 +1627,7 @@ fn a_cut_payload_keeps_every_count_and_mints_a_resumable_next() {
     let args = StatusArgs {
         paths: Some(paths.clone()),
         budget: None,
+        detail: Some("diagnostics".to_owned()),
     };
     let budget = tightest_cutting_budget(&ctx, &args);
     let envelope = handle(
@@ -1609,6 +1635,7 @@ fn a_cut_payload_keeps_every_count_and_mints_a_resumable_next() {
         &StatusArgs {
             paths: Some(paths.clone()),
             budget: Some(i64::try_from(budget).expect("a small budget")),
+            detail: Some("diagnostics".to_owned()),
         },
     );
 
@@ -1648,6 +1675,7 @@ fn a_budget_above_the_ceiling_is_refused_as_an_envelope() {
         &StatusArgs {
             paths: Some(vec!["src/a.ts".to_owned()]),
             budget: Some(1_000_000),
+            detail: None,
         },
     );
 
@@ -1677,6 +1705,7 @@ fn a_budget_below_the_floor_is_refused_with_budget_too_large() {
         &StatusArgs {
             paths: Some(vec!["src/a.ts".to_owned()]),
             budget: Some(1),
+            detail: None,
         },
     );
 
@@ -1721,8 +1750,10 @@ fn describes_the_tool_verbatim_and_declares_exactly_three_optional_arguments() {
          census. Cheap — call it freely."
     );
     let names: Vec<&str> = PARAMETERS.iter().map(|param| param.name).collect();
-    assert_eq!(names, vec!["paths", "budget", "repo"]);
+    assert_eq!(names, vec!["paths", "budget", "repo", "detail"]);
     assert!(PARAMETERS.iter().all(|param| !param.required));
+    assert_eq!(PARAMETERS[3].ty, ParamType::Enum(&["diagnostics"]));
+    assert_eq!(PARAMETERS[3].default, None);
     assert_eq!(PARAMETERS[0].ty, ParamType::Array(&[]));
     assert_eq!(PARAMETERS[0].default, Some(ParamDefault::List(&[])));
     assert_eq!(PARAMETERS[1].ty, ParamType::Integer);
@@ -1966,7 +1997,10 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
     // The payload's key set and order, at every depth: the parity bar, because serde's struct order
     // is the contract and a `Value` comparison alone cannot see a re-ordered object.
     assert_key_order(&actual["payload"], &expected["payload"], "payload");
-    assert_eq!(keys_of(&actual["payload"]), PAYLOAD_KEYS.to_vec());
+    assert_eq!(
+        keys_of(&actual["payload"]),
+        ["project", "graph", "unresolved", "paths"]
+    );
 
     // Every envelope field whose value is a property of the answer rather than of the run.
     for key in [
@@ -2004,17 +2038,9 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
         actual["read_status"]["stale_checked_at"]
     );
 
-    // The payload's values, once the per-run and environmental fields the parity README lists are
-    // masked on both sides: absolute tree/data paths, the recorded database size, the measured
-    // publish duration, and the live statement-cache count.
-    let per_run: [&[&str]; 6] = [
-        &["project", "root"],
-        &["project", "db_path"],
-        &["graph", "db_path"],
-        &["graph", "size_bytes"],
-        &["health", "last_publish_ms"],
-        &["health", "statement_cache_entries"],
-    ];
+    // The payload's values, once the per-run field the parity README lists is masked on both sides:
+    // the absolute tree path. The default payload carries no database path, size or health fields.
+    let per_run: [&[&str]; 1] = [&["project", "root"]];
     let mut actual_payload = actual["payload"].clone();
     let mut expected_payload = expected["payload"].clone();
     for path in per_run {
@@ -2086,7 +2112,13 @@ fn a_publish_with_recorded_project_meta_rows_fills_the_identity_and_a_live_cache
         dirs.repo_text()
     );
     let ctx = real_context(&dirs, &sql);
-    let envelope = handle(&ctx, &StatusArgs::default());
+    let envelope = handle(
+        &ctx,
+        &StatusArgs {
+            detail: Some("diagnostics".to_owned()),
+            ..StatusArgs::default()
+        },
+    );
     let payload = expect_ok(envelope.clone());
 
     assert_eq!(envelope.status, Status::Ok);
@@ -2102,7 +2134,6 @@ fn a_publish_with_recorded_project_meta_rows_fills_the_identity_and_a_live_cache
             "branch": "main",
             "remote": "git@example.invalid:acme/sangkar.git",
             "commit": "bbdda4b9",
-            "db_path": dirs.db_path_text(),
         })
     );
     assert_eq!(payload["config"], serde_json::json!({ "source": "global" }));
@@ -2151,6 +2182,7 @@ fn a_publish_with_recorded_project_meta_rows_fills_the_identity_and_a_live_cache
         &StatusArgs {
             paths: Some(vec!["src/a.ts".to_owned()]),
             budget: None,
+            detail: Some("diagnostics".to_owned()),
         },
     );
     let named_payload = expect_ok(named);

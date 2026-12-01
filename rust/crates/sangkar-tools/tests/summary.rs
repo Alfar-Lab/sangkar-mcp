@@ -4,7 +4,7 @@
 //! Ported from `tests/tools-summary.test.ts`. What is asserted is the tool's own policy — one
 //! envelope and three payloads, the two filed-bug behaviours (an empty change set claims no test
 //! coverage; a rename is one entry with `from`), the census that explains an unresolved total, the
-//! area scope's `dependents_total`, and the scope-specific `next_tools` — plus the three captured
+//! area scope's `incoming_edges_total`, and the scope-specific `next_tools` — plus the three captured
 //! goldens (`rust/tests/golden/polyglot/summary*.json`) and the page golden's own cursor token.
 //!
 //! The goldens are the oracle: the Rust envelope is compared field by field with what the TypeScript
@@ -221,6 +221,8 @@ struct Polyglot {
     published_at: String,
     /// Whether `test_gaps` reports every requested node as untested.
     gaps: bool,
+    /// Per-node in-degree overrides, for a caller that reaches more than one symbol.
+    indegree: BTreeMap<i64, i64>,
 }
 
 impl Polyglot {
@@ -274,6 +276,7 @@ impl Polyglot {
             generation: Some(GENERATION.to_owned()),
             published_at: INDEXED_AT.to_owned(),
             gaps: true,
+            indegree: BTreeMap::new(),
         }
     }
 
@@ -501,12 +504,15 @@ impl GraphReader for Polyglot {
     }
 
     fn metrics_for(&self, node_id: i64) -> Result<Option<NodeMetrics>, AppError> {
-        let indegree = match node_id - FILE_NODE_BASE {
-            // `src/chain.ts` is file 5 and `src/lib.rs` file 8: 7 + 2 dependents across two files is
-            // the 9 the captured `area` answer reports, with 7 as the widest single impact.
-            5 => 7,
-            8 => 2,
-            _ => 0,
+        let indegree = match self.indegree.get(&node_id) {
+            Some(indegree) => *indegree,
+            None => match node_id - FILE_NODE_BASE {
+                // `src/chain.ts` is file 5 and `src/lib.rs` file 8: 7 + 2 dependents across two files
+                // is the 9 the captured `area` answer reports, with 7 as the widest single impact.
+                5 => 7,
+                8 => 2,
+                _ => 0,
+            },
         };
         Ok(Some(NodeMetrics {
             node_id,
@@ -946,10 +952,7 @@ fn the_change_scope_publishes_the_documented_keys() {
         ]
     );
     assert_eq!(keys_of(&payload["risk"]), vec!["band", "drivers", "score"]);
-    assert_eq!(
-        keys_of(&payload["unresolved"]),
-        vec!["buckets", "material", "total"]
-    );
+    assert_eq!(keys_of(&payload["unresolved"]), vec!["buckets"]);
     // The six buckets are always present, zeros included: a client reads the block by key.
     let buckets = payload["unresolved"]["buckets"]
         .as_object()
@@ -959,13 +962,13 @@ fn the_change_scope_publishes_the_documented_keys() {
         sangkar_domain::unresolved::UNRESOLVED_BUCKETS.to_vec(),
         "the taxonomy's own order"
     );
-    // The census explains the flat count instead of restating it: one number, one row set.
+    // The flat count is the coverage's, the material count is the envelope's; the payload census
+    // explains them by bucket and does not restate either.
+    assert_eq!(envelope.coverage.unresolved_edges, 26);
     assert_eq!(
-        payload["unresolved"]["total"].as_u64(),
-        Some(envelope.coverage.unresolved_edges)
+        envelope.totals.get("unresolved_material"),
+        Some(&Value::from(11_u64))
     );
-    assert_eq!(payload["unresolved"]["total"].as_u64(), Some(26));
-    assert_eq!(payload["unresolved"]["material"].as_u64(), Some(11));
 
     // Every scope's `next_tools` is its own promise; a repository overview points at `search`, a
     // change summary at the blast radius first.
@@ -1117,7 +1120,7 @@ fn the_area_scope_counts_the_dependents_of_its_own_surface() {
     let payload = payload_of(&envelope);
     assert_eq!(
         keys_of(payload),
-        vec!["dependents_total", "risk", "surface", "target"]
+        vec!["incoming_edges_total", "risk", "surface", "target"]
     );
     assert_eq!(payload["target"], Value::from("src"));
     let surface = payload["surface"].as_array().expect("a surface list");
@@ -1128,7 +1131,7 @@ fn the_area_scope_counts_the_dependents_of_its_own_surface() {
     );
     assert_eq!(keys_of(&surface[0]), vec!["kind", "qn"]);
     // 7 dependents of `src/chain.ts` plus 2 of `src/lib.rs`; the rest measure zero.
-    assert_eq!(payload["dependents_total"].as_u64(), Some(9));
+    assert_eq!(payload["incoming_edges_total"].as_u64(), Some(9));
     assert_eq!(
         payload["risk"]["drivers"][1],
         Value::from("the widest single impact is src/chain.ts::chain.ts with 7 direct dependents")
@@ -1150,6 +1153,57 @@ fn the_area_scope_counts_the_dependents_of_its_own_surface() {
     assert_eq!(envelope.next_tools, vec!["trace", "impact", "expand"]);
 }
 
+/// One caller that reaches two symbols counts twice: `incoming_edges_total` is the sum of in-degrees
+/// (edges), not the number of distinct callers, and the risk is the domain formula over those facts.
+#[test]
+fn the_area_scope_sums_incoming_edges_across_symbols_one_caller_reaches() {
+    let tree = TempTree::new("area-edges");
+    let mut reader = Polyglot::fixture(tree.path());
+    // One caller calls `src/chain.ts` and `src/lib.rs`: two edges, one caller.
+    reader.indegree = BTreeMap::from([(FILE_NODE_BASE + 5, 1), (FILE_NODE_BASE + 8, 1)]);
+    let ctx = context(reader, tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let envelope = handle(
+        &ctx,
+        &SummaryArgs {
+            scope: Some(Scope::Area),
+            target: Some("src".to_owned()),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(envelope.status, Status::Ok, "{:?}", envelope.error);
+    let payload = payload_of(&envelope);
+    assert_eq!(payload["incoming_edges_total"].as_u64(), Some(2));
+    assert!(
+        envelope.summary.contains("2 incoming edges"),
+        "{}",
+        envelope.summary
+    );
+
+    let surface_len = payload["surface"].as_array().map_or(0, Vec::len);
+    let expected = sangkar_domain::risk::score(
+        &sangkar_domain::risk::ChangedFacts {
+            symbols: surface_len,
+            files: surface_len,
+            entry_points: 0,
+            untested: surface_len,
+            removed: 0,
+        },
+        &sangkar_domain::risk::ImpactedFacts {
+            nodes: 2,
+            files: 2,
+            max_indegree: 1,
+            top_qn: Some("src/chain.ts::chain.ts".to_owned()),
+        },
+    );
+    assert_eq!(
+        payload["risk"]["score"].as_f64(),
+        Some(expected.score),
+        "the risk is the domain formula's over the same facts"
+    );
+    assert_eq!(payload["risk"]["band"], Value::from(expected.band.as_str()));
+}
+
 #[test]
 fn the_repo_scope_publishes_the_documented_keys() {
     let tree = TempTree::new("repo-keys");
@@ -1169,17 +1223,26 @@ fn the_repo_scope_publishes_the_documented_keys() {
     );
     assert_eq!(envelope.status, Status::Ok, "{:?}", envelope.error);
     let payload = payload_of(&envelope);
+    // `flows` is omitted here: this fixture measures no entry point, and an empty optional list is
+    // not published. `entry_points` stays, empty, because it is the scope's own answer to "none".
     assert_eq!(
         keys_of(payload),
         vec![
             "coupling_hotspots",
             "entry_points",
-            "flows",
             "languages",
             "not_indexed",
             "size",
             "unresolved",
         ]
+    );
+    assert!(
+        payload.get("flows").is_none(),
+        "an empty flows list is omitted"
+    );
+    assert_eq!(
+        envelope.totals.get("flows_total"),
+        Some(&Value::from(0_u64))
     );
     assert_eq!(keys_of(&payload["size"]), vec!["edges", "files", "nodes"]);
     assert_eq!(

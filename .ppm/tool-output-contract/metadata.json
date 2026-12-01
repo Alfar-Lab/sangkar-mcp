@@ -1,0 +1,21 @@
+{
+  "title": "Sangkar tool output contract",
+  "created-at": "01-12-2026 05:17",
+  "updated-at": "01-12-2026 07:12",
+  "base-commit": "5b11abd3766972a0045fb8575f101fc5f769eb61",
+  "files": {
+    "plan.objective.md": "plan.objective.md",
+    "plan.constraint_invariant.md": "plan.constraint_invariant.md",
+    "plan.approach.md": "plan.approach.md",
+    "plan.risk.md": "plan.risk.md",
+    "phase_0.json": "tasks/phase_0.json",
+    "phase_1.json": "tasks/phase_1.json",
+    "phase_2.json": "tasks/phase_2.json"
+  },
+  "change-log": {
+    "01-12-2026 05:17": "created",
+    "01-12-2026 05:28": "Documented approved behavior, rollout, scope, and verification prerequisites",
+    "01-12-2026 05:33": "Indexed three phases and their 25 execution and verification tasks",
+    "01-12-2026 06:45": "adjusted. Reason: five stale assertions outside golden replay ownership. Frozen: phase_0, phase_1 (OUT-101–OUT-107); phase_2 untouched. Reworked: OUT-108 narrows to golden replay; OUT-110 owns handler assertions; OUT-111 owns descriptor checks; OUT-109 gates all three. ID map: OUT-108 and OUT-109 retained; OUT-110 and OUT-111 added. Backup: tasks.bak-20261201"
+  }
+}

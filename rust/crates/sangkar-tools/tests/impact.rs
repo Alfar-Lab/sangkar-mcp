@@ -808,15 +808,10 @@ fn an_explicit_change_set_reports_hop_via_and_tier_per_dependant() {
     assert_eq!(result.status, Status::Ok, "{:?}", result.error);
     let payload = payload_of(&result);
     // The documented payload, in the documented key order.
+    // No unresolved rows in scope, so the breakdown is omitted rather than sent as zeros.
     assert_eq!(
         keys_of(payload),
-        vec![
-            "changed",
-            "impacted",
-            "unmatched_files",
-            "risk",
-            "unresolved"
-        ]
+        vec!["changed", "impacted", "unmatched_files", "risk"]
     );
     assert_eq!(
         payload["changed"],
@@ -893,10 +888,8 @@ fn an_explicit_change_set_reports_hop_via_and_tier_per_dependant() {
     // changed symbol, none untested.
     assert_eq!(payload["risk"]["band"], serde_json::json!("low"));
     assert_eq!(payload["risk"]["score"], serde_json::json!(0.05));
-    assert_eq!(
-        payload["risk"]["drivers"][0],
-        serde_json::json!("2 dependents sit inside the expanded radius")
-    );
+    // Low band: drivers are omitted, not sent as an empty or a low-band list.
+    assert!(payload["risk"].get("drivers").is_none());
 }
 
 #[test]
@@ -930,21 +923,13 @@ fn an_unindexed_and_an_empty_path_are_reported_with_their_own_reasons() {
             .summary
             .contains("2 changed paths could not be matched")
     );
-    // Nothing was matched, so nothing was measured: the census is present and zero, never absent.
+    // Nothing was matched, so there is no unresolved census to report: the block is omitted and the
+    // coverage and totals carry the zero counts.
+    assert!(payload.get("unresolved").is_none());
+    assert_eq!(result.coverage.unresolved_edges, 0);
     assert_eq!(
-        payload["unresolved"],
-        serde_json::json!({
-            "total": 0,
-            "material": 0,
-            "buckets": {
-                "builtin_stdlib": 0,
-                "external_package": 0,
-                "internal_module": 0,
-                "dynamic_property_call": 0,
-                "receiver_type_unknown": 0,
-                "ambiguous": 0
-            }
-        })
+        result.totals.get("unresolved_material"),
+        Some(&Value::from(0_u64))
     );
 }
 
@@ -1042,14 +1027,9 @@ fn a_removed_path_appears_in_changed_with_zero_symbols() {
             .summary
             .contains("1 changed files reach no dependents within 2 hops")
     );
-    // The `removed` fact reaches the risk formula, which is why the driver list names it.
-    assert!(
-        payload["risk"]["drivers"]
-            .as_array()
-            .is_some_and(|drivers| drivers
-                .iter()
-                .any(|driver| driver == "1 removed symbols are still referenced"))
-    );
+    // The removal still feeds the risk score, but this is a low band: its drivers are omitted.
+    assert_eq!(payload["risk"]["band"], serde_json::json!("low"));
+    assert!(payload["risk"].get("drivers").is_none());
 }
 
 #[test]
@@ -1392,4 +1372,71 @@ fn the_empty_change_set_matches_the_captured_answer() {
             .expect("the envelope is JSON")
             .contains("\"score\":0,")
     );
+}
+
+#[test]
+fn nonempty_unresolved_buckets_are_reported_under_the_buckets_container() {
+    let tree = TempTree::new("buckets");
+    let ctx = context(
+        Fixture::polyglot(),
+        tree.path(),
+        NOW_EXPLICIT_CLOCK,
+        cursor(),
+    );
+
+    let result = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: Some(vec!["src/chain.ts".to_owned()]),
+            depth: Some(2),
+            ..ImpactArgs::default()
+        },
+    );
+
+    let payload = payload_of(&result);
+    // One unresolved row in scope, a dynamic property call: every bucket is present, zeros included.
+    assert_eq!(
+        payload["unresolved"],
+        serde_json::json!({
+            "buckets": {
+                "builtin_stdlib": 0,
+                "external_package": 0,
+                "internal_module": 0,
+                "dynamic_property_call": 1,
+                "receiver_type_unknown": 0,
+                "ambiguous": 0
+            }
+        })
+    );
+    // The total and material counts live in coverage and totals, not in the payload.
+    assert!(payload["unresolved"].get("total").is_none());
+    assert!(payload["unresolved"].get("material").is_none());
+    assert_eq!(result.coverage.unresolved_edges, 1);
+    assert_eq!(
+        result.totals.get("unresolved_material"),
+        Some(&Value::from(0_u64))
+    );
+}
+
+#[test]
+fn medium_and_high_bands_keep_their_drivers() {
+    let tree = TempTree::new("drivers");
+    let ctx = context(Fixture::wide(20, 80), tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let result = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: Some(vec!["src/a.ts".to_owned()]),
+            depth: Some(1),
+            budget: Some(20_000),
+            ..ImpactArgs::default()
+        },
+    );
+
+    let risk = &payload_of(&result)["risk"];
+    assert_eq!(risk["band"], serde_json::json!("high"));
+    let drivers = risk["drivers"]
+        .as_array()
+        .expect("a high band keeps drivers");
+    assert!(!drivers.is_empty());
 }

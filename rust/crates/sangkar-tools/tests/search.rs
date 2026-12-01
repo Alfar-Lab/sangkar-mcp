@@ -44,12 +44,13 @@ use sangkar_store::read::reader::{
     EntryPointRow, FtsHit, GenerationRow, GraphMeta, GraphReader, HotspotRow, LineRange,
     TestGapRow, TombstoneRow,
 };
+use sangkar_tools::search::handler::args_hash_with_detail;
 use sangkar_tools::search::handler::{
     READER_BOUND, SearchDegree, SearchEnvelope, SearchResult, args_hash_of, handle, match_query_of,
 };
 use sangkar_tools::search::manifest::{
-    DEFAULT_BUDGET_TOKENS, DESCRIPTION, EXAMPLE, ExampleValue, NAME, PARAMETERS, ParamDefault,
-    ParamType, SEARCH_KINDS, SearchArgs,
+    DEFAULT_BUDGET_TOKENS, DESCRIPTION, DETAIL_RANKING, EXAMPLE, ExampleValue, NAME, PARAMETERS,
+    ParamDefault, ParamType, SEARCH_KINDS, SearchArgs,
 };
 use serde_json::{Value, json};
 
@@ -543,7 +544,14 @@ fn the_manifest_carries_the_spec_description_verbatim_and_query_alone_required()
     );
 
     let names: Vec<&str> = PARAMETERS.iter().map(|param| param.name).collect();
-    assert_eq!(names, ["query", "kind", "path", "budget", "cursor", "repo"]);
+    assert_eq!(
+        names,
+        [
+            "query", "kind", "path", "budget", "cursor", "repo", "detail"
+        ]
+    );
+    assert_eq!(PARAMETERS[6].ty, ParamType::Enum(&[DETAIL_RANKING]));
+    assert_eq!(PARAMETERS[6].default, None);
     let required: Vec<&str> = PARAMETERS
         .iter()
         .filter(|param| param.required)
@@ -613,7 +621,11 @@ fn the_declared_default_is_the_budget_a_call_that_asks_for_none_uses() {
 
 #[test]
 fn a_hit_keeps_the_readers_order_and_carries_the_documented_degrees() {
-    let envelope = handle(&context(FakeReader::widget()), &SearchArgs::new(QUERY));
+    let args = SearchArgs {
+        detail: Some(DETAIL_RANKING.to_owned()),
+        ..SearchArgs::new(QUERY)
+    };
+    let envelope = handle(&context(FakeReader::widget()), &args);
     assert_eq!(envelope.status, Status::Ok);
     assert_eq!(ids_of(&envelope), ROW_IDS);
     assert_eq!(results_of(&envelope)[0].qn, "src/core/widget.ts::Widget");
@@ -621,13 +633,25 @@ fn a_hit_keeps_the_readers_order_and_carries_the_documented_degrees() {
     assert_eq!(results_of(&envelope)[3].id, 14);
     assert_eq!(
         results_of(&envelope)[3].degree,
-        SearchDegree { in_: 9, out: 4 }
+        Some(SearchDegree { in_: 9, out: 4 })
     );
-    assert_eq!(results_of(&envelope)[0].degree.in_, 2);
-    assert_eq!(results_of(&envelope)[0].degree.out, 3);
+    assert_eq!(
+        results_of(&envelope)[0].degree.as_ref().map(|d| d.in_),
+        Some(2)
+    );
+    assert_eq!(
+        results_of(&envelope)[0].degree.as_ref().map(|d| d.out),
+        Some(3)
+    );
     // An unmeasured node still reports the two documented integers.
-    assert_eq!(results_of(&envelope)[4].degree.in_, 0);
-    assert_eq!(results_of(&envelope)[4].degree.out, 0);
+    assert_eq!(
+        results_of(&envelope)[4].degree.as_ref().map(|d| d.in_),
+        Some(0)
+    );
+    assert_eq!(
+        results_of(&envelope)[4].degree.as_ref().map(|d| d.out),
+        Some(0)
+    );
 
     assert_eq!(
         envelope.summary,
@@ -641,7 +665,13 @@ fn a_hit_keeps_the_readers_order_and_carries_the_documented_degrees() {
 
 #[test]
 fn reports_bm25_mode_and_exactly_the_documented_payload_keys_never_source() {
-    let envelope = handle(&context(FakeReader::widget()), &SearchArgs::new(QUERY));
+    let envelope = handle(
+        &context(FakeReader::widget()),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
     let payload = envelope.payload.as_ref().expect("a payload");
     assert_eq!(payload.mode, "bm25");
 
@@ -680,6 +710,15 @@ fn reports_bm25_mode_and_exactly_the_documented_payload_keys_never_source() {
     assert_eq!(first["lines"], json!([10, 40]));
     assert_eq!(first["degree"], json!({"in": 2, "out": 3}));
     assert_eq!(first["score"], json!(-8.21));
+
+    // The compact default hides both raw ranking fields, and the key is absent rather than null.
+    let compact = handle(&context(FakeReader::widget()), &SearchArgs::new(QUERY));
+    let compact_first =
+        serde_json::to_value(&compact.payload.as_ref().expect("a payload").results[0])
+            .expect("a result");
+    assert!(compact_first.get("degree").is_none());
+    assert!(compact_first.get("score").is_none());
+    assert_eq!(compact_first["signature"], json!("export class Widget"));
 
     // A row without a signature omits the key instead of writing `null`.
     let unsigned = serde_json::to_value(&payload.results[2]).expect("a result");
@@ -720,6 +759,27 @@ fn a_score_that_is_an_integer_renders_without_a_trailing_dot_zero() {
         &SearchArgs::new(QUERY),
     );
     let text = serde_json::to_string(&envelope).expect("an envelope");
+    assert!(
+        !text.contains("\"score\":"),
+        "the compact default carries no score: {text}"
+    );
+    let ranked = handle(
+        &context(FakeReader::with_rows(vec![row(
+            21,
+            "src/a.ts::a",
+            "function",
+            "src/a.ts",
+            (1, 2),
+            0.0,
+            Some((0, 0)),
+            None,
+        )])),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    let text = serde_json::to_string(&ranked).expect("an envelope");
     assert!(
         text.contains("\"score\":0}"),
         "an integral score is written as an integer: {text}"
@@ -1072,6 +1132,44 @@ fn a_resumed_page_may_use_a_different_budget_the_list_not_the_page_size_is_the_c
 // -------------------------------------------------------------------------------------------
 // Cursors
 // -------------------------------------------------------------------------------------------
+
+#[test]
+fn compact_and_ranking_return_the_same_ordered_ids_and_a_ranking_cursor_is_refused_on_compact() {
+    let compact = handle(&context(FakeReader::widget()), &SearchArgs::new(QUERY));
+    let ranked = handle(
+        &context(FakeReader::widget()),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    assert_eq!(ids_of(&compact), ROW_IDS);
+    assert_eq!(ids_of(&ranked), ROW_IDS);
+    assert_eq!(compact.summary, ranked.summary);
+    // The compact page carries the same identity and location, minus the ranking math.
+    assert_eq!(results_of(&compact)[0].qn, results_of(&ranked)[0].qn);
+    assert_eq!(results_of(&compact)[0].lines, results_of(&ranked)[0].lines);
+    assert!(results_of(&compact)[0].score.is_none());
+
+    // A token minted under `ranking` names that detail in its hash, so it cannot resume compact.
+    let ranking_hash = args_hash_with_detail(QUERY, None, "", Some(DETAIL_RANKING));
+    assert_ne!(ranking_hash, args_hash_of(QUERY, None, ""));
+    let ranking_token = test_cursor().sign(&CursorPayload {
+        generation: GENERATION.to_owned(),
+        tool: NAME.to_owned(),
+        args_hash: ranking_hash,
+        position: 1,
+    });
+    let refused = handle(
+        &context(FakeReader::widget()),
+        &with_cursor(SearchArgs::new(QUERY), ranking_token),
+    );
+    assert_eq!(refused.status, Status::Error);
+    assert_eq!(
+        refused.error.as_ref().map(|e| e.code.as_str()),
+        Some("cursor_mismatch")
+    );
+}
 
 #[test]
 fn a_cursor_for_other_arguments_is_refused_as_cursor_mismatch_and_returns_no_page() {
@@ -1522,8 +1620,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
     };
     let envelope = handle(&context, &args);
 
-    // The Done-when: the page-2 token the Rust binary mints is byte-identical to the TypeScript's,
-    // which pins the generation, the repo, the argument digest and the page position at once.
+    // Exact golden bytes pin the generation, repo, argument digest and page position at once.
     assert_eq!(
         envelope.next.as_deref(),
         expected["next"].as_str(),
@@ -1533,12 +1630,11 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
     assert_eq!(envelope.truncation_reason, Some(TruncationReason::Budget));
     assert_eq!(
         envelope.summary,
-        "Found 7 declarations for 'request', showing 1-1 of 7."
+        "Found 7 declarations for 'request', showing 1-2 of 7."
     );
     same_bytes(&envelope, &expected);
 
-    // The token verifies under the same key and the same call, and it addresses the second hit: the
-    // two implementations agree on the position, not just on the bytes.
+    // The token verifies under the same key and call, and resumes after the first two hits.
     let verified = context.cursor.verify(
         expected["next"].as_str().expect("the golden's next"),
         &CursorExpectation {
@@ -1547,11 +1643,11 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
             args_hash: args_hash_of("request", None, ""),
         },
     );
-    assert_eq!(verified.position(), Some(1));
+    assert_eq!(verified.position(), Some(2));
 
-    // The boundary is the flattened, already-filtered list: the first of the seven is served and the
-    // token continues at the second, so nothing is served twice and nothing is skipped.
-    assert_eq!(ids_of(&envelope), [53]);
+    // The boundary is the flattened, already-filtered list: the first two of the seven are served and
+    // the token continues at the third, so nothing is served twice and nothing is skipped.
+    assert_eq!(ids_of(&envelope), [53, 16]);
     let second = handle(
         &context,
         &SearchArgs {
@@ -1560,7 +1656,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
             ..SearchArgs::new("request")
         },
     );
-    assert_eq!(ids_of(&second), [16]);
+    assert_eq!(ids_of(&second), [15, 10]);
 }
 
 #[test]

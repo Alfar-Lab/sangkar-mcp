@@ -6,8 +6,9 @@
 //! [`sangkar_core::budget::emit`] and the envelope comes from [`sangkar_core::envelope`]. What is
 //! decided here is:
 //!
-//! - **the view is disclosed.** `payload.what` is the mode that answered and `payload.why` says
-//!   whether the node's kind inferred it or the caller asked for it. Inference is never silent,
+//! - **the view is disclosed.** `payload.what` is the mode that answered. `payload.why` is present when
+//!   the node's kind inferred the mode and when a note (clamp, bad range, drift) needs saying; an
+//!   explicit `what` that succeeds is already stated by `payload.what`. Inference is never silent,
 //!   which is the whole reason the other six tools can ship summaries instead of a `detail_level`
 //!   knob: a wrong guess is visible in the answer instead of buried in a flag;
 //! - **the address is restated in full.** The agent may be expanding a handle it obtained several
@@ -375,7 +376,8 @@ struct Candidate {
 struct MembersPayload {
     target: TargetRef,
     what: &'static str,
-    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     members: Vec<MemberRow>,
 }
 
@@ -384,7 +386,8 @@ struct MembersPayload {
 struct EdgesPayload {
     target: TargetRef,
     what: &'static str,
-    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     direction: &'static str,
     depth: u8,
     /// `in` is not a Rust identifier; the wire key is the TypeScript's.
@@ -398,7 +401,8 @@ struct EdgesPayload {
 struct CoveragePayload {
     target: TargetRef,
     what: &'static str,
-    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     prefix: String,
     files: Vec<CoverageFileRow>,
     not_indexed: Vec<CoverageSkipRow>,
@@ -409,7 +413,8 @@ struct CoveragePayload {
 struct SourcePayload {
     target: TargetRef,
     what: &'static str,
-    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     path: String,
     source_drift: bool,
     window: [i64; 2],
@@ -423,7 +428,8 @@ struct SourcePayload {
 struct OutlinePayload {
     target: TargetRef,
     what: &'static str,
-    why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     path: String,
     members: Vec<OutlineMember>,
 }
@@ -548,6 +554,15 @@ fn label_of(payload: &Value) -> &str {
         .as_str()
         .or_else(|| payload["target"]["kind"].as_str())
         .unwrap_or_default()
+}
+
+fn ambiguity_summary(target: &str, total: usize, shown: usize) -> String {
+    let showing = if total == shown {
+        String::new()
+    } else {
+        format!(", showing {shown}")
+    };
+    format!("\"{target}\" matches {total} nodes{showing}; pass the qn of the one you meant")
 }
 
 /// `members of X: 3.` / `members of X, showing 2 of 3.`
@@ -791,20 +806,10 @@ fn answer(ctx: &ToolContext, args: &ExpandArgs) -> Result<Envelope<Value>, AppEr
             candidates_shown,
             ..
         } => {
-            let offered = candidate_rows(&candidates);
-            let summary = if candidates_total == candidates_shown {
-                format!(
-                    "\"{target}\" matches {candidates_total} nodes; pass the qn of the one you meant"
-                )
-            } else {
-                format!(
-                    "\"{target}\" matches {candidates_total} nodes, showing {candidates_shown}; \
-                     pass the qn of the one you meant"
-                )
-            };
+            let summary = ambiguity_summary(&target, candidates_total, candidates_shown);
             let payload = AmbiguousPayload {
                 target,
-                candidates: offered,
+                candidates: candidate_rows(&candidates),
                 candidates_total,
                 candidates_shown,
                 hint: HINT_AMBIGUOUS,
@@ -817,9 +822,21 @@ fn answer(ctx: &ToolContext, args: &ExpandArgs) -> Result<Envelope<Value>, AppEr
                 .with_relation_last();
             let value = payload_value(&payload)?;
             let spec = base_spec(summary, &empty).with_totals(totals);
-            Ok(sized(budget, ambiguous(value, spec), |envelope| {
-                envelope.summary.clone()
-            }))
+            let mut emitted = sized(budget, ambiguous(value, spec), |envelope| {
+                let payload = payload_of(envelope);
+                // A cut was sized with a cursor reserve; the terminal summary can use its space.
+                ambiguity_summary(
+                    payload["target"].as_str().unwrap_or_default(),
+                    candidates_total,
+                    shown_of(payload, "candidates"),
+                )
+            });
+            let shown = shown_of(payload_of(&emitted), "candidates");
+            emitted.totals = emitted.totals.with_candidates_shown(u64_of(shown));
+            if let Some(payload) = &mut emitted.payload {
+                payload["candidates_shown"] = Value::from(shown);
+            }
+            Ok(emitted)
         }
         Resolution::Ok { node, .. } => {
             let inferred = infer_what(&node.kind);
@@ -842,11 +859,10 @@ fn answer(ctx: &ToolContext, args: &ExpandArgs) -> Result<Envelope<Value>, AppEr
                     scoped_spec(why, &scope),
                 );
             };
-            let why = if args.what.is_some() {
-                format!("requested: {chosen}")
-            } else {
-                format!("inferred: {} -> {chosen}", node.kind)
-            };
+            let why = args
+                .what
+                .is_none()
+                .then(|| format!("inferred: {} -> {chosen}", node.kind));
             answer_for(
                 ctx,
                 &AnswerRequest {
@@ -878,11 +894,10 @@ fn answer(ctx: &ToolContext, args: &ExpandArgs) -> Result<Envelope<Value>, AppEr
             };
             let is_folder = !rows.files.is_empty() || !rows.not_indexed.is_empty();
             if is_folder && args.what.is_none_or(|asked| asked == What::Coverage) {
-                let why = if args.what.is_some() {
-                    "requested: coverage".to_owned()
-                } else {
-                    "inferred: folder -> coverage".to_owned()
-                };
+                let why = args
+                    .what
+                    .is_none()
+                    .then(|| "inferred: folder -> coverage".to_owned());
                 return coverage_answer(
                     ctx,
                     CoverageRequest {
@@ -988,7 +1003,8 @@ struct AnswerRequest<'a> {
     target: &'a str,
     node: &'a NodeRow,
     what: What,
-    why: String,
+    /// `None` for an explicit `what`: the mode is already in `payload.what`.
+    why: Option<String>,
     /// Only `what: "source"` reads it; every other mode is answerable from the graph alone.
     range: Option<&'a [i64]>,
 }
@@ -1200,10 +1216,7 @@ fn source_answer(
     let payload = SourcePayload {
         target: TargetRef::of(node),
         what: What::Source.as_str(),
-        why: match plan.note {
-            Some(note) => format!("{}; {note}", request.why),
-            None => request.why.clone(),
-        },
+        why: join_notes(request.why.as_deref(), plan.note),
         path: node.path.clone(),
         source_drift: drift.is_some(),
         window: plan.window,
@@ -1224,7 +1237,7 @@ struct CoverageRequest<'a> {
     now: &'a str,
     budget: u64,
     prefix: String,
-    why: String,
+    why: Option<String>,
     rows: PathCoverage,
     node: Option<&'a NodeRow>,
 }
@@ -1505,6 +1518,17 @@ fn source_window_of(node: &NodeRow, range: Option<&[i64]>) -> WindowPlan {
 fn extent_of(node: &NodeRow) -> [i64; 2] {
     let start = node.start_line.max(1);
     [start, node.end_line.max(start)]
+}
+
+/// The `why` of a source answer: the inference, then the window note, joined by `; `. `None` when
+/// there is nothing to disclose, which is an explicit successful read with no clamp.
+fn join_notes(inferred: Option<&str>, window: Option<String>) -> Option<String> {
+    let notes: Vec<String> = inferred
+        .map(str::to_owned)
+        .into_iter()
+        .chain(window)
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("; "))
 }
 
 /// The numbered lines of `[from, to]` inside `text`.

@@ -60,8 +60,8 @@ use std::collections::HashSet;
 use sangkar_core::budget::{BYTES_PER_TOKEN, emit};
 use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorRefusal, CursorResult};
 use sangkar_core::envelope::{
-    Coverage, Envelope, EnvelopeSpec, NotIndexedEntry, ReadStatus, TotalRelation, Totals,
-    TruncationReason, ambiguous, fail, not_found, ok,
+    Coverage, Envelope, EnvelopeSpec, ReadStatus, TotalRelation, Totals, TruncationReason,
+    ambiguous, fail, not_found, ok,
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_domain::coverage::{CoverageScope, assemble, coverage_source};
@@ -175,12 +175,11 @@ struct TraceGroup {
     items: Vec<TraceItem>,
 }
 
-/// The resolution block that lets the agent judge the match without a second call.
+/// The resolution block that lets the agent judge the match without a second call. The matched node's
+/// identity lives in `node`, so only the query and the method and confidence of the match are here.
 #[derive(Clone, Debug, Serialize)]
 struct TraceResolution {
     query: String,
-    matched: String,
-    kind: String,
     how: String,
     confidence: &'static str,
 }
@@ -257,17 +256,13 @@ struct TracePayload {
     outbound: Vec<TraceGroup>,
     unresolved: Vec<TraceUnresolved>,
     unresolved_census: TraceCensus,
-    not_indexed: Vec<NotIndexedEntry>,
 }
 
-/// An ambiguous answer is candidates only: no node, no neighbours (`DESIGN.md` §8).
+/// An ambiguous answer is candidates only: no node, no neighbours (`DESIGN.md` §8). The tie's size and
+/// the shown count are `totals.candidates_total` and `totals.candidates_shown`, not repeated here.
 #[derive(Clone, Debug, Serialize)]
 struct TraceCandidates {
     candidates: Vec<TraceCandidate>,
-    /// The size of the tie before the [`CANDIDATE_CAP`] slice, straight from the resolution.
-    candidates_total: usize,
-    /// How many candidates this payload carries; the summary line and this cannot disagree.
-    candidates_shown: usize,
 }
 
 /// Nothing matched: near misses instead of a bare zero.
@@ -701,6 +696,12 @@ fn unresolved_of(rows: &[UnresolvedRef]) -> Vec<TraceUnresolved> {
         .collect()
 }
 
+/// A row that could still name user-defined code, by the census's own predicate: one row is a
+/// one-element census, so the classification is `sangkar_domain`'s and is not copied here.
+fn is_material(row: &UnresolvedRef) -> bool {
+    bucket_census(std::slice::from_ref(row)).material == 1
+}
+
 /// The census of the rows `assemble` already returned, never a second query: `total` is that scope's
 /// own coverage count, so `unresolved_census.total` and `coverage.unresolved_edges` cannot disagree.
 fn census_of(total: u64, rows: &[UnresolvedRef]) -> TraceCensus {
@@ -806,7 +807,8 @@ fn evidence_sentence(node: &NodeRow, facts: &EvidenceFacts) -> String {
         facts.total, node.path
     );
     match facts.bucket {
-        None => format!("{count}."),
+        None if facts.hidden == 0 => format!("{count}."),
+        None => format!("{count}, {} non-material hidden.", facts.hidden),
         Some(bucket) => format!(
             "{count}, {} filtered out (unresolved: {}).",
             facts.hidden,
@@ -890,9 +892,8 @@ fn unscoped_coverage() -> Coverage {
     }
 }
 
-/// A truncation that could not advance the cursor is terminal. The candidate and near-miss lists are
-/// capped upstream, so a cut here means the budget is below the envelope's floor: minting a position
-/// at the head of that list would re-serve the same candidates forever.
+/// A budget cut to candidates or near misses is terminal: a cursor at the head of either list
+/// would re-serve the same rows forever.
 fn no_repeat(mut envelope: Envelope<Value>) -> Envelope<Value> {
     if envelope.truncated && envelope.next.is_some() {
         envelope.next = None;
@@ -918,7 +919,6 @@ struct Traced<'a> {
     totals: Totals,
     census: TraceCensus,
     unresolved: Vec<TraceUnresolved>,
-    not_indexed: Vec<NotIndexedEntry>,
     evidence: EvidenceFacts,
     grouped: GroupedNeighbors,
     counts: Counts,
@@ -932,8 +932,6 @@ impl Traced<'_> {
         TracePayload {
             resolution: TraceResolution {
                 query: self.query.clone(),
-                matched: self.node.qn.clone(),
-                kind: self.node.kind.clone(),
                 how: self.why.clone(),
                 confidence: confidence_of(self.step),
             },
@@ -950,7 +948,6 @@ impl Traced<'_> {
             outbound: groups_of(entries, Side::Out),
             unresolved: self.unresolved.clone(),
             unresolved_census: self.census.clone(),
-            not_indexed: self.not_indexed.clone(),
         }
     }
 
@@ -1177,14 +1174,17 @@ fn traced(
     let unresolved_all = unresolved_of(&assembly.unresolved);
     // The filter narrows what is listed, never what was counted: the census above and `coverage` both
     // describe the scope, so a bucket answer says "some of N" and the summary says how many it hid.
-    let listed: Vec<TraceUnresolved> = match args.unresolved {
-        None => unresolved_all.clone(),
-        Some(bucket) => unresolved_all
-            .iter()
-            .filter(|row| row.bucket == bucket.as_str())
-            .cloned()
-            .collect(),
-    };
+    // Without a filter only the material rows are listed: they are the ones that can explain why a
+    // scope is incomplete. The non-material rows stay in the census and are named in the summary.
+    let listed: Vec<TraceUnresolved> = unresolved_all
+        .iter()
+        .zip(&assembly.unresolved)
+        .filter(|(row, raw)| match args.unresolved {
+            None => is_material(raw),
+            Some(bucket) => row.bucket == bucket.as_str(),
+        })
+        .map(|(row, _)| row.clone())
+        .collect();
     let evidence = EvidenceFacts {
         total: census.total,
         bucket: args.unresolved,
@@ -1195,7 +1195,7 @@ fn traced(
         evidence_allowance.saturating_sub(serialised_bytes(&not_indexed)?),
     )?;
     let coverage = Coverage {
-        not_indexed: not_indexed.clone(),
+        not_indexed,
         ..assembly.coverage
     };
 
@@ -1215,7 +1215,6 @@ fn traced(
         totals,
         census,
         unresolved,
-        not_indexed,
         evidence,
         grouped,
         counts,
@@ -1357,8 +1356,7 @@ fn answer(ctx: &ToolContext, args: &TraceArgs) -> Result<Envelope<Value>, AppErr
             step: _,
         } => {
             let direction = args.direction_or_all();
-            // One number per name: the summary says how wide the tie was, `candidates_shown` how much of
-            // it this payload carries, and the two cannot disagree because both come from the resolution.
+            // The tie size survives trimming; the shown count follows the rows that survive.
             let totals = Totals::new(TotalRelation::Gte)
                 .with_total("candidates", Some(candidates_total as u64))
                 .with_candidates_shown(candidates_shown as u64);
@@ -1372,23 +1370,23 @@ fn answer(ctx: &ToolContext, args: &TraceArgs) -> Result<Envelope<Value>, AppErr
             )
             .with_totals(totals)
             .with_next_tools(NEXT_TOOLS_AFTER_MISS);
-            // The candidate list is capped at `CANDIDATE_CAP` by the resolution contract, so `emit` has
-            // nothing to cut unless the budget is below the envelope's own floor; a cut then cannot
-            // advance the cursor, and re-serving the same candidates is a loop rather than a page.
             let payload = TraceCandidates {
                 candidates: with_next_call(
                     &candidates[..candidates.len().min(CANDIDATE_CAP)],
                     direction,
                 ),
-                candidates_total,
-                candidates_shown,
             };
             let envelope = ambiguous(payload_value(&payload)?, spec);
-            Ok(no_repeat(emit(
-                envelope,
-                args.budget_or_default(),
-                |_dropped| sign_at(ctx, &session, session.start),
-            )?))
+            let mut emitted = no_repeat(emit(envelope, args.budget_or_default(), |_dropped| {
+                sign_at(ctx, &session, session.start)
+            })?);
+            let shown = emitted
+                .payload
+                .as_ref()
+                .and_then(|payload| payload["candidates"].as_array())
+                .map_or(0, Vec::len);
+            emitted.totals = emitted.totals.with_candidates_shown(shown as u64);
+            Ok(emitted)
         }
         Resolution::NotFound { near_misses } => {
             // A miss stays a miss however narrow the filter: the near misses are the ones `resolve` kept

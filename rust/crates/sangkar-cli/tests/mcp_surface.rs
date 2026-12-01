@@ -37,6 +37,9 @@ use sangkar_store::read::context::ToolContext;
 use sangkar_tools::registry::{Args, Descriptor, RegisteredTool, TOOLS};
 use serde_json::{Map, Value};
 
+#[path = "support/tools_list.rs"]
+mod tools_list;
+
 /// The binary this suite drives. Cargo builds it for an integration test of the package that
 /// declares it, so the bytes on trial are the ones an installed `sangkar` would run.
 const SANGGAR: &str = env!("CARGO_BIN_EXE_sangkar");
@@ -324,17 +327,22 @@ fn the_replayed_tools_list_equals_the_typescript_capture_field_by_field() {
     let ours = session.answer(2);
     let theirs = recorded["2"].clone();
     let (ours, theirs) = (&ours["result"], &theirs["result"]);
+    let expected = Value::Array(tools_list::with_detail_additions(
+        theirs["tools"]
+            .as_array()
+            .expect("the recorded tools array"),
+    ));
 
     // Field for field, as parsed JSON: the members, their values and their nesting.
     assert_eq!(
-        ours["tools"], theirs["tools"],
+        ours["tools"], expected,
         "the published tools differ from the recorded surface"
     );
     // And as one serialisation, so a re-ordered key inside a schema is a failure too: `serde_json`'s
     // `preserve_order` feature is what keeps the manifest's declaration order on the wire.
     assert_eq!(
         serde_json::to_string(&ours["tools"]).expect("a serialisation"),
-        serde_json::to_string(&theirs["tools"]).expect("a serialisation"),
+        serde_json::to_string(&expected).expect("a serialisation"),
         "the tools parse equal but do not serialise identically"
     );
     assert_eq!(

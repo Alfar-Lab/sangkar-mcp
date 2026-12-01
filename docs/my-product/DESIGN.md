@@ -83,8 +83,9 @@ Declarative spec, not code. Every arg beyond the required one has a default, so 
 |---|---|---|---|
 | `paths` | array\<string> | `[]` (= repo root) | paths whose coverage to report |
 | `budget` | int | 800 | token budget |
+| `detail` | enum `diagnostics` | absent | adds `graph.db_path`, `graph.size_bytes`, `config.source`, path `sha256`, `languages`, test census, unresolved `buckets` |
 
-Returns: generation, `indexed_at`, staleness verdict, per-path coverage, language census, graph size, project identity, indexer health. See §6 for the exact envelope.
+Returns: generation, `indexed_at`, staleness verdict, per-path coverage, unresolved `material` count, project identity. `health` appears when stale, busy, or failing. Diagnostics fields appear only under `detail`. See §6 for the exact envelope. `status` has no cursor.
 
 **`trace`**
 
@@ -126,6 +127,7 @@ Scope behaviour:
 | `query` | string | — (**required**) | text, identifier, or natural language |
 | `kind` | enum | any | `function`,`method`,`class`,`file`,`decorator` |
 | `path` | string | — | repo-relative prefix to search under |
+| `detail` | enum `ranking` | absent | adds raw BM25 `score` and `degree` per hit; order and cursor hash of the default unchanged |
 | `budget` | int | 2000 | token budget |
 | `cursor` | string | — | continuation |
 
@@ -195,6 +197,12 @@ is read from `read_status.stale`; completeness from `coverage.complete`, `covera
 `totals.total_relation` and `truncated`. A stale answer carries `total_relation: "gte"`. Field mappings,
 exit codes and the cutover and rollback procedure are in `TOOLS-SPEC.md` §0.
 
+**Breaking boundary.** The compact read-tool contract (`TOOLS-SPEC.md` §0.5) removes or renames fields only
+in the release after `0.7.0-beta.4`, announced by the maintainer; no version number is assigned here. Until
+then only the legacy common envelope fields (`read_status.decisive`, `next_tools`) stay emitted beside the
+replacements. Removed per-tool payload aliases are not kept beside their replacements in the compact implementation. Opt-ins are per tool (`status` `detail: "diagnostics"`, `search`
+`detail: "ranking"`); no global parameter is added.
+
 ---
 
 ## 6. Absence semantics
@@ -229,7 +237,7 @@ That split is what lets `trace` answer "0 with certainty" vs "0 but 321 unresolv
 
 A bare unresolved count is not actionable — most rows in a real graph are a stdlib call the indexer will never bind, not a caller it missed. So every answer that carries an unresolved count also carries its **buckets**, and the bucket set is closed: `builtin_stdlib`, `external_package`, `internal_module`, `dynamic_property_call`, `receiver_type_unknown`, `ambiguous` (declared in `src/shared/domain/unresolved.ts`, in that order, zeros included).
 
-The census sits in the **payload** — `payload.unresolved` on `status`, `summary` and `impact`, `payload.unresolved_census` on `trace` — not in `coverage`. The envelope's `coverage` object in §5 does not move: same fields, same meaning, `unresolved_edges` still the scope's count. The census is the explanation of that one number, so `total` is copied from `coverage.unresolved_edges` rather than computed a second time: two counts of the same rows cannot disagree, and a reader never has to decide which one to trust.
+The census sits in the **payload** — `payload.unresolved` on `status` (`material` by default; `buckets` under `diagnostics`), `payload.unresolved.buckets` on `summary` and `impact`, `payload.unresolved_census` on `trace` (`total`, `material`, all six `buckets`) — not in `coverage`. The envelope's `coverage` object in §5 does not move: same fields, same meaning, `unresolved_edges` still the scope's count. The census is the explanation of that one number, so `total` is copied from `coverage.unresolved_edges` rather than computed a second time: two counts of the same rows cannot disagree, and a reader never has to decide which one to trust.
 
 `material` is the narrower population, computed from its own predicate rather than read off a bucket name — `evidenceKind === "ambiguous"` (two candidates are indistinguishable, so user code can be one of them) or bucket `receiver_type_unknown`. A broken relative import is a defect, not a hidden caller, and `dynamic_property_call` is non-material by construction: the extractor records it exactly when no declared target exists. Adding buckets, or moving rows between them, never moves the total, and none of it changes the `eq`/`gte` rule — `emit()` still owns truncation and still downgrades `eq` to `gte` itself, so a census can explain a downgrade but never cause one.
 
@@ -290,14 +298,18 @@ Additional rules:
 
 ### 8.1 One definition of a candidate count
 
-An ambiguous answer carries two counts, and neither is recomputed by a tool:
+An ambiguous answer carries two counts:
 
 | field | means |
 |---|---|
 | `candidates_total` | the size of the tie **before** the ≤5 cap — what actually matched |
 | `candidates_shown` | how many candidates this payload carries — what the client can address |
 
-Both come from the resolution itself (`Resolution`'s ambiguous branch), and `candidates_shown` is the candidate array's own length, so the numbers cannot drift between tools. `totals` carries the pair as well as the candidates payload, because "how large was the tie" and "how much of it did you send" are different facts and a single `<list>_total` would force one of them to lie. The prose is built from the same pair: `trace`'s summary says how many matched (`7 candidates matched, none preferred`), `expand`'s hint adds how much was served (`matches 7 nodes, showing 5`) — so a capped answer is readable without diffing arrays.
+Resolution counts the full tie. After budget trimming, `trace` and `expand` count the rows they
+actually return, including zero when no candidate fits. Both counts appear in `totals`; `expand`
+also carries them in the payload. `trace`'s summary says how many matched (`7 candidates matched,
+none preferred`). `expand` also says how many rows it returned when it shows less than the full tie
+(`matches 7 nodes, showing 5`). A budget cut does not create a continuable candidate page.
 
 ### 8.2 The change set
 

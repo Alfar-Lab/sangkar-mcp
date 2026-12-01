@@ -31,6 +31,9 @@ use sangkar_store::publish::{begin_write, with_stage};
 use sangkar_tools::registry::TOOLS;
 use serde_json::Value;
 
+#[path = "support/tools_list.rs"]
+mod tools_list;
+
 /// A temporary directory that removes itself, so the suite leaves no home, tree or database behind.
 struct TempDir(PathBuf);
 
@@ -733,6 +736,7 @@ fn the_registry_order_and_every_schema_match_the_recorded_tools_list_frame() {
         .as_array()
         .cloned();
     let recorded = recorded.expect("tools/list answers an array");
+    let expected = tools_list::with_detail_additions(&recorded);
 
     let names: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
     assert_eq!(
@@ -746,7 +750,7 @@ fn the_registry_order_and_every_schema_match_the_recorded_tools_list_frame() {
         "the recorded surface has seven tools"
     );
 
-    for (index, (frame, tool)) in recorded.iter().zip(TOOLS.iter()).enumerate() {
+    for (index, (frame, tool)) in expected.iter().zip(TOOLS.iter()).enumerate() {
         assert_eq!(
             frame["name"].as_str(),
             Some(tool.name),

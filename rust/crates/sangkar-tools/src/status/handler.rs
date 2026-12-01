@@ -58,7 +58,9 @@ use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::instructions::next_tools_for;
 use sangkar_core::paths::{is_under_prefix, normalize_rel};
 use sangkar_domain::coverage::{CoverageScope, assemble, coverage_source};
-use sangkar_domain::freshness::{Freshness, FreshnessOptions, ToolHealth, check_freshness, health};
+use sangkar_domain::freshness::{
+    BUSY_INDEXER_STATES, Freshness, FreshnessOptions, ToolHealth, check_freshness, health,
+};
 use sangkar_domain::unresolved::{UnresolvedBucket, UnresolvedCensus, bucket_census};
 use sangkar_store::read::context::ToolContext;
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow};
@@ -160,7 +162,6 @@ pub struct ProjectBlock {
     pub branch: Option<String>,
     pub remote: Option<String>,
     pub commit: Option<String>,
-    pub db_path: String,
 }
 
 /// Which file the repository settings came from.
@@ -174,8 +175,10 @@ pub struct ConfigBlock {
 pub struct GraphBlock {
     pub nodes: i64,
     pub edges: i64,
-    pub size_bytes: u64,
-    pub db_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_path: Option<String>,
 }
 
 /// The `unresolved` census, one key per bucket of the closed taxonomy, always all six.
@@ -212,9 +215,9 @@ impl UnresolvedBuckets {
 /// user-defined code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedBlock {
-    pub total: u64,
     pub material: u64,
-    pub buckets: UnresolvedBuckets,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buckets: Option<UnresolvedBuckets>,
 }
 
 /// The indexer's state and the two costs a caller can act on, as
@@ -243,12 +246,15 @@ impl From<ToolHealth> for HealthBlock {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusPayload {
     pub project: ProjectBlock,
-    pub config: ConfigBlock,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigBlock>,
     pub graph: GraphBlock,
     pub unresolved: UnresolvedBlock,
-    pub languages: Vec<StatusLanguage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<StatusLanguage>>,
     pub paths: Vec<StatusPath>,
-    pub health: HealthBlock,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthBlock>,
 }
 
 /// `null` is the payload of the two statuses that carry none: `bootstrapping` (nothing is published
@@ -342,12 +348,13 @@ fn answer(ctx: &ToolContext, args: &StatusArgs) -> Result<StatusEnvelope, AppErr
     // One scope, one assembly: `paths: None` is the whole repository (the no-path request), and the
     // file ids pin the unresolved query to the repo-wide row set even for a scoped request — the
     // same measurement `expand` and `summary` publish as `unresolved_edges`.
+    let diagnostics = args.diagnostics();
     let scope = CoverageScope {
         paths: (!requested.is_empty()).then(|| requested.clone()),
         generation: generation.clone(),
         stale: freshness.stale,
         file_ids: Some(file_ids),
-        include_tests: true,
+        include_tests: diagnostics,
     };
     let assembly = assemble(&coverage_source(ctx.reader.as_ref()), &scope)?;
 
@@ -375,12 +382,20 @@ fn answer(ctx: &ToolContext, args: &StatusArgs) -> Result<StatusEnvelope, AppErr
     // for a scoped request, and running it again here is a statement-cache hit rather than a second
     // population — `path_report` needs the rows themselves, which the assembly does not hand back.
     let rows = ctx.reader.rows_for_paths(&requested)?;
-    let report = path_report(ctx, &requested, &rows)?;
+    let report = path_report(ctx, &requested, &rows, diagnostics)?;
     let db_path = ctx.config.data_dir.join("graph.db").display().to_string();
     let unresolved_census = bucket_census(&assembly.unresolved);
 
     let path_count = count(report.entries.len());
-    let unresolved_total = count(assembly.unresolved.len());
+    // Health is compact only when the caller needs it now: the graph is stale, the indexer is busy,
+    // or runs have failed. Otherwise it is an operator's diagnostic.
+    let health = health(ctx.reader.as_ref());
+    let health_needed = freshness.stale
+        || health.consecutive_failures > 0
+        || health
+            .indexer
+            .as_deref()
+            .is_some_and(|state| BUSY_INDEXER_STATES.contains(&state.to_lowercase().as_str()));
     let payload = StatusPayload {
         project: ProjectBlock {
             name: meta.project_name.clone(),
@@ -388,25 +403,23 @@ fn answer(ctx: &ToolContext, args: &StatusArgs) -> Result<StatusEnvelope, AppErr
             branch: meta.project_branch.clone(),
             remote: meta.project_remote.clone(),
             commit: generation_row.base_commit.clone(),
-            db_path: db_path.clone(),
         },
-        config: ConfigBlock {
+        config: diagnostics.then(|| ConfigBlock {
             source: ctx.config.repo_config_source.into(),
-        },
+        }),
         graph: GraphBlock {
             nodes: generation_row.nodes,
             edges: generation_row.edges,
-            size_bytes: ctx.db_size_bytes,
-            db_path,
+            size_bytes: diagnostics.then_some(ctx.db_size_bytes),
+            db_path: diagnostics.then_some(db_path),
         },
         unresolved: UnresolvedBlock {
-            total: unresolved_total,
             material: count(unresolved_census.material),
-            buckets: UnresolvedBuckets::of(&unresolved_census),
+            buckets: diagnostics.then(|| UnresolvedBuckets::of(&unresolved_census)),
         },
-        languages: language_entries(census),
+        languages: diagnostics.then(|| language_entries(census)),
         paths: report.entries,
-        health: health(ctx.reader.as_ref()).into(),
+        health: (diagnostics || health_needed).then(|| health.into()),
     };
 
     let totals = Totals::new(relation_for(&read_status, &coverage))
@@ -656,6 +669,7 @@ fn path_report(
     ctx: &ToolContext,
     requested: &[String],
     rows: &PathCoverage,
+    diagnostics: bool,
 ) -> Result<PathReport, AppError> {
     let mut entries: Vec<StatusPath> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -666,7 +680,11 @@ fn path_report(
         if let Some(file) = exact {
             indexed_paths += 1;
             let symbols = ctx.reader.nodes_by_file(file.id)?.len();
-            push_unique(&mut entries, &mut seen, entry_for_file(file, Some(symbols)));
+            push_unique(
+                &mut entries,
+                &mut seen,
+                entry_for_file(file, Some(symbols), diagnostics),
+            );
             continue;
         }
 
@@ -685,7 +703,11 @@ fn path_report(
         }
         let unknown = under.is_empty() && skipped.is_empty();
         for file in under {
-            push_unique(&mut entries, &mut seen, entry_for_file(file, None));
+            push_unique(
+                &mut entries,
+                &mut seen,
+                entry_for_file(file, None, diagnostics),
+            );
         }
         for row in skipped {
             push_unique(
@@ -732,11 +754,11 @@ fn push_unique(entries: &mut Vec<StatusPath>, seen: &mut HashSet<String>, entry:
 }
 
 /// One indexed file's entry; `symbols` is passed only when the request justified the query.
-fn entry_for_file(file: &IndexedFileRow, symbols: Option<usize>) -> StatusPath {
+fn entry_for_file(file: &IndexedFileRow, symbols: Option<usize>, diagnostics: bool) -> StatusPath {
     StatusPath {
         path: file.path.clone(),
         indexed: true,
-        sha256: Some(file.sha256.clone()),
+        sha256: diagnostics.then(|| file.sha256.clone()),
         symbols,
         reason: None,
     }

@@ -56,7 +56,7 @@ use sangkar_store::read::reader::{FtsHit, GraphReader};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::search::manifest::{NAME, SearchArgs};
+use crate::search::manifest::{DETAIL_RANKING, NAME, SearchArgs};
 
 /// The statement bound handed to [`GraphReader::read_node_fts`], not a page size.
 ///
@@ -94,6 +94,9 @@ pub struct SearchDegree {
 
 /// One declaration. Never source text: same rationale as `summary` (§5 "No source").
 ///
+/// `degree` and `score` are the raw ranking evidence: present only under `detail: ranking`, absent from
+/// the compact answer. Absence is the key missing, never `null`.
+///
 /// `signature` is declared last on purpose. `handler.ts` builds the base object and spreads
 /// `signature` onto it, so the key lands *after* `score`; the captured golden carries that order and
 /// serde's declaration order is what reproduces it.
@@ -104,8 +107,10 @@ pub struct SearchResult {
     pub kind: String,
     pub file: String,
     pub lines: [i64; 2],
-    pub degree: SearchDegree,
-    pub score: Bm25Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree: Option<SearchDegree>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<Bm25Value>,
     /// Present only when the row has one — never `null`, because a key that vanished and a key
     /// holding `null` are different payloads to a client diffing two answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +224,34 @@ pub fn args_hash_of(query: &str, kind: Option<&str>, prefix: &str) -> String {
         kind.map_or(Value::Null, |kind| Value::String(kind.to_owned())),
         Value::String(prefix.to_owned()),
     ]);
+    digest_hex(&canonical)
+}
+
+/// The `argsHash` for a call that may carry a non-default `detail`.
+///
+/// The compact answer (`detail` absent) is exactly [`args_hash_of`], so every existing cursor keeps
+/// verifying. A non-default detail appends its name to the compact triple, so a `ranking` token can
+/// never resume a compact list or the other way round: the two payloads differ, so their pages must.
+#[must_use]
+pub fn args_hash_with_detail(
+    query: &str,
+    kind: Option<&str>,
+    prefix: &str,
+    detail: Option<&str>,
+) -> String {
+    let Some(detail) = detail else {
+        return args_hash_of(query, kind, prefix);
+    };
+    let canonical = Value::Array(vec![
+        Value::String(query.to_owned()),
+        kind.map_or(Value::Null, |kind| Value::String(kind.to_owned())),
+        Value::String(prefix.to_owned()),
+        Value::String(detail.to_owned()),
+    ]);
+    digest_hex(&canonical)
+}
+
+fn digest_hex(canonical: &Value) -> String {
     let digest = Sha256::digest(canonical.to_string().as_bytes());
     let mut hex = String::with_capacity(64);
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -248,8 +281,21 @@ fn matches(hit: &FtsHit, kind: Option<&str>, prefix: &str) -> bool {
 ///
 /// The signature is one unique-index lookup per candidate, and candidates are sliced to the page
 /// window first, because [`FtsHit`] carries identity and rank only.
-fn to_result(reader: &dyn GraphReader, hit: &FtsHit) -> Result<SearchResult, AppError> {
-    let metrics = reader.metrics_for(hit.id)?;
+fn to_result(
+    reader: &dyn GraphReader,
+    hit: &FtsHit,
+    ranking: bool,
+) -> Result<SearchResult, AppError> {
+    // The degree join is a lookup the compact answer never shows, so it is not made for it.
+    let degree = if ranking {
+        let metrics = reader.metrics_for(hit.id)?;
+        Some(SearchDegree {
+            in_: metrics.as_ref().map_or(0, |metrics| metrics.in_degree),
+            out: metrics.as_ref().map_or(0, |metrics| metrics.out_degree),
+        })
+    } else {
+        None
+    };
     let signature = reader
         .find_by_qn(&hit.qn)?
         .and_then(|row| row.signature)
@@ -260,11 +306,8 @@ fn to_result(reader: &dyn GraphReader, hit: &FtsHit) -> Result<SearchResult, App
         kind: hit.kind.clone(),
         file: hit.file.clone(),
         lines: [hit.lines.start, hit.lines.end],
-        degree: SearchDegree {
-            in_: metrics.as_ref().map_or(0, |metrics| metrics.in_degree),
-            out: metrics.as_ref().map_or(0, |metrics| metrics.out_degree),
-        },
-        score: Bm25Value::from_f64(hit.score),
+        degree,
+        score: ranking.then(|| Bm25Value::from_f64(hit.score)),
         signature,
     })
 }
@@ -536,7 +579,13 @@ fn answer(ctx: &ToolContext, args: &SearchArgs) -> Result<SearchEnvelope, AppErr
     } else {
         vec![prefix.clone()]
     };
-    let args_hash = args_hash_of(query, args.kind.as_deref(), &prefix);
+    let ranking = args.ranking();
+    let args_hash = args_hash_with_detail(
+        query,
+        args.kind.as_deref(),
+        &prefix,
+        ranking.then_some(DETAIL_RANKING),
+    );
     // The envelope's own scope reads (freshness, coverage) happen before the cursor check because a
     // refusal envelope must carry them too; the *search* — the MATCH and its ranking — does not.
     let scope = scope_of(ctx, &generation, &indexed_at, &scope_paths)?;
@@ -577,7 +626,7 @@ fn answer(ctx: &ToolContext, args: &SearchArgs) -> Result<SearchEnvelope, AppErr
         .unwrap_or_default();
     let results = window
         .iter()
-        .map(|hit| to_result(ctx.reader.as_ref(), hit))
+        .map(|hit| to_result(ctx.reader.as_ref(), hit, ranking))
         .collect::<Result<Vec<_>, _>>()?;
 
     let totals = Totals::new(scope.relation).with_total("results", Some(filtered.len() as u64));

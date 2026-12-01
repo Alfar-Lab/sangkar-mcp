@@ -1,0 +1,245 @@
+{
+  "phase": "phase_0",
+  "title": "Correctness and machine-readable outcomes",
+  "tasks": [
+    {
+      "id": "OUT-001",
+      "title": "Enforce final total relation",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/src/route.rs"
+      ],
+      "details": {
+        "goal": "Prevent exact totals when final routing makes the answer stale or otherwise partial.",
+        "contract": "After the stale override, only downgrade to gte when stale, incomplete, unresolved, or truncated; never upgrade gte. Keep counts, reasons and cursors. Preserve legacy fields in this phase.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib route; tests cover root mismatch, fresh/complete eq, pre-existing gte and flagged truncation."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T05:37:17Z",
+          "detail": "route.rs: route() now sets total_relation gte when stale, !coverage.complete, unresolved_edges>0 or truncated; never upgrades. Added 4 tests (root_mismatch->gte, fresh complete->eq, pre-existing gte kept with calls_total, flagged truncation->gte with next kept). cargo test -p sangkar-cli --lib route: 9 passed, 7 filtered. Baseline was 5 route tests; now 9 incl. 4 new. Only route.rs touched."
+        },
+        {
+          "time": "2026-12-01T05:37:28Z",
+          "detail": "PASS | Independently reran route tests: 9 passed, including mismatch, fresh eq, existing gte and truncation. Owned-file diff preserves counts, reason and cursor."
+        }
+      ],
+      "updated_at": "2026-12-01T05:37:31Z"
+    },
+    {
+      "id": "OUT-002",
+      "title": "Normalize graphless index reports",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/index/handler.rs",
+        "rust/crates/sangkar-tools/tests/index.rs",
+        "rust/crates/sangkar-tools/src/registry.rs"
+      ],
+      "details": {
+        "goal": "Reuse one worker-report mapping from contexts with and without a graph.",
+        "contract": "Expose run_without_graph(config: &AppConfig, log: &Logger, now: Clock, args: &IndexArgs) -> (Envelope<IndexPayload>, i32) and reuse it via a shared internal path with optional prior snapshot for the warm graph handler. Expose the typed registry argument conversion and existing envelope erasure to the CLI. Outcome is payload.outcome=published|nothing_to_do on success, index_locked with retry data for worker 75, structured error for other failures. Return raw worker exit when present, 1 for spawn or signal failure. No invented prior generation, ambient env, DB open, graph mock, or worker stdout. Preserve telemetry/logging, register only on 0/2 when enabled, and keep timeout/lock behavior.",
+        "steps": [
+          "Extract typed argument conversion from index_answer.",
+          "Separate live snapshot collection from worker report normalization.",
+          "Test injected worker outcomes with an absent snapshot."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test index; cover publish (0), no-op (2), lock (75), failure and signal without a reader."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T05:37:20Z",
+          "detail": "ESCALATE, no edits. Spec vs code: IndexPayload has no outcome field (mode,duration_ms,previous_generation,files). run_without_graph(AppConfig,Logger,Clock,IndexArgs) absent; handler takes &ToolContext and always reads ctx.reader. CLI exposure in sangkar-cli/src/dispatch.rs is outside Files. Need decision: ToolContext-based shape, and approve or drop outcome field."
+        },
+        {
+          "time": "2026-12-01T05:48:48Z",
+          "detail": "Retry: payload.outcome added (old fields kept); run_without_graph(_with) shares normalize with warm handle; worker_invocation returns Result; registry.rs exposes index_args, payload_as_value. index tests 13->19 (graphless 0/2/75/1/signal/spawn). cargo test -p sangkar-tools --test index: 19 passed, 0 failed. rustfmt owned files. Golden/CLI not run."
+        },
+        {
+          "time": "2026-12-01T05:55:26Z",
+          "detail": "Flake fixed: ETXTBSY (os error 26) on fake worker exec when sibling test forks while script fd open. tests/index.rs Fixture now holds a process-wide SPAWN_LOCK from write through spawn; no production change, assertions unchanged. Before: 68/200 parallel failures. After: 200/200 parallel pass; 19/19 serialized. Workspace cargo fmt --check exit 0."
+        },
+        {
+          "time": "2026-12-01T05:55:42Z",
+          "detail": "PASS | Independent exact index suite: 19 passed. Test-only fixture lock fixes fork/exec ETXTBSY without weakening assertions; worker reports preserve raw exits, lock data and absent prior generation."
+        }
+      ],
+      "updated_at": "2026-12-01T05:55:45Z"
+    },
+    {
+      "id": "OUT-003",
+      "title": "Document consumer migration path",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md",
+        "docs/my-product/DESIGN.md",
+        "docs/my-product/INDEXING-PIPELINE.md",
+        "docs/maintainers.md"
+      ],
+      "details": {
+        "goal": "Describe the corrected contract and warn consumers before compact output removes legacy fields.",
+        "contract": "Document stale implies gte, cold status JSON bootstrapping exit 1, accepted index JSON outcomes (worker exit codes preserved), and graphless MCP repair only for absent graph. Mark decisive and static next_tools deprecated; map all upcoming aliases/diagnostics to their canonical replacement or removal. Document upcoming breaking release boundary, not a fixed version. No tag or publish.",
+        "steps": [],
+        "verify": "git diff --check; review confirms old and new field meanings, exit codes, and explicit cutover/rollback are described without promising backward-compatible removal."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T05:37:32Z",
+          "detail": "ESCALATE, no edits. README.md:95-97: cold `sangkar status` prints bare line, exit 0. agent/SKILL.md:170: bootstrapping exit 1. Spec wants cold status JSON bootstrapping exit 1 = contract conflict. DESIGN.md:1.2 keeps read_status fields; spec deprecates decisive. route.rs diff adds gte downgrade. No alias list or cutover version in docs/code."
+        },
+        {
+          "time": "2026-12-01T05:39:22Z",
+          "detail": "Edited 4 docs: TOOLS-SPEC.md new §0 (contract, deprecated decisive/next_tools, future alias map, cutover/rollback), DESIGN.md §5.1, INDEXING-PIPELINE.md §4 (exit codes 0/2/75/1), maintainers.md cutover+rollback section. No version fixed. git diff --check clean (exit 0). 101 insertions, no deletions."
+        },
+        {
+          "time": "2026-12-01T05:40:53Z",
+          "detail": "Fixed 4 docs: graphless index absent-only (warm graph unchanged); INDEXING-PIPELINE §4 exit table (0/2 register, 75, 1, raw nonzero, pre-dispatch 2); index --json marked not implemented; files.skipped unmeasured; null vs 0; health rule; unresolved_material as totals key; DESIGN §10.2 and TOOLS-SPEC §8 amended. git diff --check exit 0. No status change."
+        },
+        {
+          "time": "2026-12-01T05:42:16Z",
+          "detail": "PASS | git diff --check clean; reviewed four owned docs for JSON-only cold status, accepted index exits, absent-only MCP exception, future field mappings and explicit cutover/rollback."
+        }
+      ],
+      "updated_at": "2026-12-01T05:42:19Z"
+    },
+    {
+      "id": "OUT-004",
+      "title": "Share root validation across surfaces",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-001"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/src/route.rs",
+        "rust/crates/sangkar-cli/src/mcp.rs",
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs",
+        "rust/crates/sangkar-cli/tests/binary_smoke.rs"
+      ],
+      "details": {
+        "goal": "Use identical stored-root evidence in accepted CLI and MCP read-tool calls.",
+        "contract": "Move existing guard_root semantics into shared boundary code. Canonically equal/missing recorded root retains current behavior, moved-away recorded root discloses root_mismatch and gte, different existing recorded root refuses with wrong_project_db. Preserve selected repo, error framing and freshly exact answers. Do not change the index verb.",
+        "steps": [
+          "Use the shared guard in CLI after store open and before invocation.",
+          "Exercise an isolated moved tree and two still-existing roots across both surfaces."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test mcp_surface --test binary_smoke; moved scoped search/trace and status agree, wrong root is refused, known-fresh control stays eq."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T05:47:24Z",
+          "detail": "guard_root moved to route.rs, used by mcp.rs and dispatch.rs after open. Tests: mcp_surface 17 passed, binary_smoke 8 passed (pinned env). Moved root gives root_mismatch+gte; wrong root refused wrong_project_db; equal root fresh eq (tiny one-file Rust fixture, trace). rustfmt applied to owned files. Not committed."
+        },
+        {
+          "time": "2026-12-01T05:48:26Z",
+          "detail": "PASS | Independently reran 25 CLI/MCP tests. Moved repo gives root_mismatch/gte, existing wrong root is refused, and fresh complete scoped trace stays eq. Refusal framing preserved."
+        }
+      ],
+      "updated_at": "2026-12-01T05:48:30Z"
+    },
+    {
+      "id": "OUT-005",
+      "title": "Emit accepted CLI JSON envelopes",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-002",
+        "OUT-004"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/binary_smoke.rs",
+        "rust/crates/sangkar-cli/tests/goldens.rs"
+      ],
+      "details": {
+        "goal": "Return exactly one machine answer for cold status and index runs that passed CLI validation and confirmation.",
+        "contract": "Cold status --json returns shared bootstrapping envelope and exit 1; non-JSON status remains unchanged. For index --json, use shared graphless report path after existing confirmation, record existing CLI execution telemetry, preserve raw worker exit and no-register, and keep worker output off stdout. Keep pre-dispatch refusals and non-JSON index unchanged. Replay historical index goldens on non-JSON path explicitly; add direct JSON process assertions instead of accepting blank machine stdout.",
+        "steps": [
+          "Split human and JSON index execution after the confirmation gate.",
+          "Remove --json only for the legacy human index golden probes.",
+          "Add process-level JSON checks using isolated worker outcomes."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test dispatch --test binary_smoke --test index_gate --test goldens; test one JSON line for 0/2/75/failure, cold status exit 1, and unchanged gate and human stdout."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:08:14Z",
+          "detail": "PASS | 46 tests across dispatch, binary_smoke, index_gate, and goldens. Private /tmp preserved the signed golden replay path without host quota errors or changed comparisons. JSON outcomes, raw exits, and human gate/stdout verified."
+        }
+      ],
+      "updated_at": "2026-12-01T06:08:19Z"
+    },
+    {
+      "id": "OUT-006",
+      "title": "Allow selected MCP repo to bootstrap",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "OUT-002",
+        "OUT-004"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/src/mcp.rs",
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs"
+      ],
+      "details": {
+        "goal": "Let MCP index run on a selected repo before any graph exists.",
+        "contract": "Only validated index on Opened::Absent enters the shared graphless runner. Preserve repository selection, panic isolation, worker lock and stderr-only logging, protocol isError, and refusal for wrong/corrupt DB. Other tools still return bootstrapping. Test status before and after a real first publish in isolated fixtures.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test mcp_surface; status bootstraps then succeeds after index, busy/failure stays structured, refused DB never spawns worker."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:03:49Z",
+          "detail": "mcp.rs: Opened::Absent + tool index -> index_without_graph (run_without_graph, index_args, payload_as_value, catch_panic, route). Other tools still bootstrapping; Refused/corrupt never spawns. mcp_surface.rs: +5 tests (bootstrap->publish->status, index_locked, failure isError, refused/corrupt no worker). cargo test -p sangkar-cli --test mcp_surface: 21 passed, 0 failed."
+        },
+        {
+          "time": "2026-12-01T06:04:07Z",
+          "detail": "PASS | Independently ran MCP suite: 21 passed. Cold status, real first publish, lock/failure frames, and no worker spawn on refused stores verified."
+        }
+      ],
+      "updated_at": "2026-12-01T06:04:10Z"
+    },
+    {
+      "id": "OUT-007",
+      "title": "Gate correctness release",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "OUT-001",
+        "OUT-002",
+        "OUT-003",
+        "OUT-004",
+        "OUT-005",
+        "OUT-006"
+      ],
+      "details": {
+        "goal": "Confirm correctness fixes can ship without the compact cutover.",
+        "contract": "Require existing raw exit/gate behavior, documented deprecations without premature field removal, moved vs wrong repo evidence and cold bootstrap coverage on isolated fixtures. No edits.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli -p sangkar-tools -p sangkar-boundary && git diff --check; report verified outcomes, not only test counts."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:09:41Z",
+          "detail": "PASS | Release gate independently rerun: 352 passed, 0 failed/ignored; formatting and git diff --check clean. Verified raw worker exits/gate, cold CLI JSON and MCP first publish, moved versus wrong stores, and legacy fields retained. Goldens used private /tmp with original replay path."
+        }
+      ],
+      "updated_at": "2026-12-01T06:09:44Z"
+    }
+  ],
+  "updated_at": "2026-12-01T06:09:44Z"
+}

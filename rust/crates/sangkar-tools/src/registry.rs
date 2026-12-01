@@ -350,7 +350,7 @@ pub fn find(name: &str) -> Option<&'static RegisteredTool> {
 }
 
 // -------------------------------------------------------------------------------------------
-// `status`: three optional arguments, no bounds, no enum; one list example.
+// `status`: four optional arguments, one enum (`detail`), one bounded-free integer; one list example.
 // -------------------------------------------------------------------------------------------
 
 fn status_descriptor() -> Descriptor {
@@ -362,6 +362,7 @@ fn status_descriptor() -> Descriptor {
                 kind: match param.ty {
                     status::manifest::ParamType::Str => Kind::Str,
                     status::manifest::ParamType::Integer => Kind::Integer,
+                    status::manifest::ParamType::Enum(values) => Kind::Enum(values),
                     status::manifest::ParamType::Array(values) => Kind::Array(items_of(values)),
                 },
                 required: param.required,
@@ -390,6 +391,7 @@ fn status_answer(ctx: &ToolContext, args: &Args) -> Envelope<Value> {
         &status::manifest::StatusArgs {
             paths: strings_of(args, "paths"),
             budget: integer_of(args, "budget"),
+            detail: text_of(args, "detail"),
         },
     )
 }
@@ -542,6 +544,7 @@ fn search_answer(ctx: &ToolContext, args: &Args) -> Envelope<Value> {
             budget: integer_of(args, "budget"),
             cursor: text_of(args, "cursor"),
             repo: text_of(args, "repo"),
+            detail: text_of(args, "detail"),
         },
     ))
 }

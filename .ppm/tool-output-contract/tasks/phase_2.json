@@ -1,0 +1,212 @@
+{
+  "phase": "phase_2",
+  "title": "Common envelope cutover and release verification",
+  "tasks": [
+    {
+      "id": "OUT-201",
+      "title": "Separate index run accounting from coverage",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/index/handler.rs",
+        "rust/crates/sangkar-tools/tests/index.rs"
+      ],
+      "details": {
+        "goal": "Report measured worker counts once without false zeroes or fake graph coverage.",
+        "contract": "On publish and no-op, payload.files carries numeric measured scanned/parsed/failed and null for a missing measurement; skipped is absent until worker measures it. A confirmed no-op may report zero parsed/failed because no parse ran. Keep outcome and active generation when known, include mode/duration/previous_generation only as available, preserve report validation and raw exit codes. Supply unknown/incomplete internal coverage with no run counts so graph telemetry cannot ingest them. Do not change worker protocol.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test index; assert measured zero versus null and unknown coverage, including missing report data."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:31:42Z"
+    },
+    {
+      "id": "OUT-202",
+      "title": "Project compact wire envelope",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-cli/src/render.rs",
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-cli/src/mcp.rs",
+        "rust/crates/sangkar-cli/tests/args_render.rs"
+      ],
+      "details": {
+        "goal": "Use one wire projection for compact CLI and MCP output.",
+        "contract": "For rendered tool envelopes omit read_status.decisive and top-level static next_tools. For index only write coverage:null; keep query coverage objects, summary, status, totals, truncation, next, payload/error and result-specific suggested_next/next_call. Render JSON and TOON from the same projection, preserve key order and one CLI newline / no MCP newline. Select index projection by validated tool/verb identity, not inferred payload. Keep original typed envelope for budgeting and recording; projection must not increase bytes materially or change pagination. Do not affect human index or protocol framing.",
+        "steps": [
+          "Add a shared serialization projection at render boundary.",
+          "Route index tool/verb id into the shared output entry points.",
+          "Test JSON and TOON wire equivalence and failure/continuation examples."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test args_render; assert absence of both aliases, index coverage null, valid graph coverage and preserved newlines."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:31:42Z"
+    },
+    {
+      "id": "OUT-203",
+      "title": "Move static routing advice into instructions",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-core/assets/INSTRUCTIONS.md",
+        "rust/crates/sangkar-core/tests/instructions.rs"
+      ],
+      "details": {
+        "goal": "Keep useful routing hints out of individual responses.",
+        "contract": "Explain choose-tool chains once in embedded instructions; base exactness on status/read_status/coverage/totals/truncation, not decisive. Preserve index repair-only guidance and source verification. Keep routing table as in-process compatibility data for this cutover; do not duplicate it verbatim across docs. Repin instructions contract intentionally.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-core --test instructions; instructions remain present on MCP initialize and contain actionable chains."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:31:42Z"
+    },
+    {
+      "id": "OUT-204",
+      "title": "Document final common envelope and release boundary",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md",
+        "docs/my-product/DESIGN.md",
+        "docs/my-product/INDEXING-PIPELINE.md",
+        "docs/maintainers.md"
+      ],
+      "details": {
+        "goal": "Give consumers an exact contract and cutover decision for the final wire shape.",
+        "contract": "Update all current examples and migration mapping: decisive and static next_tools absent, index coverage null, measured versus unknown run counts, error outcomes and executable meaning of null/0. State no graph migration, rollback to last compatible binary and require explicit breaking release communication. Do not publish or tag.",
+        "steps": [],
+        "verify": "git diff --check; maintainer checklist and current examples distinguish historical aliases from emitted contract."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:31:42Z"
+    },
+    {
+      "id": "OUT-205",
+      "title": "Verify final CLI and MCP wire shape",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "OUT-201",
+        "OUT-202",
+        "OUT-203"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs",
+        "rust/crates/sangkar-cli/tests/dispatch.rs"
+      ],
+      "details": {
+        "goal": "Pin emitted wire independently of in-process compatibility fields.",
+        "contract": "Assert both MCP output encodings represent identical fields, with no next_tools or decisive, index coverage null, independently distinguish empty, partial and stale, and retain outcome/error/cursor semantics. Assert optional status diagnostics and search ranking acceptance via both surfaces. Replace only superseded wire assertions, not direct handler assertions or protocol checks.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test dispatch --test mcp_surface; no superseded wire assumptions and no protocol regressions."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:31:53Z"
+    },
+    {
+      "id": "OUT-206",
+      "title": "Recapture projected CLI golden bytes",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-201",
+        "OUT-202"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/tests/goldens.rs",
+        "rust/tests/golden/broken/*.json",
+        "rust/tests/golden/empty/*.json",
+        "rust/tests/golden/polyglot/*.json"
+      ],
+      "details": {
+        "goal": "Pin new CLI wire bytes without weakening handler-level comparisons.",
+        "contract": "Capture through existing isolated Rust replay, not historical TypeScript. Keep legacy human index runs and add machine index publish probes with their own cold data dirs, so one probe cannot turn another into a no-op. Pin nonvolatile fields and check actual published generation/time against the isolated DB or a subsequent status; do not byte-pin volatile values. Preserve strict comparisons for read probes, fixture floors, canonical payloads and cursors. Handler-oracle consumers are owned by OUT-207 and OUT-208.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens; all existing probes replay and machine index outcomes are parsed and checked."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:32:34Z"
+    },
+    {
+      "id": "OUT-207",
+      "title": "Align status and search handler oracles",
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "OUT-206"
+      ],
+      "files": [
+        "rust/crates/sangkar-tools/tests/status.rs",
+        "rust/crates/sangkar-tools/tests/search.rs"
+      ],
+      "details": {
+        "goal": "Compare typed handler answers with final compact fixtures without losing assertions.",
+        "contract": "Project only static next_tools and decisive out of actual typed handler comparisons if present. Preserve independent handler assertions and full canonical field, order, coverage and cursor checks. Do not change production logic or fixture files.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test status --test search; compact golden and typed regressions both pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:32:46Z"
+    },
+    {
+      "id": "OUT-208",
+      "title": "Align graph handler oracles",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-206"
+      ],
+      "files": [
+        "rust/crates/sangkar-tools/tests/summary.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs",
+        "rust/crates/sangkar-tools/tests/impact.rs",
+        "rust/crates/sangkar-tools/tests/expand.rs"
+      ],
+      "details": {
+        "goal": "Keep summary, trace, impact and expand handler snapshots strict after the wire cutover.",
+        "contract": "Project only static next_tools and decisive out of typed handler comparisons if present. Keep structural/byte and cursor assertions otherwise unchanged, including evidence and pending next calls. Do not change production logic or fixture files.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test summary --test trace --test impact --test expand; final CLI goldens remain strict on canonical fields."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:32:46Z"
+    },
+    {
+      "id": "OUT-209",
+      "title": "Gate final wire cutover",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "OUT-201",
+        "OUT-202",
+        "OUT-203",
+        "OUT-204",
+        "OUT-205",
+        "OUT-206",
+        "OUT-207",
+        "OUT-208"
+      ],
+      "details": {
+        "goal": "Prove final output ready for an explicitly breaking release.",
+        "contract": "Check all seven tools, isolated CLI/MCP fixtures, canonical field migration, preservation of evidence and no live DB/schema change. Report compact versus baseline output for representative fixtures separately from semantic correctness; no token-savings claims from byte counts. No edits, version bump, tag or release.",
+        "steps": [],
+        "verify": "cargo fmt --manifest-path rust/Cargo.toml --all --check && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path rust/Cargo.toml --workspace && git diff --check; all gates pass, with no dropped fixtures or undocumented behavior."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-01T05:32:54Z"
+    }
+  ],
+  "updated_at": "2026-12-01T05:32:54Z"
+}

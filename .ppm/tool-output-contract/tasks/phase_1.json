@@ -1,0 +1,421 @@
+{
+  "phase": "phase_1",
+  "title": "Compact read-tool payloads",
+  "tasks": [
+    {
+      "id": "OUT-101",
+      "title": "Make status diagnostics opt-in",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/src/status/handler.rs",
+        "rust/crates/sangkar-tools/src/status/manifest.rs",
+        "rust/crates/sangkar-tools/src/registry.rs",
+        "rust/crates/sangkar-tools/tests/status.rs"
+      ],
+      "details": {
+        "goal": "Report repo and coverage by default; show expensive or low-action detail only on request.",
+        "contract": "Add optional detail enum with only diagnostics, absent=compact, wired through shared registry. Preserve identity, graph magnitude, freshness, repo coverage and requested paths with indexed/reason. Remove project.db_path alias; graph.db_path, graph.size_bytes, config.source, path SHA-256, language/test and unresolved bucket diagnostics are diagnostic-only. Keep coverage.unresolved_edges canonical; no payload.unresolved.total. Keep health by default when stale, busy or consecutive failures > 0; otherwise only in diagnostics. No per-path symbol count expansion for directories.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test status; cover compact/diagnostics, skip reasons and scope counts. Golden-dependent assertions are gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:23:58Z",
+          "detail": "OUT-101 status suite: 25/26 pass (TMPDIR=$HOME/.cache/sangkar-test-tmp). Remaining failure: the_golden_polyglot_answer (old oracle, key order payload expects config/languages/health in compact default) -> report for OUT-108, not ignored. Compact unresolved shape: {material} only; no empty buckets/total. Enum schema asserted (detail, Enum[diagnostics]). Task status unchanged."
+        },
+        {
+          "time": "2026-12-01T06:24:16Z",
+          "detail": "Verified status owned diff and suite: 25 pass, 1 stale compact-key golden deferred to OUT-108. Diagnostics descriptor and requested-path scope/skip assertions pass. No ignores."
+        }
+      ],
+      "updated_at": "2026-12-01T06:24:19Z"
+    },
+    {
+      "id": "OUT-102",
+      "title": "Compact summary by scope",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/summary/handler.rs",
+        "rust/crates/sangkar-tools/tests/summary.rs"
+      ],
+      "details": {
+        "goal": "Keep each scope answer actionable without duplicated counts.",
+        "contract": "Retain repo scale/entry points, area target/surface, change base/changes/risk/test gaps. Drop unresolved total/material aliases where canonical metadata exists; preserve buckets with findings. Rename dependents_total and human label to incoming_edges_total without recomputing or changing risk. Preserve test_gaps_total null vs measured 0, existing coverage caveats and result-specific suggested_next; omit empty optional hotspots/flows only.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test summary; verify 0 versus null, in-degree sum with a caller reaching two symbols, and unchanged risk. Golden-dependent assertions are gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:17:35Z",
+          "detail": "Baseline, no source edited: cargo test -p sangkar-tools --test summary = 16 passed after TMPDIR fix. First run 14/16 failed on OS disk quota (/tmp tmpfs full). Edit not done: spec needs decision on dropping unresolved aliases and renaming dependents_total."
+        },
+        {
+          "time": "2026-12-01T06:19:55Z",
+          "detail": "Edited handler.rs+tests/summary.rs: payload unresolved drops total/material, keeps 6-key buckets when findings; area dependents_total->incoming_edges_total, summary label \"incoming edges\". summary test: 12 pass, 4 golden-capture fail (old keys, awaiting recapture). rustfmt --check clean. Status unchanged."
+        },
+        {
+          "time": "2026-12-01T06:24:46Z",
+          "detail": "Verified summary owned diff and suite: 13 pass, 4 stale golden comparisons defer to OUT-108. Regression pins incoming-edge sum (not unique callers), unchanged risk, and omission of empty flows; gap null semantics preserved."
+        }
+      ],
+      "updated_at": "2026-12-01T06:24:49Z"
+    },
+    {
+      "id": "OUT-103",
+      "title": "Make search ranking details opt-in",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-101"
+      ],
+      "files": [
+        "rust/crates/sangkar-tools/src/search/handler.rs",
+        "rust/crates/sangkar-tools/src/search/manifest.rs",
+        "rust/crates/sangkar-tools/src/registry.rs",
+        "rust/crates/sangkar-tools/tests/search.rs"
+      ],
+      "details": {
+        "goal": "Keep search order and evidence; avoid revealing raw ranking math by default.",
+        "contract": "Add optional detail enum ranking, absent=compact, wired via registry. Default hides raw BM25 and degree; ranking detail retains both. Keep signature when available, mode, identity/location, ranking and tie-breaks. Bind nondefault detail to new cursor identity while keeping the default args hash stable. An empty unscoped result cannot claim absence.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test search; same ordered IDs with both details, mismatch cursor rejected, existing default hash and incomplete-empty semantics preserved. Golden-dependent assertions are gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:27:45Z",
+          "detail": "search detail enum ranking (absent=compact) in search/manifest.rs, registry.rs wired. Compact drops degree/score, skips degree join. Ranking cursor hash via args_hash_with_detail, args_hash_of unchanged. cargo test -p sangkar-tools --test search: 30 passed, 2 failed (polyglot search.json bytes; search.page.json next token). Goldens kept enabled, stale oracle to OUT-108."
+        },
+        {
+          "time": "2026-12-01T06:28:01Z",
+          "detail": "Verified search suite: 30 pass, 2 stale payload/cursor golden comparisons defer to OUT-108; no ignores. Default hash and ranking order retained; detail mismatch rejected."
+        }
+      ],
+      "updated_at": "2026-12-01T06:28:03Z"
+    },
+    {
+      "id": "OUT-104",
+      "title": "Canonicalize trace evidence",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/trace/handler.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs"
+      ],
+      "details": {
+        "goal": "Keep node, direction, relations and ambiguity evidence without duplicate facts.",
+        "contract": "Canonical identity stays in node, candidate counters in totals, not-indexed evidence in coverage. Keep resolution method/confidence for non-exact lookups. Preserve unresolved census scope; use existing unresolved filter to request call-site rows and show material rows by default when they explain incomplete results. Keep list bounds, hard-truncation flags, cursor resume, and candidate next_call. Do not delete bucket details used to interpret missing edges.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test trace; ambiguity candidate counts, scoped evidence, cursor and truncation covered. Golden-dependent assertions gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:18:22Z",
+          "detail": "Baseline, no edits: cargo test -p sangkar-tools --test trace -> 34 passed (TMPDIR under ~/.cache/sangkar-test-tmp, isolated SANGKAR_HOME, -j 2). Dupes in code: resolution.matched/kind vs node; payload candidates_total/shown vs totals; payload.not_indexed vs coverage.not_indexed. Escalated: material-only default listing undefined; golden recapture needed."
+        },
+        {
+          "time": "2026-12-01T06:25:18Z",
+          "detail": "OUT-104: handler drops resolution matched/kind, payload candidates_total/shown, payload not_indexed (kept in totals/coverage); default unresolved listing material-only, filters unchanged. trace tests: 33 passed, 1 failed. Deferred to OUT-108: the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte (cursor pos 5 vs golden 3)."
+        },
+        {
+          "time": "2026-12-01T06:25:34Z",
+          "detail": "Verified trace owned diff and suite: 33 pass, 1 stale cursor oracle defers to OUT-108 (position shifts 3 to 5 at same budget). Scoped census and explicit filters preserved; no ignores."
+        }
+      ],
+      "updated_at": "2026-12-01T06:25:37Z"
+    },
+    {
+      "id": "OUT-105",
+      "title": "Compact impact risk evidence",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/impact/handler.rs",
+        "rust/crates/sangkar-tools/tests/impact.rs"
+      ],
+      "details": {
+        "goal": "Keep changed-path and risk signals without repeating totals.",
+        "contract": "Keep changed, impacted, unmatched reason, risk score/band and coverage bounds. Keep risk drivers for medium/high bands; omit empty or low-band drivers. Keep tested/entry_point on impacted rows as existing triage evidence. Remove unresolved total/material aliases; keep nonempty bucket breakdown, with counts canonical in coverage/totals. No risk formula or path-matching change.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test impact; verify unmatched reasons, canonical totals, bucket evidence, and unchanged risk. Golden-dependent assertions gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:17:08Z",
+          "detail": "Escalated, no edits. Handler emits payload.unresolved {total,material,buckets(six keys, zeros kept)} and risk {score,band,drivers} always. Spec asks nonempty bucket breakdown, but tests pin six zeroed keys (impact.rs unresolved block), and golden impact.json has unresolved total 1 material 0 dynamic_property_call 1. Decision needed: zero buckets omitted, or six keys kept?"
+        },
+        {
+          "time": "2026-12-01T06:21:01Z",
+          "detail": "handler.rs: payload unresolved drops total/material, omitted when no rows, six buckets kept when nonempty; risk drivers omitted for low band. impact.rs: 12/14 pass; 2 golden-compare fails (explicit, empty) expected until recapture. Not touched: goldens, coverage/totals. Remaining: none in scope."
+        },
+        {
+          "time": "2026-12-01T06:21:59Z",
+          "detail": "Payload unresolved restored to {buckets:{six counts}}; total/material removed; omitted when no rows. Low-band drivers omitted, medium/high kept. Added native tests: nonempty buckets, high-band drivers. impact.rs 14 pass, 2 golden-compare fail (explicit, empty; goldens untouched, pending recapture). Status unchanged."
+        },
+        {
+          "time": "2026-12-01T06:23:12Z",
+          "detail": "Verified owned diff and impact suite: 14 pass, 2 stale golden comparisons defer to OUT-108. Native tests prove bucket path, totals, and high-band drivers. Existing risk and path computations untouched; no tests ignored."
+        }
+      ],
+      "updated_at": "2026-12-01T06:23:16Z"
+    },
+    {
+      "id": "OUT-106",
+      "title": "Keep expand payload mode-local",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-tools/src/expand/handler.rs",
+        "rust/crates/sangkar-tools/tests/expand.rs"
+      ],
+      "details": {
+        "goal": "Keep only relevant mode data and preserve verified source behavior.",
+        "contract": "Preserve target and what plus body for the requested members/edges/source/coverage/outline mode. Do not emit fields belonging only to another mode. Omit why for direct successful resolution unless it adds information; retain why on fallback and actionable next_call. Keep source_drift=true and content=null if verification fails; never emit unverified source. No new mode.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test expand; mode-shape and drift regressions pass. Golden-dependent assertions gated after recapture."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:17:39Z",
+          "detail": "OUT-106 escalate, no edits. Baseline expand test: 30 passed with TMPDIR off full /tmp (first run 9 failed, Disk quota exceeded). Payloads already per-mode; drift and content null covered. Open decision: omit why on successful resolution conflicts with TOOLS-SPEC s7 examples (requested: outline) and inference-never-silent. Need decision."
+        },
+        {
+          "time": "2026-12-01T06:20:48Z",
+          "detail": "OUT-106 edited handler.rs (why Option, skipped for explicit success; inferred and clamp/bad-range notes kept) and tests/expand.rs (shape keys, requested: asserts updated, new explicit_success_omits_why regression, 2 golden tests #[ignore] pending recapture). expand test: 29 passed, 2 ignored, TMPDIR disk-backed. Status unchanged."
+        },
+        {
+          "time": "2026-12-01T06:21:44Z",
+          "detail": "OUT-106: removed both #[ignore] attrs. expand test: 29 passed, 2 failed (stale oracle: the_polyglot_members_golden_is_served_byte_for_byte, the_polyglot_outline_golden_is_served_byte_for_byte, golden pins why requested:). No other failures. Status unchanged."
+        },
+        {
+          "time": "2026-12-01T06:22:02Z",
+          "detail": "Verified owned diff and expand suite: 29 passed; 2 stale CLI oracle comparisons defer to OUT-108 per task contract. No tests ignored. Mode-local regression covers explicit versus inferred why; source verification unchanged."
+        }
+      ],
+      "updated_at": "2026-12-01T06:22:04Z"
+    },
+    {
+      "id": "OUT-107",
+      "title": "Document compact read-tool contract",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md",
+        "docs/my-product/DESIGN.md"
+      ],
+      "details": {
+        "goal": "Give clients exact compact fields and optional triggers for all six read tools.",
+        "contract": "Document canonical counts, status diagnostics and search ranking opt-ins, trace unresolved filter, risk driver condition, mode-only expand, and source drift. Preserve graph scopes, gap null/zero, handoff cursors and unchanged ranking/risk. Keep legacy common envelope fields until its cutover.",
+        "steps": [],
+        "verify": "git diff --check; examples and parameter docs match the six read-tool contracts, with no new global parameter."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:17:42Z",
+          "detail": "TOOLS-SPEC.md: added 0.5 compact six-tool contract (defaults, opt-ins: status detail=diagnostics, search detail=ranking, trace unresolved filter, impact drivers medium/high, expand why by value), cursor identity, empty unscoped gte. Breaking boundary after 0.7.0-beta.4, no version. DESIGN.md 5.1 boundary note. git diff --check clean."
+        },
+        {
+          "time": "2026-12-01T06:30:56Z",
+          "detail": "Docs only: TOOLS-SPEC.md and DESIGN.md. Fixed status detail=diagnostics and search detail=ranking parameter tables, examples and prose. Summary incoming_edges_total is payload area-only. Trace census keeps all six buckets. Impact and summary payload.unresolved carry buckets only. Expand explicit what omits why. Breaking boundary text kept. git diff --check clean. No status change, no commit."
+        },
+        {
+          "time": "2026-12-01T06:33:05Z",
+          "detail": "Verified docs-only diff and git diff --check. Parameter tables, examples, breaking boundary, and cursor_mismatch align with phase_1 handlers; legacy envelope remains."
+        }
+      ],
+      "updated_at": "2026-12-01T06:33:08Z"
+    },
+    {
+      "id": "OUT-108",
+      "title": "Refresh read-tool golden oracles",
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "OUT-101",
+        "OUT-102",
+        "OUT-103",
+        "OUT-104",
+        "OUT-105",
+        "OUT-106"
+      ],
+      "files": [
+        "rust/crates/sangkar-cli/tests/goldens.rs",
+        "rust/tests/golden/broken/*.json",
+        "rust/tests/golden/empty/*.json",
+        "rust/tests/golden/polyglot/*.json"
+      ],
+      "details": {
+        "goal": "Verify the existing recapture of compact CLI answers against all fixture oracles.",
+        "contract": "Capture actual Rust CLI bytes using existing replay staging, pinned generation and private fixture home; if needed add explicit opt-in capture into a separate output directory, never rewrite oracles during standard tests. Review expected shape and cursor changes, preserve comparison strictness, fixture floors, scope and stable order. Do not alter legacy human index probes.",
+        "steps": [
+          "Keep the existing opt-in scratch capture and reviewed goldens unless replay finds a documented contract mismatch."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens -- --nocapture && git diff --check. Require 57/57 golden comparisons with no fixture skipped. Prior attempt: CLI replay passed; stale handler assertions and descriptor checks are now owned separately."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:32:21Z",
+          "detail": "Added opt-in SANGKAR_PARITY_CAPTURE_DIR capture to goldens.rs (no effect on standard runs). Captured 57 answers at oracle root /tmp/sangkar-parity-capture, reviewed cursor repo/generation/tool/argsHash unchanged, copied 41 changed goldens (polyglot, broken, empty). goldens: 57/57 identical. sangkar-tools: 2 stale impact.rs tests fail (outside file list, not edited). Status no longer emits next."
+        },
+        {
+          "time": "2026-12-01T06:37:19Z",
+          "detail": "Retry: merged old stale_checked_at into 34 goldens. Capture guard refuses dirs under rust/tests. goldens 4/4 pass; signatures 0 dropped. Impact/summary pass. Still red outside owned files: search.rs:1614 (1-1 literal), status.rs:1985 (PAYLOAD_KEYS), trace.rs:2063 (pos 3, old summary), dispatch.rs:759 and mcp_surface tools/list schema."
+        },
+        {
+          "time": "2026-12-01T06:38:14Z",
+          "detail": "FAIL | CLI golden suite: 4 passed; git diff --check clean. Tools suite: 3 failures after retry in search, status, and trace integration tests. Their old expected outputs are outside OUT-108 file ownership. OUT-109 remains blocked."
+        },
+        {
+          "time": "2026-12-01T06:47:19Z",
+          "detail": "PASS | goldens test: 4/4 passed; 57 compared (57 identical), 0 skipped, 0 files differ (broken 19, empty 19, polyglot 19). git diff --check clean. No files edited this run; replayed existing goldens with SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture."
+        }
+      ],
+      "updated_at": "2026-12-01T06:48:16Z"
+    },
+    {
+      "id": "OUT-109",
+      "title": "Gate compact read contracts",
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "OUT-101",
+        "OUT-102",
+        "OUT-103",
+        "OUT-104",
+        "OUT-105",
+        "OUT-106",
+        "OUT-107",
+        "OUT-108",
+        "OUT-110",
+        "OUT-111",
+        "OUT-112"
+      ],
+      "files": [],
+      "details": {
+        "goal": "Confirm each compact read tool still answers its question without loss of evidence.",
+        "contract": "Review compact payloads against spec and fixture deltas; verify optional detail via CLI and MCP, ambiguity, no-hit versus incomplete, stale with lower bounds, truncated without cursor, scoped empty and source drift. No edits.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli -p sangkar-tools && git diff --check. Also run isolated CLI and MCP JSON calls for default and opted-in status/search to verify diagnostic/ranking fields are absent by default and present on request, with unchanged result order. Review fixture delta and spec for ambiguity, no-hit, incomplete/stale lower bounds, continuation only when useful, scoped empty and expand source drift. No lost evidence, unrelated value drift, or skipped cases."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:54:59Z",
+          "detail": "FAIL | CLI/tools: 349 passed, 0 ignored; 57/57 goldens; diff check and isolated CLI/MCP opt-ins pass. Tight-budget polyglot parseInput: trace at 215 and expand at 255 return ambiguous, truncated, no next, 0 candidate rows but candidates_shown=2. Reported shown count contradicts the spec. No runtime edits; needs a scoped follow-up before retry."
+        },
+        {
+          "time": "2026-12-01T07:12:44Z",
+          "detail": "PASS after OUT-112: 351 CLI/tool tests, 57/57 exact golden comparisons, no skips, diff check clean. Isolated CLI/MCP pass default/opt-in status and search (identical ranked IDs), plus parseInput tight budgets 0/2 and normal budgets 2/2. Reviewed ambiguity, miss/incomplete/stale lower bounds, useful cursor, scoped empty and source drift."
+        }
+      ],
+      "updated_at": "2026-12-01T07:12:47Z"
+    },
+    {
+      "id": "OUT-110",
+      "title": "Align compact handler regression assertions",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-tools/tests/search.rs",
+        "rust/crates/sangkar-tools/tests/status.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs"
+      ],
+      "pre_request": [
+        "OUT-101",
+        "OUT-103",
+        "OUT-104"
+      ],
+      "details": {
+        "goal": "Align handler assertions with the verified Phase 1 compact contract without changing shipped behavior.",
+        "contract": "Compact search page at budget 300 shows hits 1–2 of 7 with cursor position 2; assert exact first and continued hit IDs and preserve byte comparisons. Trace at budget 500 continues at position 5 of 16; preserve authenticated cursor bytes, exact envelope comparison and verification. Default status has ordered payload keys project, graph, unresolved, paths; preserve diagnostics expectations separately and mask only applicable per-run fields. No changes to runtime, captures, ranking, pagination logic, or diagnostic behavior.",
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test search --test status --test trace. All tests pass with no skips; keep exact comparisons and meaningful continuation assertions.",
+        "steps": []
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:49:32Z",
+          "detail": "search.rs: page summary 1-2 of 7, position 2, ids [53,16], continuation [15,10]. status.rs: default payload keys project,graph,unresolved,paths; mask only project.root. trace.rs: testAlpha line 5, page position 5 of 16. Test files only. cargo test search/status/trace: 32/26/34 passed, 0 failed, 0 ignored. Not committed; status unchanged."
+        }
+      ],
+      "updated_at": "2026-12-01T06:50:37Z"
+    },
+    {
+      "id": "OUT-111",
+      "title": "Pin compact tool descriptor deltas",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-cli/tests/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs",
+        "rust/crates/sangkar-cli/tests/support/tools_list.rs",
+        ".agents/prompts/test-map.md"
+      ],
+      "pre_request": [
+        "OUT-101",
+        "OUT-103"
+      ],
+      "details": {
+        "goal": "Make registry and MCP tools/list checks account for the two intentional schema additions, preserving the historical captures.",
+        "contract": "Use one test-only helper to overlay the exact new optional detail properties onto the captured ordered descriptors, independently defined from runtime manifests: status enum diagnostics and search enum ranking, string type, exact descriptions and property order, no default and not required. Preserve original capture files, tool ordering, full serialized ordered comparison, and parsed MCP comparison. Reuse the helper in both tests; no production, dependency, or protocol changes.",
+        "steps": [
+          "Confirm the only deliberate descriptor drift by comparing the recorded and observed fields.",
+          "Update the test map row for the shared test helper."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test dispatch --test mcp_surface. Both suites pass; unrelated descriptor drift still fails."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T06:50:04Z",
+          "detail": "Drift = status.detail (enum diagnostics) + search.detail (enum ranking), appended last, string, no default, not required. Added tests/support/tools_list.rs overlay, used by dispatch.rs and mcp_surface.rs. Capture unedited. Verify: dispatch 12/12, mcp_surface 21/21 pass. Negative: 1-word description mutation fails both (restored). test-map.md row added. Not committed."
+        }
+      ],
+      "updated_at": "2026-12-01T06:50:40Z"
+    },
+    {
+      "id": "OUT-112",
+      "title": "Report candidate rows actually served",
+      "size": "S",
+      "agent": "implement",
+      "updated_at": "2026-12-01T07:08:22Z",
+      "files": [
+        "rust/crates/sangkar-tools/src/trace/handler.rs",
+        "rust/crates/sangkar-tools/src/expand/handler.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs",
+        "rust/crates/sangkar-tools/tests/expand.rs",
+        "docs/my-product/DESIGN.md",
+        "docs/my-product/TOOLS-SPEC.md"
+      ],
+      "details": {
+        "goal": "Keep ambiguity counts honest after budget trimming.",
+        "contract": "Set candidates_shown from final rows in trace totals and expand payload/totals/summary. Preserve tie size, order, next_call, budget, lower bound and no resumable cursor. Preserve normal-budget golden responses.",
+        "verify": "Demonstrate tight-budget regressions red before fix and green after, run full trace and expand suites, git diff --check.",
+        "steps": []
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:08:19Z",
+          "detail": "Both regressions failed before the fix (trace 5 shown/0 rows, expand 2/0). After recounting emitted rows, 35 trace + 32 expand tests pass. Tests cover empty and partial prefixes, counts, budget, gte, no cursor, expand summary; docs updated. git diff --check passes."
+        }
+      ],
+      "pre_request": [
+        "OUT-104",
+        "OUT-106",
+        "OUT-107",
+        "OUT-110"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-01T07:12:47Z"
+}

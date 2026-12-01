@@ -4,6 +4,13 @@ Plan state and the open work. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
 ## Current state and known gaps
 
+For `tool-output-contract`, Phase 1 is complete. `trace` and `expand` now report how many
+candidate rows survive budget trimming. The final gate (`OUT-109`) passed: 351 CLI/tool tests,
+57 exact golden comparisons, and isolated CLI/MCP checks. Phase 2 has not started. A separate
+isolated full index of the working tree at `f0af691` published `g-6a0525`: 169 files, 4,444 nodes,
+15,705 edges, 28,537 unresolved sites, and 264 `not_indexed` paths (SQLite `quick_check`: `ok`).
+The measurements below describe the earlier Rust migration run, not this index.
+
 One implementation: the nine-crate Rust workspace under `rust/`, shipped as one tarball per release —
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which the root `install.sh` verifies and installs. The
 `rust-migration` plan is in its last phase — `ppm plan_status` is the state, not this file. What the tree

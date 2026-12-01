@@ -961,6 +961,24 @@ fn every_golden_answers_the_same() {
         replay.root.display()
     );
     let _lock = ReplayLock::acquire(&replay.root);
+    // Opt-in only: `SANGKAR_PARITY_CAPTURE_DIR` writes what this binary answers into a scratch
+    // directory and compares nothing, so an oracle is never rewritten by a standard run.
+    let capture_dir = env_path("SANGKAR_PARITY_CAPTURE_DIR");
+    if let Some(dir) = &capture_dir {
+        // Never write into the checked-in oracle tree, even when the env var points there.
+        std::fs::create_dir_all(dir).expect("goldens: cannot create the capture dir");
+        let target = dir.canonicalize().expect("goldens: capture dir resolves");
+        let guarded = replay
+            .repo
+            .join("rust/tests")
+            .canonicalize()
+            .expect("tests dir resolves");
+        assert!(
+            !target.starts_with(&guarded),
+            "goldens: SANGKAR_PARITY_CAPTURE_DIR must not point into rust/tests (got {})",
+            target.display()
+        );
+    }
 
     // `compared` counts every golden that was replayed and judged; `matched` the ones that agreed.
     // The floor below is about the first number: a suite that stopped replaying files must fail even
@@ -1049,6 +1067,13 @@ fn every_golden_answers_the_same() {
             ];
             let ran = run(&program, &args, &replay.repo, &env);
             let label = format!("{fixture}/{name}");
+
+            if let Some(dir) = &capture_dir {
+                write_capture(dir, fixture, name, &golden.args, &ran);
+                compared += 1;
+                println!("goldens: captured {label}");
+                continue;
+            }
 
             let mut found: Vec<String> = Vec::new();
             if ran.code != golden.exit_code {
@@ -1145,6 +1170,22 @@ fn every_golden_answers_the_same() {
         "goldens: {} difference(s) across {failing} golden file(s); every line names a JSON pointer",
         diffs.len()
     );
+}
+
+/// Writes one golden in the oracle's shape (`{args, stdout, exit_code}`, two-space indent, one
+/// trailing newline) under `<dir>/<fixture>/<name>`. Used only by `SANGKAR_PARITY_CAPTURE_DIR`.
+fn write_capture(dir: &Path, fixture: &str, name: &str, args: &[String], ran: &Ran) {
+    let folder = dir.join(fixture);
+    fs::create_dir_all(&folder)
+        .unwrap_or_else(|error| panic!("goldens: cannot create {}: {error}", folder.display()));
+    let document = serde_json::json!({
+        "args": args,
+        "stdout": ran.stdout,
+        "exit_code": ran.code,
+    });
+    let text = serde_json::to_string_pretty(&document).expect("a golden renders");
+    fs::write(folder.join(name), format!("{text}\n"))
+        .unwrap_or_else(|error| panic!("goldens: cannot write {name}: {error}"));
 }
 
 /// Compares the rendered document byte for byte once the imprecise fields carry this run's numbers.
