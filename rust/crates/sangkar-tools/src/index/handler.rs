@@ -22,10 +22,12 @@
 //!
 //! The process is the only one this crate starts, and the command it starts is a value on the
 //! resolved config: during the migration a machine points `SANGKAR_WORKER_CMD` at the TypeScript
-//! worker, and after Phase 3 it is this executable. The handler itself consults no process state —
-//! its whole input is `&ToolContext` (which owns the resolved [`sangkar_core::config::AppConfig`])
-//! and `&IndexArgs` — so "the child indexes the tree the server is bound to" is a property of the
-//! type rather than of a call order.
+//! worker, and after Phase 3 it is this executable. The handler itself consults no process state.
+//!
+//! Two entry points share one mapping from worker report to envelope and exit code:
+//! [`handle`] reads the live generation through the context's reader, while [`run_without_graph`]
+//! takes only the config, logger and clock. The graphless path never reads a generation, so its
+//! payload carries no `previous_generation` and its `read_status` says that no graph was read.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -35,12 +37,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sangkar_core::budget::emit;
+use sangkar_core::config::AppConfig;
 use sangkar_core::envelope::{Coverage, Envelope, EnvelopeSpec, ReadStatus, fail, ok};
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::log::Level;
 use sangkar_core::registry::{canonical_root, register_repo};
 use sangkar_store::lock::lock_path;
-use sangkar_store::read::context::{LogField, ToolContext};
+use sangkar_store::read::context::{Clock, LogField, Logger, ToolContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -85,6 +88,17 @@ pub struct IndexFileCounts {
     pub skipped: u64,
 }
 
+/// What a successful run did: it wrote a new generation, or the tree already matched the graph.
+///
+/// Serialised as `published` or `nothing_to_do`. A failed run has no payload, so no outcome exists
+/// for it; the error envelope carries the reason instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexOutcome {
+    Published,
+    NothingToDo,
+}
+
 /// What a successful run published (`TOOLS-SPEC.md` §8).
 ///
 /// `duration_ms` is an integer because it is a duration in milliseconds; a float would render `0.0`
@@ -94,9 +108,12 @@ pub struct IndexPayload {
     /// The mode the run published under, which can differ from the request after a forced rebuild.
     pub mode: IndexMode,
     pub duration_ms: u64,
-    /// The generation that was live when the run started; `None` on a graph with no publish yet.
+    /// The generation that was live when the run started; `None` on a graph with no publish yet, and
+    /// always `None` on the graphless path, which reads no generation.
     pub previous_generation: Option<String>,
     pub files: IndexFileCounts,
+    /// `published` when the run wrote a generation, `nothing_to_do` when the tree already matched.
+    pub outcome: IndexOutcome,
 }
 
 /// One stderr line from the child, already classified and forwarded to the context's logger.
@@ -172,9 +189,34 @@ impl WorkerInvocation {
 }
 
 /// The generation that is live *before* the child runs, read through the context's reader.
+///
+/// `read` is `false` only on the graphless path, where no reader exists and nothing was looked at.
+/// That state is not the same as a graph with no generation, so `read_status` names each case.
 struct LiveSnapshot {
     generation: Option<String>,
     indexed_at: Option<String>,
+    read: bool,
+}
+
+impl LiveSnapshot {
+    /// The snapshot of a call that read no graph: no generation, and no claim that there is none.
+    fn absent() -> Self {
+        Self {
+            generation: None,
+            indexed_at: None,
+            read: false,
+        }
+    }
+}
+
+/// What the mapping reads from its caller: the resolved config, the logger, and the clock.
+///
+/// It holds no reader, so the mapping cannot ask the graph anything; the graphless path builds one
+/// of these directly and the warm path builds one from a [`ToolContext`].
+struct Scope<'a> {
+    config: &'a AppConfig,
+    log: &'a Logger,
+    now: Clock,
 }
 
 /// The child command, and the only place the two paths it acts on are decided.
@@ -189,10 +231,10 @@ struct LiveSnapshot {
 /// `internal` when the configured command is empty: a config that names no program is a startup
 /// mistake, not caller input, and `spawn` would otherwise report it as a missing file named "".
 pub fn worker_invocation(
-    ctx: &ToolContext,
+    config: &AppConfig,
     args: &IndexArgs,
 ) -> Result<WorkerInvocation, AppError> {
-    let mut configured = ctx.config.worker_cmd.iter();
+    let mut configured = config.worker_cmd.iter();
     let Some(program) = configured.next() else {
         return Err(
             AppError::internal("no worker command is configured").with_hint(
@@ -203,9 +245,9 @@ pub fn worker_invocation(
     let mut argv: Vec<OsString> = configured.cloned().collect();
     argv.push(OsString::from("worker"));
     argv.push(OsString::from("--repo-root"));
-    argv.push(ctx.config.repo_root.clone().into_os_string());
+    argv.push(config.repo_root.clone().into_os_string());
     argv.push(OsString::from("--data-dir"));
-    argv.push(ctx.config.data_dir.clone().into_os_string());
+    argv.push(config.data_dir.clone().into_os_string());
     argv.push(OsString::from("--mode"));
     argv.push(OsString::from(args.mode().as_str()));
     if args.force() {
@@ -227,7 +269,7 @@ pub fn handle(ctx: &ToolContext, args: &IndexArgs) -> Envelope<IndexPayload> {
 }
 
 /// [`handle`] with the spawn injected, the way the TypeScript `handle`'s `run` parameter is: a test
-/// supplies canned events so the five exit-status mappings are asserted without a child process.
+/// supplies canned events so the exit-status mappings are asserted without a child process.
 ///
 /// The invocation a runner receives is still built by [`worker_invocation`] from the config, which
 /// is what keeps "the child indexes the tree the server was bound to" testable in the same file.
@@ -235,23 +277,71 @@ pub fn handle(ctx: &ToolContext, args: &IndexArgs) -> Envelope<IndexPayload> {
 pub fn handle_with(
     ctx: &ToolContext,
     args: &IndexArgs,
-    run: impl FnOnce(&ToolContext, &WorkerInvocation) -> Result<WorkerReport, AppError>,
+    run: impl FnOnce(&Logger, &WorkerInvocation) -> Result<WorkerReport, AppError>,
 ) -> Envelope<IndexPayload> {
     let snapshot = live_snapshot(ctx);
-    let started = Instant::now();
-    let invocation = match worker_invocation(ctx, args) {
-        Ok(invocation) => invocation,
-        Err(error) => return failed_internal(ctx, &snapshot, &(ctx.now)(), error),
+    let scope = Scope {
+        config: &ctx.config,
+        log: &ctx.log,
+        now: ctx.now,
     };
-    let report = match run(ctx, &invocation) {
+    normalize(&scope, args, &snapshot, run).0
+}
+
+/// A run with no graph: the config, the logger and the clock, and no reader.
+///
+/// Returns the envelope and the exit code this tool should report. The code is the worker's own
+/// exit when it has one (`0`, `2`, `75`, or any other status it ended with), and `1` when the child
+/// could not be started or was killed by a signal. The payload never names a prior generation, and
+/// nothing here opens a database, reads the environment, or reads the child's stdout.
+#[must_use]
+pub fn run_without_graph(
+    config: &AppConfig,
+    log: &Logger,
+    now: Clock,
+    args: &IndexArgs,
+) -> (Envelope<IndexPayload>, i32) {
+    run_without_graph_with(config, log, now, args, stream_worker)
+}
+
+/// [`run_without_graph`] with the spawn injected, so a test can drive every worker outcome.
+pub fn run_without_graph_with(
+    config: &AppConfig,
+    log: &Logger,
+    now: Clock,
+    args: &IndexArgs,
+    run: impl FnOnce(&Logger, &WorkerInvocation) -> Result<WorkerReport, AppError>,
+) -> (Envelope<IndexPayload>, i32) {
+    let scope = Scope { config, log, now };
+    normalize(&scope, args, &LiveSnapshot::absent(), run)
+}
+
+/// The mapping both entry points share: start the worker through `run`, turn its report into an
+/// envelope, register the tree when the run succeeded, and return the exit code to report.
+///
+/// `snapshot` is the generation read before the run, or [`LiveSnapshot::absent`] when no graph was
+/// read. The envelope is the same either way except where the snapshot itself is named.
+fn normalize(
+    ctx: &Scope<'_>,
+    args: &IndexArgs,
+    snapshot: &LiveSnapshot,
+    run: impl FnOnce(&Logger, &WorkerInvocation) -> Result<WorkerReport, AppError>,
+) -> (Envelope<IndexPayload>, i32) {
+    let started = Instant::now();
+    let invocation = match worker_invocation(ctx.config, args) {
+        Ok(invocation) => invocation,
+        Err(error) => return (failed_internal(ctx, snapshot, &(ctx.now)(), error), 1),
+    };
+    let report = match run(ctx.log, &invocation) {
         Ok(report) => report,
-        Err(error) => return failed_internal(ctx, &snapshot, &(ctx.now)(), error),
+        Err(error) => return (failed_internal(ctx, snapshot, &(ctx.now)(), error), 1),
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     // One clock read per call, reused by every branch: a report and its `read_status` must not be
     // stamped two instants apart.
     let now = (ctx.now)();
-    let envelope = envelope_of(ctx, &report, args, &snapshot, elapsed_ms, &now);
+    let code = exit_code_of(&report);
+    let envelope = envelope_of(ctx, &report, args, snapshot, elapsed_ms, &now);
 
     // Only a run that succeeded leaves a tree worth watching, and only after the report is mapped:
     // registering an exit 1, a 75 or a rejected spawn would add a repository the next call cannot
@@ -261,12 +351,21 @@ pub fn handle_with(
     if matches!(report.exit, WorkerExit::Code(0) | WorkerExit::Code(2)) && args.register() {
         register_tree(ctx);
     }
-    envelope
+    (envelope, code)
 }
 
-/// The five mappings, in one place so [`handle_with`] can answer before it registers.
+/// The exit code this tool reports for a finished child: the worker's own status when it has one,
+/// and `1` for a signal, including a kill this tool decided on.
+fn exit_code_of(report: &WorkerReport) -> i32 {
+    match report.exit {
+        WorkerExit::Code(code) if report.killed_after.is_none() => code,
+        _ => 1,
+    }
+}
+
+/// The five mappings, in one place so [`normalize`] can answer before it registers.
 fn envelope_of(
-    ctx: &ToolContext,
+    ctx: &Scope<'_>,
     report: &WorkerReport,
     args: &IndexArgs,
     snapshot: &LiveSnapshot,
@@ -320,7 +419,7 @@ fn envelope_of(
 
 /// A published run: the counts the child printed, and the generation it says it published.
 fn published(
-    ctx: &ToolContext,
+    ctx: &Scope<'_>,
     report: &WorkerReport,
     args: &IndexArgs,
     snapshot: &LiveSnapshot,
@@ -363,6 +462,7 @@ fn published(
         duration_ms,
         previous_generation: snapshot.generation.clone(),
         files: files.clone(),
+        outcome: IndexOutcome::Published,
     };
     // The child names the generation it published but not that generation's `published_at`, and a
     // success is fresh by definition: the run just finished, so this clock is the publish time to
@@ -405,6 +505,7 @@ fn nothing_to_do(
         duration_ms: elapsed_ms,
         previous_generation: snapshot.generation.clone(),
         files: files.clone(),
+        outcome: IndexOutcome::NothingToDo,
     };
     let summary = format!(
         "Nothing to do: the graph already matches the working tree ({} files scanned).",
@@ -424,7 +525,7 @@ fn nothing_to_do(
 
 /// Exit 75: another indexer holds the lock, which is a retry, not a failure of this call.
 fn locked(
-    ctx: &ToolContext,
+    ctx: &Scope<'_>,
     report: &WorkerReport,
     snapshot: &LiveSnapshot,
     now: &str,
@@ -465,7 +566,7 @@ fn locked(
 /// own diagnosis. A generic "indexing failed" would throw away the only information the call
 /// produced.
 fn failed_internal(
-    ctx: &ToolContext,
+    ctx: &Scope<'_>,
     snapshot: &LiveSnapshot,
     now: &str,
     error: AppError,
@@ -516,6 +617,7 @@ fn live_snapshot(ctx: &ToolContext) -> LiveSnapshot {
             LiveSnapshot {
                 generation: None,
                 indexed_at: None,
+                read: true,
             }
         }
     }
@@ -529,22 +631,28 @@ fn live_of(ctx: &ToolContext) -> Result<LiveSnapshot, AppError> {
     Ok(LiveSnapshot {
         generation: meta.generation,
         indexed_at,
+        read: true,
     })
 }
 
 /// `read_status` for a call that changed nothing: the snapshot the reader could give, marked stale
 /// when the graph has no published generation at all (the one state where `status` answers
 /// `bootstrapping`, and the honest reason a repair was asked for). An unpublished generation has no
-/// id, so `generation` is empty rather than a made-up one.
+/// id, so `generation` is empty rather than a made-up one. A call that read no graph is stale too,
+/// and says so rather than naming a generation it never saw.
 fn read_status_of_live(snapshot: &LiveSnapshot, now: &str) -> ReadStatus {
     let mut status = ReadStatus::new(
         snapshot.generation.clone().unwrap_or_default(),
         snapshot.indexed_at.clone().unwrap_or_default(),
     );
-    status.stale = snapshot.generation.is_none();
+    status.stale = !snapshot.read || snapshot.generation.is_none();
     status.stale_checked_at = Some(now.to_owned());
     if status.stale {
-        status.stale_reason = Some("the graph has no published generation yet".to_owned());
+        status.stale_reason = Some(if snapshot.read {
+            "the graph has no published generation yet".to_owned()
+        } else {
+            "this call read no graph".to_owned()
+        });
     }
     status
 }
@@ -553,8 +661,11 @@ fn read_status_of_live(snapshot: &LiveSnapshot, now: &str) -> ReadStatus {
 fn read_status_of_unpublished(snapshot: &LiveSnapshot, now: &str) -> ReadStatus {
     let mut status = read_status_of_live(snapshot, now);
     status.stale = true;
-    status.stale_reason =
-        Some("the index run did not publish; the live generation is unchanged".to_owned());
+    status.stale_reason = Some(if snapshot.read {
+        "the index run did not publish; the live generation is unchanged".to_owned()
+    } else {
+        "the index run did not publish; this call read no graph".to_owned()
+    });
     status
 }
 
@@ -564,7 +675,7 @@ fn read_status_of_unpublished(snapshot: &LiveSnapshot, now: &str) -> ReadStatus 
 /// [`emit`] is still the one place sizing happens, and it returns the envelope unchanged when there
 /// is nothing to cut. A refusal here (`budget_too_large` for a misconfigured ceiling) must still be
 /// an envelope, which is why the answer's skeleton is kept for the failure.
-fn sized(ctx: &ToolContext, env: Envelope<IndexPayload>) -> Envelope<IndexPayload> {
+fn sized(ctx: &Scope<'_>, env: Envelope<IndexPayload>) -> Envelope<IndexPayload> {
     let summary = env.summary.clone();
     let read_status = env.read_status.clone();
     let coverage = env.coverage.clone();
@@ -594,7 +705,7 @@ fn unreachable_mint(position: usize) -> String {
 /// also why the returned registry is inspected — the write is swallowed on failure, so membership
 /// of the root is the only evidence the write took. A repository that was already registered reports
 /// `added: false` too, and in that case its root *is* an entry.
-fn register_tree(ctx: &ToolContext) {
+fn register_tree(ctx: &Scope<'_>) {
     let root = canonical_root(&ctx.config.repo_root, None);
     let result = register_repo(&ctx.config.registry_path, &ctx.config.repo_root);
     if !result.registry.repos.contains(&root) {
@@ -622,8 +733,8 @@ fn register_tree(ctx: &ToolContext) {
     );
 }
 
-/// Spawns the worker, forwards its stderr into the context's logger line by line, and returns the
-/// whole report.
+/// Spawns the worker, forwards its stderr into the logger line by line, and returns the whole
+/// report.
 ///
 /// Streamed rather than buffered so an index that runs for a minute is visible while it runs: the
 /// worker's progress lines are the only window into a child that takes 40 s on the reference corpus.
@@ -634,16 +745,16 @@ fn register_tree(ctx: &ToolContext) {
 /// `internal` when the child cannot be started (the message names the argv that failed), and when
 /// it cannot be waited for or reaped.
 pub fn stream_worker(
-    ctx: &ToolContext,
+    log: &Logger,
     invocation: &WorkerInvocation,
 ) -> Result<WorkerReport, AppError> {
-    stream_worker_within(ctx, invocation, WORKER_TIMEOUT)
+    stream_worker_within(log, invocation, WORKER_TIMEOUT)
 }
 
 /// [`stream_worker`] with the backstop injected, so a test can prove that a child that never exits
 /// is killed instead of held forever.
 pub fn stream_worker_within(
-    ctx: &ToolContext,
+    log: &Logger,
     invocation: &WorkerInvocation,
     timeout: Duration,
 ) -> Result<WorkerReport, AppError> {
@@ -687,7 +798,7 @@ pub fn stream_worker_within(
         loop {
             match receiver.try_recv() {
                 Ok(event) => {
-                    forward(ctx, &event);
+                    forward(log, &event);
                     events.push(event);
                 }
                 Err(TryRecvError::Empty) => break,
@@ -812,17 +923,17 @@ fn event_of(line: &str) -> WorkerEvent {
 }
 
 /// Forwards one line under the child's own message name, so its report is greppable server-side.
-fn forward(ctx: &ToolContext, event: &WorkerEvent) {
+fn forward(log: &Logger, event: &WorkerEvent) {
     let fields: Vec<(&str, LogField)> = event
         .fields
         .iter()
         .map(|(key, value)| (key.as_str(), log_field_of(value)))
         .collect();
     match event.level {
-        Level::Debug => ctx.log.debug(&event.msg, &fields),
-        Level::Info => ctx.log.info(&event.msg, &fields),
-        Level::Warn => ctx.log.warn(&event.msg, &fields),
-        Level::Error => ctx.log.error(&event.msg, &fields),
+        Level::Debug => log.debug(&event.msg, &fields),
+        Level::Info => log.info(&event.msg, &fields),
+        Level::Warn => log.warn(&event.msg, &fields),
+        Level::Error => log.error(&event.msg, &fields),
     }
 }
 

@@ -96,13 +96,14 @@ use sangkar_core::runtime::server_version;
 use sangkar_store::pool::DATABASE_FILE;
 use sangkar_store::read::context::{LogField, Logger};
 use sangkar_store::read::reader::{GraphMeta, GraphReader};
-use sangkar_tools::registry::{RegisteredTool, TOOLS};
+use sangkar_tools::index::handler::run_without_graph;
+use sangkar_tools::registry::{RegisteredTool, TOOLS, index_args, payload_as_value};
 use sangkar_tools::status::manifest::STATUS_RETRY_AFTER_MS;
 
 use crate::args::parse_args;
 use crate::dispatch::{context_of, input_table};
 use crate::render::{EXIT_FAILURE, mcp_text};
-use crate::route::{GraphFacts, boundary_fail, boundary_spec, is_error_status, route};
+use crate::route::{GraphFacts, boundary_fail, boundary_spec, guard_root, is_error_status, route};
 use crate::store_lifecycle::{Store, StoreFailure, absent_reason, open_store};
 
 /// The `serverInfo.name` this process reports: the TypeScript's `SERVER_NAME`, and the name the
@@ -284,6 +285,9 @@ impl Surface {
                 stale_reason,
                 store,
             },
+            Opened::Absent(_) if tool.name == "index" => {
+                return Self::index_without_graph(config, tool, &parsed);
+            }
             Opened::Absent(reason) => {
                 return bootstrapping(BootstrappingSpec::new(
                     boundary_spec(&GraphFacts::none(), tool.name, reason, "nothing has been indexed yet"),
@@ -339,6 +343,32 @@ impl Surface {
             }
         };
         route(envelope, tool.name, ready.stale_reason.as_deref())
+    }
+
+    /// `index` on a tree with no published graph: the one tool that may run before the first publish.
+    /// Reached only from `Opened::Absent`, so a refused or corrupt database never spawns a worker.
+    fn index_without_graph(
+        config: &AppConfig,
+        tool: &RegisteredTool,
+        parsed: &crate::args::ToolArgs,
+    ) -> Envelope<Value> {
+        let log = Logger::new(tool.name);
+        let args = index_args(parsed);
+        let envelope = match catch_panic(|| run_without_graph(config, &log, index_clock, &args)) {
+            Ok((envelope, _code)) => payload_as_value(envelope),
+            Err(panic) => {
+                let error = panic_error(&panic);
+                log_failure(tool.name, &error);
+                return boundary_fail(
+                    &GraphFacts::none(),
+                    tool.name,
+                    error,
+                    format!("{} could not answer", tool.name),
+                    "the call failed before the graph answered",
+                );
+            }
+        };
+        route(envelope, tool.name, None)
     }
 
     /// The names a client may call, in `tools/list` order: what the unknown-tool hint lists.
@@ -440,7 +470,8 @@ enum Opened {
         stale_reason: Option<String>,
         store: Rc<Store>,
     },
-    /// No file, or the zero-byte stage a torn publish left behind: `bootstrapping`, not an error.
+    /// No file, or the zero-byte stage a torn publish left behind: `bootstrapping`, not an error,
+    /// except that `index` runs its worker from here.
     Absent(String),
     /// A graph this build must not serve.
     Refused { error: AppError, facts: GraphFacts },
@@ -481,14 +512,6 @@ fn opened(config: &AppConfig) -> Opened {
             };
         }
     };
-    if meta.project_root.is_none() {
-        // `DATABASE.md` §5 compares `meta.project_root`; an index that recorded none gives the guard
-        // nothing to compare, so the graph is served and the gap is logged rather than assumed away.
-        log::warn(
-            &format!("store.identity_unrecorded: {}", db_path.display()),
-            &[],
-        );
-    }
     let facts = facts_of(store.reader());
     match guard_root(meta.project_root.as_deref(), &config.repo_root, &db_path) {
         Ok(stale_reason) => Opened::Ready {
@@ -498,37 +521,6 @@ fn opened(config: &AppConfig) -> Opened {
         },
         Err(error) => Opened::Refused { error, facts },
     }
-}
-
-/// DATABASE.md §5's three-way comparison, reduced to what this process can observe: the recorded
-/// root equals this one (serve, no disclosure), the recorded root no longer exists (the tree moved
-/// or was copied — serve, and disclose it as `stale_reason: "root_mismatch"`), or a different tree
-/// is still there (refuse).
-fn guard_root(
-    recorded: Option<&str>,
-    repo_root: &Path,
-    db_path: &Path,
-) -> Result<Option<String>, AppError> {
-    let Some(recorded) = recorded else {
-        return Ok(None);
-    };
-    let recorded = Path::new(recorded);
-    if canonical_root(recorded, None) == canonical_root(repo_root, None) {
-        return Ok(None);
-    }
-    if !recorded.exists() {
-        return Ok(Some("root_mismatch".to_owned()));
-    }
-    Err(AppError::new(
-        ErrorCode::WRONG_PROJECT_DB,
-        format!(
-            "the graph at {} belongs to {}, not {}",
-            db_path.display(),
-            recorded.display(),
-            repo_root.display()
-        ),
-    )
-    .with_hint("point --data-dir at this tree's own .sangkar directory"))
 }
 
 /// The two facts a graph contributes to an answer it did not produce: the generation it serves and
@@ -552,6 +544,11 @@ fn facts_of(reader: &dyn GraphReader) -> GraphFacts {
         generation,
         indexed_at,
     }
+}
+
+/// The clock a graphless `index` answer is stamped with: the same UTC millisecond form the warm handlers read.
+fn index_clock() -> String {
+    sangkar_telemetry::serve::iso_of(sangkar_telemetry::serve::system_now())
 }
 
 /// The error a panic becomes: `internal`, with the panic payload's message when it is a string and a

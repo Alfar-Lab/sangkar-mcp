@@ -1013,3 +1013,243 @@ fn the_hint_lists_the_registry_in_published_order() {
     let names: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
     assert_eq!(listed, names);
 }
+
+/// The identity guard on the protocol surface, one recorded root per case: a tree that moved away,
+/// a different tree that still exists, and this tree spelled a second way. The same guard runs on
+/// the CLI's tool path; `tests/binary_smoke.rs` pins that half with the same three cases.
+#[test]
+fn a_moved_recorded_root_is_served_with_root_mismatch_and_a_gte_total() {
+    let machine = Machine::new("moved-root");
+    let gone = machine.home().join("moved-away");
+    publish(&machine.data_dir.join("graph.db"), "g-moved001", &gone);
+    let surface = surface_of(&machine, &TOOLS);
+    let search = envelope_of(&surface.call("search", Some(&query("request"))));
+    assert_ne!(
+        search["status"], "error",
+        "a moved graph still answers: {search}"
+    );
+    assert_eq!(search["read_status"]["stale"], Value::Bool(true));
+    assert_eq!(search["read_status"]["stale_reason"], "root_mismatch");
+    assert_eq!(search["read_status"]["decisive"], Value::Bool(false));
+    assert_eq!(search["totals"]["total_relation"], "gte");
+    let status = envelope_of(&surface.call("status", None));
+    assert_eq!(status["read_status"]["stale_reason"], "root_mismatch");
+    assert_eq!(status["read_status"]["decisive"], Value::Bool(false));
+}
+
+#[test]
+fn a_recorded_root_that_still_exists_and_is_not_this_one_is_refused() {
+    let machine = Machine::new("wrong-root");
+    let other = machine.home().join("other-tree");
+    fs::create_dir_all(&other).expect("create the other tree");
+    publish(&machine.data_dir.join("graph.db"), "g-wrong001", &other);
+    let surface = surface_of(&machine, &TOOLS);
+    let answer = envelope_of(&surface.call("search", Some(&query("request"))));
+    assert_eq!(answer["status"], "error");
+    assert_eq!(answer["error"]["code"], "wrong_project_db");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .expect("the message")
+            .contains("belongs to"),
+        "the refusal names the owner: {answer}"
+    );
+}
+
+#[test]
+fn a_canonically_equal_recorded_root_is_fresh_and_keeps_an_exact_total() {
+    let machine = Machine::new("equal-root");
+    fs::create_dir_all(machine.tree.join("src")).expect("create the source dir");
+    fs::write(
+        machine.tree.join("src").join("lib.rs"),
+        "pub fn alpha(x: u32) -> u32 {\n    beta(x)\n}\n\npub fn beta(x: u32) -> u32 {\n    x + 1\n}\n",
+    )
+    .expect("write the source");
+    let indexed = Command::new(SANGGAR)
+        .args(["index", "--yes"])
+        .args(machine.globals())
+        .env_clear()
+        .env("SANGKAR_HOME", machine.home())
+        .env("HOME", machine.home())
+        .output()
+        .expect("run index");
+    assert!(indexed.status.success(), "index failed");
+    let surface = surface_of(&machine, &TOOLS);
+    let mut args = query("alpha");
+    args.insert("direction".to_owned(), Value::from("out"));
+    args.insert("depth".to_owned(), Value::from(1));
+    let trace = envelope_of(&surface.call("trace", Some(&args)));
+    assert_eq!(trace["read_status"]["stale"], Value::Bool(false));
+    assert!(
+        trace["read_status"]
+            .get("stale_reason")
+            .is_none_or(Value::is_null)
+    );
+    assert_eq!(trace["read_status"]["decisive"], Value::Bool(true));
+    assert_eq!(trace["coverage"]["complete"], Value::Bool(true));
+    assert_eq!(trace["totals"]["total_relation"], "eq");
+}
+
+/// A `tools/call` argument object carrying one `query`.
+fn query(text: &str) -> Map<String, Value> {
+    let mut object = Map::new();
+    object.insert("query".to_owned(), Value::from(text));
+    object
+}
+
+/// A worker wrapper: a shell script that runs this build's `sangkar` with the machine's home and
+/// telemetry off, so a spawned `worker` never touches the developer's home or telemetry.
+fn worker_wrapper(machine: &Machine) -> PathBuf {
+    let path = machine.home().join("worker-wrapper.sh");
+    let body = format!(
+        "#!/bin/sh\nexport SANGKAR_HOME='{}' HOME='{}' SANGKAR_TELEMETRY=off\nexec '{SANGGAR}' \"$@\"\n",
+        machine.home().display(),
+        machine.home().display(),
+    );
+    write_executable(&path, &body);
+    path
+}
+
+/// A worker stand-in that drops a marker file when spawned, so a test can prove it never ran.
+fn marker_worker(machine: &Machine, marker: &Path) -> PathBuf {
+    let path = machine.home().join("marker-worker.sh");
+    write_executable(
+        &path,
+        &format!("#!/bin/sh\n: > '{}'\nexit 0\n", marker.display()),
+    );
+    path
+}
+
+fn write_executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).expect("write the script");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod the script");
+}
+
+/// The in-process surface with `worker` as the worker command and telemetry off.
+fn worker_surface(machine: &Machine, worker: &Path) -> Surface {
+    let mut argv = vec!["mcp".to_owned()];
+    argv.extend(machine.globals());
+    let worker = worker.display().to_string();
+    let env = |name: &str| match name {
+        "SANGKAR_WORKER_CMD" => Some(worker.clone()),
+        "SANGKAR_TELEMETRY" => Some("off".to_owned()),
+        _ => machine.env(name),
+    };
+    let startup = config::load_config(&argv, &env, machine.home()).expect("a resolvable machine");
+    let registry = sangkar_core::registry::read_registry(&startup.registry_path);
+    let pinned_root = config::flag_value(&argv, "repo-root").map(PathBuf::from);
+    Surface::new(
+        startup,
+        registry,
+        machine.home().to_path_buf(),
+        pinned_root,
+        true,
+    )
+}
+
+/// The first `CallToolResult` shape for a tool call with no arguments.
+fn call(surface: &Surface, name: &str) -> rmcp::model::CallToolResult {
+    surface.call(name, None)
+}
+
+#[test]
+fn index_bootstraps_a_selected_repo_then_status_succeeds() {
+    let machine = Machine::new("bootstrap");
+    fs::create_dir_all(machine.tree.join("src")).expect("create the source dir");
+    fs::write(
+        machine.tree.join("src").join("lib.rs"),
+        "pub fn alpha(x: u32) -> u32 {\n    x + 1\n}\n",
+    )
+    .expect("write the source");
+    let surface = worker_surface(&machine, &worker_wrapper(&machine));
+
+    let before = call(&surface, "status");
+    assert_eq!(before.is_error, Some(true), "no graph yet is bootstrapping");
+    assert_eq!(envelope_of(&before)["error"]["code"], "bootstrapping");
+    let search = surface.call("search", Some(&query("alpha")));
+    assert_eq!(search.is_error, Some(true), "other tools still bootstrap");
+    assert_eq!(envelope_of(&search)["error"]["code"], "bootstrapping");
+
+    let indexed = call(&surface, "index");
+    let indexed_envelope = envelope_of(&indexed);
+    assert_eq!(
+        indexed.is_error,
+        Some(false),
+        "index published: {indexed_envelope}"
+    );
+    assert_eq!(indexed_envelope["status"], "ok");
+    assert!(
+        machine.data_dir.join("graph.db").exists(),
+        "the first publish landed"
+    );
+
+    let after = call(&surface, "status");
+    assert_eq!(
+        after.is_error,
+        Some(false),
+        "status after publish: {after:?}"
+    );
+    assert_ne!(envelope_of(&after)["status"], "bootstrapping");
+}
+
+#[test]
+fn index_reports_a_held_lock_as_structured_index_locked() {
+    let machine = Machine::new("busy");
+    let marker = machine.home().join("ran");
+    let lock = sangkar_store::lock::acquire_lock(&machine.data_dir).expect("hold the lock");
+    let surface = worker_surface(&machine, &worker_wrapper(&machine));
+
+    let busy = call(&surface, "index");
+    let envelope = envelope_of(&busy);
+    assert_eq!(busy.is_error, Some(true));
+    assert_eq!(envelope["status"], "error");
+    assert_eq!(envelope["error"]["code"], "index_locked");
+    assert!(!marker.exists());
+    sangkar_store::lock::release(&lock).expect("release the lock");
+}
+
+#[test]
+fn index_failure_is_a_structured_in_band_error() {
+    let machine = Machine::new("failing");
+    let surface = worker_surface(&machine, Path::new("/bin/false"));
+
+    let failed = call(&surface, "index");
+    let envelope = envelope_of(&failed);
+    assert_eq!(failed.is_error, Some(true), "a failed worker is isError");
+    assert_eq!(envelope["status"], "error");
+    assert!(
+        !machine.data_dir.join("graph.db").exists(),
+        "nothing published"
+    );
+}
+
+#[test]
+fn a_refused_or_corrupt_database_never_spawns_the_worker() {
+    let wrong = Machine::new("refused-wrong");
+    let other = wrong.home().join("other-tree");
+    fs::create_dir_all(&other).expect("create the other tree");
+    publish(&wrong.data_dir.join("graph.db"), "g-wrong002", &other);
+    let marker = wrong.home().join("spawned-wrong");
+    let refused = call(
+        &worker_surface(&wrong, &marker_worker(&wrong, &marker)),
+        "index",
+    );
+    assert_eq!(refused.is_error, Some(true));
+    assert_eq!(envelope_of(&refused)["error"]["code"], "wrong_project_db");
+    assert!(
+        !marker.exists(),
+        "a wrong-root graph must not spawn a worker"
+    );
+
+    let corrupt = Machine::new("refused-corrupt");
+    fs::write(corrupt.data_dir.join("graph.db"), b"not a sqlite database").expect("corrupt");
+    let marker = corrupt.home().join("spawned-corrupt");
+    let answer = call(
+        &worker_surface(&corrupt, &marker_worker(&corrupt, &marker)),
+        "index",
+    );
+    assert_eq!(answer.is_error, Some(true));
+    assert_eq!(envelope_of(&answer)["status"], "error");
+    assert!(!marker.exists(), "a corrupt graph must not spawn a worker");
+}

@@ -31,7 +31,8 @@
 //! call names ([`sangkar_core::registry::select_repo`]), opens the published graph
 //! ([`crate::store_lifecycle::open_store`]), builds the [`ToolContext`] the handler receives, calls
 //! it, renders one envelope and exits with what that envelope earned. A missing graph is not an
-//! error: `status` answers its bare "no index at … yet" line and exits 0, and every other tool
+//! error: `status` answers its bare "no index at … yet" line and exits 0 without `--json`; with `--json` `status` answers a `bootstrapping`
+//! envelope and exits 1, and every other tool
 //! answers a `bootstrapping` envelope and exits 1 — the first session before the first publish is
 //! normal, and every handler already knows how to answer that.
 //!
@@ -76,20 +77,22 @@ use sangkar_store::read::reader::{
     EntryPointRow, FtsHit, GenerationRow, GraphMeta, GraphReader, HotspotRow, TestGapRow,
     TombstoneRow,
 };
+use sangkar_tools::index::handler::run_without_graph;
 use sangkar_tools::registry::{
     self as tools, Default as ToolDefault, Descriptor, Items as ToolItems, Kind, RegisteredParam,
-    RegisteredTool,
+    RegisteredTool, index_args, payload_as_value,
 };
 use sangkar_tools::status::manifest::STATUS_RETRY_AFTER_MS;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::args::{
-    CliUsageError, DefaultValue, InputField, InputLiteral, Items, Verb, parse_cli_args_and_names,
-    parse_verb, resolve_command, split_globals, usage_of, verb_spec,
+    CliUsageError, DefaultValue, InputField, InputLiteral, Items, Verb, VerbInvocation,
+    parse_cli_args_and_names, parse_verb, resolve_command, split_globals, usage_of, verb_spec,
 };
 use crate::index_gate::{confirm_tree, gate_input};
 use crate::render::{EXIT_FAILURE, EXIT_USAGE, exit_code_of, render_output};
 use crate::repo::run_repo_cli;
+use crate::route::guard_root;
 use crate::store_lifecycle::{Store, StoreFailure, absent_reason, open_store};
 
 /// The whole surface: what `sangkar --help` answers, and the banner an unknown name refuses with.
@@ -383,10 +386,26 @@ fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
     if let Some(code) = confirm_tree(&gate, &mut run.stdin, &mut run.stderr) {
         return code;
     }
+    let code = if invocation.globals.json {
+        run_index_json(run, &config, &invocation)
+    } else {
+        run_index_human(run, &config, &invocation)
+    };
+    index_telemetry(&config, &invocation, code, started);
+    code
+}
+
+/// The human index run after the gate: the worker's stderr is the report, stdout stays empty, and
+/// only a run that published or found nothing to do registers the tree.
+fn run_index_human(
+    run: &mut Invocation<'_>,
+    config: &AppConfig,
+    invocation: &VerbInvocation,
+) -> i32 {
     // An unrecognised mode is impossible here (`--mode` is a declared enum), and the worker's own
     // `full` default is what the caller who named none gets.
     let mode = invocation.args.text("mode").unwrap_or("full");
-    let code = match start_worker(&config, mode, invocation.args.switch("force")) {
+    let code = match start_worker(config, mode, invocation.args.switch("force")) {
         Ok(code) => code,
         Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
     };
@@ -400,23 +419,57 @@ fn run_index(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
             &[],
         );
     }
-    if config.telemetry.enabled {
-        let status = match code {
-            0 => "ok",
-            2 => "nothing_to_do",
-            75 => "busy",
-            _ => "error",
-        };
-        sangkar_telemetry::execution::append(
-            &config.telemetry,
-            "cli.index".to_owned(),
-            invocation.args.supplied_flags(),
-            status,
-            Some(code),
-            started.elapsed(),
-        );
-    }
     code
+}
+
+/// The `--json` index run after the gate: the shared graphless report, one envelope on stdout, and
+/// the worker's own exit code. The handler registers on `0`/`2` when `register` is on, so this path
+/// never registers twice.
+fn run_index_json(
+    run: &mut Invocation<'_>,
+    config: &AppConfig,
+    invocation: &VerbInvocation,
+) -> i32 {
+    let mut args = Map::new();
+    args.insert(
+        "force".to_owned(),
+        Value::Bool(invocation.args.switch("force")),
+    );
+    if let Some(mode) = invocation.args.text("mode") {
+        args.insert("mode".to_owned(), Value::String(mode.to_owned()));
+    }
+    args.insert(
+        "register".to_owned(),
+        Value::Bool(!invocation.args.switch("no-register")),
+    );
+    let (envelope, code) =
+        run_without_graph(config, &Logger::new("index"), now_iso, &index_args(&args));
+    let envelope = crate::route::route(payload_as_value(envelope), "index", None);
+    match render_output(&envelope, true) {
+        Ok(rendered) => write(run.stdout, rendered.as_bytes(), code),
+        Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
+    }
+}
+
+/// The telemetry record of one index run, written only when telemetry is enabled.
+fn index_telemetry(config: &AppConfig, invocation: &VerbInvocation, code: i32, started: Instant) {
+    if !config.telemetry.enabled {
+        return;
+    }
+    let status = match code {
+        0 => "ok",
+        2 => "nothing_to_do",
+        75 => "busy",
+        _ => "error",
+    };
+    sangkar_telemetry::execution::append(
+        &config.telemetry,
+        "cli.index".to_owned(),
+        invocation.args.supplied_flags(),
+        status,
+        Some(code),
+        started.elapsed(),
+    );
 }
 
 /// The child command today: the same invocation `sangkar_tools::index::handler` builds for the
@@ -562,6 +615,19 @@ fn run_tool_for_repo(
             return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error");
         }
     };
+    // The identity guard `mcp::opened` applies, on the same store: a moved tree is served with its
+    // `root_mismatch` disclosure, a different live tree is refused before any handler reads it.
+    let stale_reason = match store.reader().meta_for() {
+        Ok(meta) => match guard_root(
+            meta.project_root.as_deref(),
+            &config.repo_root,
+            &config.data_dir.join(DATABASE_FILE),
+        ) {
+            Ok(stale_reason) => stale_reason,
+            Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+        },
+        Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
+    };
     let context = match context_of(config, Rc::clone(&store), name) {
         Ok(context) => context,
         Err(error) => return (failure_refusal(run.stderr, &error, EXIT_FAILURE), "error"),
@@ -572,7 +638,7 @@ fn run_tool_for_repo(
     // (`src/index.ts:1237`): `next_tools` from the routing table and `decisive` derived from the
     // staleness that survived the store. A CLI answer without them is one a caller cannot compare
     // with the protocol's answer to the same call.
-    let envelope = crate::route::route(envelope, name, store.stale_reason());
+    let envelope = crate::route::route(envelope, name, stale_reason.as_deref());
     match render_output(&envelope, json) {
         Ok(rendered) => {
             let expected = exit_code_of(&envelope);
@@ -602,14 +668,14 @@ fn load(run: &Invocation<'_>, argv: &[String]) -> Result<AppConfig, i32> {
 }
 
 /// No graph to serve: `status` answers the bare line an operator reads before the first index run,
-/// and every other tool answers a `bootstrapping` envelope and exits 1.
+/// and every other tool — `status --json` included — answers a `bootstrapping` envelope and exits 1.
 ///
-/// `status` is the deliberate exception to "every tool answers with an envelope" — "no index yet" is
-/// its whole job. Every other tool's absence answer is a failure, because a tool that could not read
+/// `status` without `--json` is the deliberate exception to "every tool answers with an envelope" —
+/// "no index yet" is its whole job. Every other tool's absence answer is a failure, because a tool that could not read
 /// a graph has not answered the question it was asked, and an exit 0 would say it had.
 fn absent(run: &mut Invocation<'_>, name: &str, config: &AppConfig, json: bool) -> i32 {
     let reason = absent_reason(&config.data_dir.join(DATABASE_FILE));
-    if name == "status" {
+    if name == "status" && !json {
         let line = format!("{reason}\n");
         return write(run.stdout, line.as_bytes(), 0);
     }

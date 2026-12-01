@@ -490,8 +490,8 @@ fn a_missing_graph_is_bootstrapping_for_every_tool_but_status() {
     let arg = tree.display().to_string();
 
     // `status` is the one tool that answers an empty tree instead of failing: "no index yet" is its
-    // whole job, and the line is deliberately not an envelope — `--json` included.
-    let status = machine.run_in(machine.home(), &["status", "--repo-root", &arg, "--json"]);
+    // whole job. Without `--json` the answer is the bare line, not an envelope.
+    let status = machine.run_in(machine.home(), &["status", "--repo-root", &arg]);
     assert_eq!(status.code, 0);
     assert!(
         status.stdout.contains("no index at"),
@@ -503,6 +503,13 @@ fn a_missing_graph_is_bootstrapping_for_every_tool_but_status() {
         "the absent line is not an envelope: {}",
         status.stdout
     );
+
+    // `status --json` is an envelope like every other tool: `bootstrapping`, exit 1.
+    let status_json = machine.run_in(machine.home(), &["status", "--repo-root", &arg, "--json"]);
+    assert_eq!(status_json.code, 1);
+    let envelope = envelope_of(&status_json);
+    assert_eq!(envelope["status"], "bootstrapping");
+    assert_eq!(envelope["error"]["code"], "bootstrapping");
 
     // Every other tool answers a `bootstrapping` envelope and exits 1: it could not read a graph,
     // so it has not answered the question it was asked.
@@ -554,6 +561,122 @@ fn the_gate_accepts_a_named_tree_and_the_worker_returns_its_own_code() {
     assert_eq!(code, 0, "the child's own status is the verb's answer");
     assert!(stdout.is_empty(), "the verb writes no envelope");
     assert!(!data_dir.join("graph.db").exists(), "nothing was indexed");
+}
+
+/// Runs the dispatcher with `SANGKAR_WORKER_CMD` set to `worker`, for an index case that must see a
+/// real child process end with a chosen status.
+fn run_index_with_worker(machine: &Machine, cwd: &Path, argv: &[&str], worker: &Path) -> Run {
+    let home = machine.home().display().to_string();
+    let worker = worker.display().to_string();
+    let env = |name: &str| match name {
+        "SANGKAR_HOME" | "HOME" => Some(home.clone()),
+        "SANGKAR_WORKER_CMD" => Some(worker.clone()),
+        _ => None,
+    };
+    let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+    let mut stdin = Cursor::new(Vec::new());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = dispatch(&mut Invocation {
+        argv,
+        env: &env,
+        cwd: cwd.to_path_buf(),
+        tty: false,
+        stdin: &mut stdin,
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    });
+    Run {
+        code,
+        stdout: String::from_utf8(stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8(stderr).expect("stderr is UTF-8"),
+    }
+}
+
+/// A worker that prints noise on stdout and exits `status`: the noise must never reach the caller.
+fn worker_exiting(machine: &Machine, status: i32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = machine.home().join(format!("worker-{status}"));
+    fs::write(
+        &path,
+        format!("#!/bin/sh\necho WORKER-NOISE\nexit {status}\n"),
+    )
+    .expect("write the worker stub");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod the stub");
+    path
+}
+
+#[test]
+fn index_json_answers_one_envelope_line_for_each_worker_outcome() {
+    let machine = Machine::new("index-json");
+    let tree = machine.tree("tree");
+    let arg = tree.display().to_string();
+
+    for status in [0, 2, 75, 3] {
+        let worker = worker_exiting(&machine, status);
+        let run = run_index_with_worker(
+            &machine,
+            &tree,
+            &["index", "--json", "--repo-root", &arg, "--no-register"],
+            &worker,
+        );
+        assert_eq!(run.code, status, "the worker's own exit is the verb's exit");
+        assert!(
+            !run.stdout.contains("WORKER-NOISE"),
+            "worker output stays off stdout: {}",
+            run.stdout
+        );
+        let lines: Vec<&str> = run.stdout.lines().collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "exactly one JSON line on stdout: {:?}",
+            run.stdout
+        );
+        let envelope: Value =
+            serde_json::from_str(lines[0]).expect("the line is one JSON document");
+        assert!(
+            envelope.get("status").is_some(),
+            "an envelope: {}",
+            lines[0]
+        );
+    }
+
+    // A worker that cannot start answers the failure envelope and exits 1, still on one line.
+    let missing = machine.home().join("no-such-worker");
+    let run = run_index_with_worker(
+        &machine,
+        &tree,
+        &["index", "--json", "--repo-root", &arg, "--no-register"],
+        &missing,
+    );
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stdout.lines().count(), 1, "one line: {:?}", run.stdout);
+    assert_eq!(envelope_of(&run)["status"], "error");
+    assert!(
+        !tree.join(".sangkar").join("graph.db").exists(),
+        "nothing was indexed"
+    );
+}
+
+#[test]
+fn index_human_keeps_stdout_empty_and_the_worker_code() {
+    let machine = Machine::new("index-human");
+    let tree = machine.tree("tree");
+    let arg = tree.display().to_string();
+    let worker = worker_exiting(&machine, 2);
+
+    let run = run_index_with_worker(
+        &machine,
+        &tree,
+        &["index", "--repo-root", &arg, "--no-register"],
+        &worker,
+    );
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stdout.is_empty(),
+        "the human run writes no envelope: {:?}",
+        run.stdout
+    );
 }
 
 #[test]

@@ -36,10 +36,15 @@
 //! `uncheckedReadStatus`. This port passes [`GraphFacts`], so this module names no store type and a
 //! test can state the facts without a database on disk.
 
-use sangkar_core::envelope::{Coverage, Envelope, EnvelopeSpec, ReadStatus, Status, fail};
-use sangkar_core::errors::AppError;
+use sangkar_core::envelope::{
+    Coverage, Envelope, EnvelopeSpec, ReadStatus, Status, TotalRelation, fail,
+};
+use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::instructions::next_tools_for;
+use sangkar_core::log;
+use sangkar_core::registry::canonical_root;
 use serde_json::Value;
+use std::path::Path;
 
 /// The coverage a response claims when no handler assembled one.
 ///
@@ -133,10 +138,49 @@ pub fn boundary_fail(
     fail(error, boundary_spec(facts, tool, summary, reason))
 }
 
-/// The tool's answer with the root's three post-conditions applied: `next_tools` from the routing
+/// DATABASE.md §5's three-way comparison, reduced to what this process can observe: the recorded
+/// root equals this one (serve, no disclosure), the recorded root no longer exists (the tree moved
+/// or was copied — serve, and disclose it as `stale_reason: "root_mismatch"`), or a different tree
+/// is still there (refuse).
+pub fn guard_root(
+    recorded: Option<&str>,
+    repo_root: &Path,
+    db_path: &Path,
+) -> Result<Option<String>, AppError> {
+    let Some(recorded) = recorded else {
+        // An index that recorded no root gives the guard nothing to compare, so the graph is served
+        // and the gap is logged rather than assumed away.
+        log::warn(
+            &format!("store.identity_unrecorded: {}", db_path.display()),
+            &[],
+        );
+        return Ok(None);
+    };
+    let recorded = Path::new(recorded);
+    if canonical_root(recorded, None) == canonical_root(repo_root, None) {
+        return Ok(None);
+    }
+    if !recorded.exists() {
+        return Ok(Some("root_mismatch".to_owned()));
+    }
+    Err(AppError::new(
+        ErrorCode::WRONG_PROJECT_DB,
+        format!(
+            "the graph at {} belongs to {}, not {}",
+            db_path.display(),
+            recorded.display(),
+            repo_root.display()
+        ),
+    )
+    .with_hint("point --data-dir at this tree's own .sangkar directory"))
+}
+
+/// The tool's answer with the root's post-conditions applied: `next_tools` from the routing
 /// table (replacing whatever the handler set, never dropping the field), the guard's staleness as a
-/// disclosure rather than a silent difference, and `decisive` derived from the staleness that
-/// survived both.
+/// disclosure rather than a silent difference, `decisive` derived from the staleness that survived
+/// both, and `total_relation` downgraded to `gte` when the answer is stale, incomplete, has
+/// unresolved edges, or is truncated. A relation is never upgraded here; counts, reasons and
+/// cursors are left untouched.
 #[must_use]
 pub fn route(
     mut envelope: Envelope<Value>,
@@ -154,6 +198,13 @@ pub fn route(
         }
     };
     envelope.read_status.decisive = Some(!stale);
+    let exact_ok = !stale
+        && envelope.coverage.complete
+        && envelope.coverage.unresolved_edges == 0
+        && !envelope.truncated;
+    if !exact_ok {
+        envelope.totals.set_relation(TotalRelation::Gte);
+    }
     envelope.next_tools = next_tools_for(tool);
     envelope
 }
@@ -171,7 +222,7 @@ pub const fn is_error_status(status: Status) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sangkar_core::envelope::{Coverage, TotalRelation, ok};
+    use sangkar_core::envelope::{Coverage, TotalRelation, Totals, ok};
     use sangkar_core::errors::ErrorCode;
 
     /// A handler's answer, as a handler would build it: a complete envelope that names a `next_tool`
@@ -214,6 +265,38 @@ mod tests {
             Some("root_mismatch")
         );
         assert_eq!(routed.read_status.decisive, Some(false));
+    }
+
+    #[test]
+    fn a_root_mismatch_downgrades_an_exact_total_to_gte() {
+        let routed = route(handler_envelope(false), "summary", Some("root_mismatch"));
+        assert_eq!(routed.totals.relation(), TotalRelation::Gte);
+    }
+
+    #[test]
+    fn a_fresh_complete_answer_keeps_an_exact_total() {
+        let routed = route(handler_envelope(false), "summary", None);
+        assert_eq!(routed.totals.relation(), TotalRelation::Eq);
+    }
+
+    #[test]
+    fn a_pre_existing_gte_is_never_upgraded() {
+        let mut envelope = handler_envelope(false);
+        envelope.totals = Totals::new(TotalRelation::Gte).with_total("calls", Some(7));
+        let routed = route(envelope, "summary", None);
+        assert_eq!(routed.totals.relation(), TotalRelation::Gte);
+        assert_eq!(routed.totals.get("calls_total"), Some(&Value::from(7)));
+    }
+
+    #[test]
+    fn a_flagged_truncation_downgrades_an_exact_total_and_keeps_its_cursor() {
+        let mut envelope = handler_envelope(false);
+        envelope.truncated = true;
+        envelope.next = Some("c-next".to_owned());
+        let routed = route(envelope, "summary", None);
+        assert!(routed.truncated);
+        assert_eq!(routed.next.as_deref(), Some("c-next"));
+        assert_eq!(routed.totals.relation(), TotalRelation::Gte);
     }
 
     #[test]

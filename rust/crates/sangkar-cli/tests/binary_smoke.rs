@@ -309,7 +309,7 @@ fn the_status_answer_survives_a_path_with_no_interpreter_on_it() {
     println!("binary_smoke: {SANGGAR} is {size} bytes");
 
     let machine = Machine::new("status");
-    let ran = machine.run_tool("status", &[]);
+    let ran = machine.run_verb("status", &[]);
     ran.exited_zero("sangkar status on a data dir with no graph");
     // Before the first publish `status` answers the bare line an operator reads rather than an
     // envelope, and the line naming the file it looked for is what makes exit 0 mean "answered"
@@ -321,6 +321,17 @@ fn the_status_answer_survives_a_path_with_no_interpreter_on_it() {
         graph.display(),
         ran.stdout
     );
+
+    // `status --json` on the same empty data dir is an envelope: `bootstrapping`, exit 1.
+    let json = machine.run_tool("status", &[]);
+    assert_eq!(
+        json.code, 1,
+        "cold status --json must exit 1: {:?}",
+        json.stdout
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_str(json.stdout.trim_end()).expect("one JSON line on stdout");
+    assert_eq!(envelope["status"], "bootstrapping");
 }
 
 #[test]
@@ -512,4 +523,150 @@ fn the_binary_ships_with_no_wasm_node_or_node_modules_beside_it() {
             binary.display()
         );
     }
+}
+
+/// A one-file Rust tree whose `alpha` calls `beta`: small enough that a fresh, complete graph answers
+/// `trace` with an exact total, which is the control the identity cases compare against.
+const TINY_SOURCE: &str =
+    "pub fn alpha(x: u32) -> u32 {\n    beta(x)\n}\n\npub fn beta(x: u32) -> u32 {\n    x + 1\n}\n";
+
+/// Writes the tiny tree at `tree`, the one tree every identity case indexes.
+fn write_tree(tree: &Path) {
+    fs::create_dir_all(tree.join("src")).expect("create the tree");
+    fs::write(tree.join("src").join("lib.rs"), TINY_SOURCE).expect("write the source");
+}
+
+/// One tool invocation against an explicit tree and data dir, with `--json`, on the empty-`PATH`
+/// machine: the same argv shape the CLI's identity guard sees.
+fn run_at(machine: &Machine, tool: &str, tree: &Path, data: &Path, args: &[&str]) -> Run {
+    let mut argv = vec![tool.to_owned()];
+    argv.extend([
+        "--repo-root".to_owned(),
+        tree.display().to_string(),
+        "--data-dir".to_owned(),
+        data.display().to_string(),
+        "--json".to_owned(),
+    ]);
+    argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+    machine.run(&argv)
+}
+
+/// Indexes the tiny tree at `tree` into `data`, the publish every identity case starts from.
+fn index_tiny(machine: &Machine, tree: &Path, data: &Path) {
+    write_tree(tree);
+    let mut argv = vec!["index".to_owned()];
+    argv.extend([
+        "--repo-root".to_owned(),
+        tree.display().to_string(),
+        "--data-dir".to_owned(),
+        data.display().to_string(),
+        "--yes".to_owned(),
+    ]);
+    machine
+        .run(&argv)
+        .exited_zero("the publish the identity case reads");
+}
+
+#[test]
+fn a_moved_recorded_root_is_served_with_root_mismatch_and_gte_on_trace_and_status() {
+    if !on_the_release_target("the identity cases") {
+        return;
+    }
+    let machine = Machine::new("moved-root");
+    let old_tree = machine.root.join("tree-old");
+    let old_data = machine.root.join("data-old");
+    index_tiny(&machine, &old_tree, &old_data);
+
+    // The tree moved: the recorded root no longer exists. The graph is carried to a new tree and
+    // data dir, so the only difference the guard can see is the recorded path.
+    let new_tree = machine.root.join("tree-new");
+    let new_data = machine.root.join("data-new");
+    write_tree(&new_tree);
+    fs::create_dir_all(&new_data).expect("create the moved data dir");
+    fs::copy(old_data.join("graph.db"), new_data.join("graph.db")).expect("carry the graph");
+    fs::remove_dir_all(&old_tree).expect("move the old tree away");
+
+    let trace = run_at(
+        &machine,
+        "trace",
+        &new_tree,
+        &new_data,
+        &["--query", "alpha", "--depth", "1"],
+    );
+    trace.exited_zero("sangkar trace on a moved tree");
+    let envelope = trace.envelope("trace");
+    assert_eq!(envelope["read_status"]["stale"], Value::Bool(true));
+    assert_eq!(envelope["read_status"]["stale_reason"], "root_mismatch");
+    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+    assert_eq!(envelope["totals"]["total_relation"], "gte");
+
+    let status = run_at(&machine, "status", &new_tree, &new_data, &[]);
+    status.exited_zero("sangkar status on a moved tree");
+    let envelope = status.envelope("status");
+    assert_eq!(envelope["read_status"]["stale_reason"], "root_mismatch");
+    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+}
+
+#[test]
+fn a_recorded_root_that_still_exists_is_refused_with_wrong_project_db() {
+    if !on_the_release_target("the identity cases") {
+        return;
+    }
+    let machine = Machine::new("wrong-root");
+    let owner = machine.root.join("tree-owner");
+    let owner_data = machine.root.join("data-owner");
+    index_tiny(&machine, &owner, &owner_data);
+    let other = machine.root.join("tree-other");
+    write_tree(&other);
+
+    // The owner's graph, read under a tree that still exists and is not the owner.
+    let ran = run_at(
+        &machine,
+        "trace",
+        &other,
+        &owner_data,
+        &["--query", "alpha"],
+    );
+    assert_eq!(
+        ran.code, 1,
+        "a refused graph exits 1; stderr: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stdout.is_empty(),
+        "a refusal writes no envelope: {}",
+        ran.stdout
+    );
+    assert!(
+        ran.stderr.contains("belongs to"),
+        "the refusal names the owning tree: {}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_canonically_equal_recorded_root_is_fresh_and_keeps_an_exact_total() {
+    if !on_the_release_target("the identity cases") {
+        return;
+    }
+    let machine = Machine::new("equal-root");
+    let tree = machine.root.join("tree");
+    let data = machine.root.join("data");
+    index_tiny(&machine, &tree, &data);
+
+    // The same tree spelled with a trailing `/.`: canonically equal, so no disclosure.
+    let spelled = PathBuf::from(format!("{}/.", tree.display()));
+    let ran = run_at(
+        &machine,
+        "trace",
+        &spelled,
+        &data,
+        &["--query", "alpha", "--depth", "1"],
+    );
+    ran.exited_zero("sangkar trace on the recorded tree");
+    let envelope = ran.envelope("trace");
+    assert_eq!(envelope["read_status"]["stale"], Value::Bool(false));
+    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(true));
+    assert_eq!(envelope["coverage"]["complete"], Value::Bool(true));
+    assert_eq!(envelope["totals"]["total_relation"], "eq");
 }

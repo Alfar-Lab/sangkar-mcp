@@ -121,3 +121,29 @@ Both ends of the interval are clamped rather than honoured: a number outside the
 the file, not a reason to stop watching. A missing file silently falls back to the machine values;
 an unreadable or invalid file makes the same fallback with a warning. `SANGKAR_TELEMETRY=off`
 disables recording even for trees with `telemetry: true`.
+
+---
+
+## 4. Index outcomes for consumers
+
+The worker's exit codes are unchanged by the migration. Consumers classify a run by these codes:
+
+| Exit | Outcome | Registers |
+|---|---|---|
+| `0` | worker published | yes, when registration is enabled |
+| `2` | worker found nothing to do | yes, when registration is enabled |
+| `75` | another indexer holds the lock | no |
+| `1` | worker failure, spawn failure, or signal termination | no |
+| other nonzero | raw worker exit, passed through unchanged | no |
+| `2` (pre-dispatch) | usage error or tree-confirmation refusal from §1.1; the worker never starts | no |
+
+- Worker `2` and pre-dispatch refusal `2` share a number. A consumer tells them apart by whether a worker
+  ran (the JSON outcome in `TOOLS-SPEC.md` §0.3 `index --json` is the accepted way once implemented).
+- `index --json` (accepted target, not yet implemented): one envelope line on stdout, `payload.outcome`
+  `published` or `nothing_to_do`, a structured `index_locked` error with `retry_after_ms` for exit `75`,
+  and structured error envelopes for other failures. Pre-dispatch refusals stay outside that guarantee.
+- `payload.files` counts follow `TOOLS-SPEC.md` §0.3: measured values, `null` when unknown. `skipped` is not
+  measured today. The top-level `coverage` becomes `null` after cutover.
+- The `index` tool is for an absent graph (`bootstrapping`) only, under MCP. It never bypasses an unreadable
+  or wrong-tree database. A valid warm graph keeps the existing tool behaviour. See `TOOLS-SPEC.md` §0.1.
+- Migration mapping and cutover procedure: `TOOLS-SPEC.md` §0 and `docs/maintainers.md`.

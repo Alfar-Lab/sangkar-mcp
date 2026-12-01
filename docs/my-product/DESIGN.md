@@ -188,6 +188,15 @@ Rules:
 
 ---
 
+### 5.1 Consumer migration
+
+Phase_0 keeps `read_status.decisive` and the static `next_tools` list, both marked deprecated. Freshness
+is read from `read_status.stale`; completeness from `coverage.complete`, `coverage.unresolved_edges`,
+`totals.total_relation` and `truncated`. A stale answer carries `total_relation: "gte"`. Field mappings,
+exit codes and the cutover and rollback procedure are in `TOOLS-SPEC.md` §0.
+
+---
+
 ## 6. Absence semantics
 
 The question this must answer correctly: *"nothing calls X — are you sure?"*
@@ -362,7 +371,7 @@ Compatibility is one selector wide. Every tool takes an optional `repo`: a path,
 |---|---|
 | server start, index missing | do **not** index inline; first tool call returns `status: "bootstrapping"` + `retry_after_ms` (CBM does this for architecture jobs; the agent retries instead of dying on a client deadline) |
 | first tool call, index stale | the handle re-opens when the file on disk is a newer generation and answers from it; a tree that is stale but unchanged answers from the current generation with `stale: true`, because the watcher's first poll only records a baseline and spawns a run on a later change |
-| `index` (repair) | forced/repair path; call only when `status` reports a broken graph |
+| `index` (repair) | forced/repair path. Under MCP it runs without a graph only when the graph is absent; it never bypasses an unreadable or wrong-tree database. A valid warm graph keeps the existing tool behaviour (`TOOLS-SPEC.md` §0.1). |
 | file watcher / VCS hook | coalesced debounce → incremental |
 
 A re-open that cannot be served — a newer schema, another tree's graph, a torn file — leaves the previous reader in place and keeps answering with `stale_reason: "a newer generation could not be opened"`, so a publish this build cannot read degrades to a disclosed staleness instead of an error the session cannot recover from. A vanished file is not a newer generation: an absent store stays absent and a ready one keeps serving what it already read.

@@ -1029,8 +1029,13 @@ fn every_golden_answers_the_same() {
             if tool == "index" {
                 args.push("--yes".to_owned());
             }
+            // The index golden is the legacy human probe: no `--json`, so the worker's report stays
+            // on stderr and stdout is the empty bytes the golden records. The JSON path is asserted
+            // directly in dispatch.rs.
+            if tool != "index" {
+                args.push("--json".to_owned());
+            }
             args.extend([
-                "--json".to_owned(),
                 "--repo-root".to_owned(),
                 archive.to_string_lossy().into_owned(),
                 "--data-dir".to_owned(),

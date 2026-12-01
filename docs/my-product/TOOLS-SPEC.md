@@ -15,6 +15,75 @@ shapes and magnitudes are plausible rather than invented from nothing. Two rules
 
 ---
 
+## 0. Consumer migration: compact output cutover
+
+This section is the migration path for clients. It describes the corrected contract and what is
+deprecated. Nothing here sets a release version: the breaking cutover is announced by the maintainer
+once known clients have migrated and the contract checks pass (`docs/maintainers.md`, "Breaking-release
+cutover and rollback"). A correctness release ships independently of that cutover.
+
+### 0.1 Phase_0 contract (target behaviour)
+
+| Behaviour | Contract |
+|---|---|
+| Stale answers | `read_status.stale: true` implies `totals.total_relation: "gte"`. The root (`route()` in `rust/crates/sangkar-cli/src/route.rs`) also downgrades to `gte` when `coverage.complete` is false, `coverage.unresolved_edges` is non-zero, or `truncated` is true. A relation is never upgraded. |
+| Cold `status`, human output | Unchanged: no index yet prints the bare line `no index at <dataDir>/graph.db yet` and exits `0`. |
+| Cold `status --json` | Returns the `bootstrapping` envelope and exits `1`. Only `--json` changes this exit code. |
+| Graphless MCP `index` | The MCP `index` tool may run without a graph only when the graph is absent (`bootstrapping`). It never bypasses an unreadable or wrong-tree database: that is reported through `status`. A valid warm graph (including a stale one) keeps the existing `index` tool behaviour. |
+
+### 0.2 Deprecated fields (still emitted in phase_0)
+
+| Field | Status | Replacement |
+|---|---|---|
+| `read_status.decisive` | deprecated; still written by the root | Freshness: `read_status.stale`. Completeness: `coverage.complete`, `coverage.unresolved_edges`, `totals.total_relation`, `truncated`. |
+| `next_tools` (static list per tool) | deprecated; still emitted | Later moved into the embedded instructions. No response key replaces it. Result-specific next actions (for example the `next` cursor and candidate follow-ups) stay in the response. |
+
+Old meaning of `decisive`: `false` exactly when `stale` is `true`. Its replacement carries the same
+information with no second authority, so consumers must not read `decisive` as completeness.
+
+### 0.3 Future aliases and diagnostics (documented, not existing)
+
+These mappings describe the post-cutover shape. Field spellings are the ones in the current code.
+None of these keys is removed by phase_0.
+
+| Current field | After cutover |
+|---|---|
+| `status` `project.db_path` | removed from the default payload; `graph.db_path` is opt-in through `detail` |
+| `status` `graph.size_bytes`, `config.source`, path SHA-256, language test census, unresolved bucket breakdown | moved to `detail diagnostics` |
+| `status` `payload.unresolved.total` | replaced by `coverage.unresolved_edges` |
+| `status` `health` | present by default when stale, busy, or `consecutive_failures > 0`; otherwise moved to `diagnostics`. Individual health fields are not necessarily stripped. |
+| `summary` / `impact` unresolved totals and material aliases | canonical `coverage.unresolved_edges` and `totals.unresolved_material`; useful buckets retained. `unresolved_material` is a `totals` key, not a standalone field. |
+| `summary` `dependents_total` | `incoming_edges_total`: the same in-degree sum, not a count of unique callers; gaps are `null`, not `0` |
+| `search` raw BM25 and degree | ranking `detail` only; result order unchanged |
+| `trace` identity node and candidate counters | identity node kept; counters are `totals` (`candidates_total`, `candidates_shown`); not-indexed evidence goes to `coverage`; unresolved rows use the existing filter; material evidence retained |
+| `impact` `drivers` with low or empty level | omitted; medium and high retained |
+| `expand` direct `why` | mode-local; omitted unless it carries value; drift never emits content |
+| `index` payload file counts | `payload.files`: `scanned`, `parsed`, `failed` are reported when measured; `null` when unknown. `files.skipped` is not measured today and is absent until it is. |
+| `index` top-level `coverage` | `null` after cutover |
+
+For every count above, a measured `0` and an unknown `null` are different answers. Do not read a missing or `null` count as `0`.
+
+#### `index --json` outcomes (accepted target, not yet implemented)
+
+`sangkar index --json` is accepted to print one envelope line on stdout:
+
+- published: `payload.outcome: "published"`.
+- nothing to do: `payload.outcome: "nothing_to_do"`.
+- another indexer holds the lock: structured error `index_locked` with `retry_after_ms`; the caller retries after that delay.
+- other failures: structured error envelope.
+
+Raw worker exit codes are preserved, including any arbitrary nonzero code the worker returns. A spawn failure or signal termination exits `1`. Pre-dispatch refusals (usage errors, the tree confirmation from `INDEXING-PIPELINE.md` §1.1) happen before the worker starts, exit `2` on stderr, and are outside the JSON guarantee.
+
+### 0.4 Cutover and rollback
+
+- **Cutover:** the maintainer announces the breaking release after known clients have moved to the
+  replacement fields and the contract checks in `docs/maintainers.md` pass. No version number is fixed here.
+- **Rollback:** reinstall the last compatible release binary. The graph schema is unchanged, so no schema
+  migration is needed.
+- Removed fields are not promised to stay compatible after the cutover.
+
+---
+
 ## 1. Conventions that apply to all seven tools
 
 | Convention | Rule | Why |
@@ -990,7 +1059,7 @@ shown" into one call instead of a reassembly from `file` and `lines`.
 The measured runs show indexing called **1 081 times** and failing **12.9 %** of the time — the worst
 error rate of any real tool, for what is pure infrastructure. It stays in the protocol because *repair*
 is a real need, registered with the rest of the seven; there is no profile that hides it. It is a repair
-tool, so call it only when `status` reports a broken graph. The instructions say: if the graph looks
+tool: under MCP, call it only when `status` reports no graph (`bootstrapping`) or when a valid graph needs a forced rebuild. It never bypasses an unreadable or wrong-tree database (§0.1). The instructions say: if the graph looks
 wrong, call `status` and report — do not rebuild.
 
 The output deliberately reports `previous_generation` and the full file accounting: after a rebuild the

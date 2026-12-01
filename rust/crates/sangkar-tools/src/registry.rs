@@ -684,17 +684,21 @@ fn index_descriptor() -> Descriptor {
 }
 
 fn index_answer(ctx: &ToolContext, args: &Args) -> Envelope<Value> {
-    payload_as_value(index::handler::handle(
-        ctx,
-        &index::manifest::IndexArgs {
-            force: boolean_of(args, "force"),
-            mode: text_of(args, "mode")
-                .as_deref()
-                .and_then(index::manifest::IndexMode::parse),
-            repo: text_of(args, "repo"),
-            register: boolean_of(args, "register"),
-        },
-    ))
+    payload_as_value(index::handler::handle(ctx, &index_args(args)))
+}
+
+/// The typed `index` arguments from the registry's untyped call map. Shared by the warm handler and
+/// the graphless entry point, so both read the same keys the same way.
+#[must_use]
+pub fn index_args(args: &Args) -> index::manifest::IndexArgs {
+    index::manifest::IndexArgs {
+        force: boolean_of(args, "force"),
+        mode: text_of(args, "mode")
+            .as_deref()
+            .and_then(index::manifest::IndexMode::parse),
+        repo: text_of(args, "repo"),
+        register: boolean_of(args, "register"),
+    }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -786,7 +790,8 @@ fn bucket_of(text: &str) -> Option<sangkar_domain::unresolved::UnresolvedBucket>
 /// `search` and `index` answer with their own payload structs rather than a `Value`; the wire shape
 /// is the JSON those structs serialise to, so the conversion is the serialisation and the field order
 /// stays the struct's own declaration order (`preserve_order`).
-fn payload_as_value<T: Serialize>(envelope: Envelope<T>) -> Envelope<Value> {
+#[must_use]
+pub fn payload_as_value<T: Serialize>(envelope: Envelope<T>) -> Envelope<Value> {
     let Envelope {
         status,
         summary,

@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sangkar_core::config::load_config;
@@ -44,7 +45,8 @@ use sangkar_store::read::reader::{
 use serde_json::{Map, Value, json};
 
 use sangkar_tools::index::handler::{
-    IndexFileCounts, IndexPayload, WorkerEvent, WorkerExit, WorkerReport, handle, handle_with,
+    IndexFileCounts, IndexOutcome, IndexPayload, WorkerEvent, WorkerExit, WorkerInvocation,
+    WorkerReport, handle, handle_with, run_without_graph, run_without_graph_with,
     stream_worker_within, worker_invocation,
 };
 use sangkar_tools::index::manifest::{
@@ -148,36 +150,55 @@ fn worker_script(dir: &TempDir, name: &str, lines: &[String], code: i32) -> Path
 struct Fixture {
     temp: TempDir,
     ctx: ToolContext,
+    // Held for the fixture's whole life, declared last so it drops after the tree it guards.
+    _spawn_lock: MutexGuard<'static, ()>,
+}
+
+/// Serialises fixture creation and worker spawn across this test binary.
+///
+/// A fake worker is written then exec'd. If a sibling test thread forks while this fixture's script
+/// write descriptor is still open, the child inherits it and this exec fails with `ETXTBSY` (os error
+/// 26). Holding this lock from write through spawn closes that window for every fixture-based test.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn spawn_lock() -> MutexGuard<'static, ()> {
+    SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Fixture {
     /// A fixture whose worker prints `lines` on stderr and exits with `code`.
     fn with_script(name: &str, lines: &[String], code: i32) -> Self {
+        let spawn_lock = spawn_lock();
         let temp = TempDir::new();
         let script = worker_script(&temp, name, lines, code);
         Self {
             ctx: context(&temp, &script),
             temp,
+            _spawn_lock: spawn_lock,
         }
     }
 
     /// A fixture whose worker is a script written verbatim, for a child that does not end on its own.
     fn with_body(name: &str, body: &str) -> Self {
+        let spawn_lock = spawn_lock();
         let temp = TempDir::new();
         let script = write_script(&temp, name, body);
         Self {
             ctx: context(&temp, &script),
             temp,
+            _spawn_lock: spawn_lock,
         }
     }
 
     /// A fixture whose worker path nothing exists at: the spawn itself fails.
     fn with_missing_worker() -> Self {
+        let spawn_lock = spawn_lock();
         let temp = TempDir::new();
         let missing = temp.join("missing-worker.sh");
         Self {
             ctx: context(&temp, &missing),
             temp,
+            _spawn_lock: spawn_lock,
         }
     }
 
@@ -477,7 +498,8 @@ fn the_manifest_keeps_the_description_verbatim_and_the_documented_defaults() {
 #[test]
 fn the_invocation_runs_the_worker_named_by_config_against_the_bound_tree() {
     let fixture = Fixture::with_script("published.sh", &[], 0);
-    let invocation = worker_invocation(&fixture.ctx, &IndexArgs::default()).expect("an invocation");
+    let invocation =
+        worker_invocation(&fixture.ctx.config, &IndexArgs::default()).expect("an invocation");
     let argv: Vec<String> = invocation
         .cmd()
         .iter()
@@ -504,7 +526,7 @@ fn the_invocation_runs_the_worker_named_by_config_against_the_bound_tree() {
 
     // `--force` is a bare flag and comes last, which is the order `bin/sangkar.ts` parses.
     let forced = worker_invocation(
-        &fixture.ctx,
+        &fixture.ctx.config,
         &IndexArgs {
             force: Some(true),
             mode: Some(IndexMode::Fast),
@@ -911,9 +933,10 @@ fn a_worker_that_never_exits_is_killed_at_the_deadline() {
         ),
     );
     let timeout = Duration::from_millis(200);
-    let invocation = worker_invocation(&fixture.ctx, &IndexArgs::default()).expect("an invocation");
+    let invocation =
+        worker_invocation(&fixture.ctx.config, &IndexArgs::default()).expect("an invocation");
 
-    let report = stream_worker_within(&fixture.ctx, &invocation, timeout).expect("a run");
+    let report = stream_worker_within(&fixture.ctx.log, &invocation, timeout).expect("a run");
     assert!(report.killed_after.is_some(), "the backstop fired");
     assert!(
         matches!(report.exit, WorkerExit::Signal(_)),
@@ -984,4 +1007,143 @@ fn the_handler_reads_no_environment_and_writes_no_stdout() {
     assert!(!sources[0].1.contains(".env("));
     // The child program is the configured vector, not a path this module knows.
     assert!(sources[0].1.contains("worker_cmd"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The graphless entry point: config, logger and clock, and no reader.
+// ---------------------------------------------------------------------------------------------
+
+fn graphless(
+    fixture: &Fixture,
+    args: &IndexArgs,
+    run: impl FnOnce(&Logger, &WorkerInvocation) -> Result<WorkerReport, AppError>,
+) -> (sangkar_core::envelope::Envelope<IndexPayload>, i32) {
+    run_without_graph_with(&fixture.ctx.config, &fixture.ctx.log, clock, args, run)
+}
+
+#[test]
+fn graphless_exit_0_publishes_with_outcome_and_no_prior_generation() {
+    let fixture = Fixture::with_missing_worker();
+    let events = vec![
+        raw_event("worker.file_not_parsed", Level::Warn, "{}"),
+        WorkerEvent {
+            msg: "worker.published".to_owned(),
+            level: Level::Info,
+            fields: Map::from_iter([
+                ("generation".to_owned(), json!("g-new")),
+                ("files".to_owned(), json!(3)),
+                ("durationMs".to_owned(), json!(120)),
+                ("mode".to_owned(), json!("fast")),
+            ]),
+            raw: "{}".to_owned(),
+        },
+    ];
+    let (env, code) = graphless(&fixture, &IndexArgs::default(), |_, _| {
+        Ok(report(WorkerExit::Code(0), events))
+    });
+    assert_eq!(code, 0);
+    let payload = payload_of(&env);
+    assert_eq!(payload.outcome, IndexOutcome::Published);
+    assert_eq!(payload.previous_generation, None);
+    assert_eq!(payload.mode, IndexMode::Fast);
+    assert_eq!(payload.files.scanned, 3);
+    assert_eq!(payload.files.failed, 1);
+    assert_eq!(env.read_status.generation, "g-new");
+    assert!(fixture.registered(), "exit 0 registers when enabled");
+}
+
+#[test]
+fn graphless_exit_2_is_nothing_to_do_and_registers() {
+    let fixture = Fixture::with_missing_worker();
+    let events = vec![WorkerEvent {
+        msg: "worker.nothing_to_do".to_owned(),
+        level: Level::Info,
+        fields: Map::from_iter([("files".to_owned(), json!(7))]),
+        raw: "{}".to_owned(),
+    }];
+    let (env, code) = graphless(&fixture, &IndexArgs::default(), |_, _| {
+        Ok(report(WorkerExit::Code(2), events))
+    });
+    assert_eq!(code, 2);
+    let payload = payload_of(&env);
+    assert_eq!(payload.outcome, IndexOutcome::NothingToDo);
+    assert_eq!(payload.files.scanned, 7);
+    assert!(fixture.registered(), "exit 2 registers when enabled");
+}
+
+#[test]
+fn graphless_exit_75_is_index_locked_with_retry_data() {
+    let fixture = Fixture::with_missing_worker();
+    let events = vec![WorkerEvent {
+        msg: "worker.locked".to_owned(),
+        level: Level::Warn,
+        fields: Map::from_iter([
+            ("pid".to_owned(), json!(4242)),
+            ("retryAfterMs".to_owned(), json!(1000)),
+        ]),
+        raw: "{}".to_owned(),
+    }];
+    let (env, code) = graphless(&fixture, &IndexArgs::default(), |_, _| {
+        Ok(report(WorkerExit::Code(75), events))
+    });
+    assert_eq!(code, 75);
+    let error = env.error.as_ref().expect("an error payload");
+    assert_eq!(error.code, ErrorCode::INDEX_LOCKED);
+    assert_eq!(error.retry_after_ms, Some(1000));
+    assert!(env.payload.is_none());
+    assert!(!fixture.registered(), "a lock never registers");
+}
+
+#[test]
+fn graphless_exit_1_reports_worker_code_and_reason_without_registering() {
+    let fixture = Fixture::with_missing_worker();
+    let events = vec![WorkerEvent {
+        msg: "worker.failed".to_owned(),
+        level: Level::Error,
+        fields: Map::from_iter([("reason".to_owned(), json!("parser crashed"))]),
+        raw: "{}".to_owned(),
+    }];
+    let (env, code) = graphless(&fixture, &IndexArgs::default(), |_, _| {
+        Ok(report(WorkerExit::Code(1), events))
+    });
+    assert_eq!(code, 1);
+    let error = env.error.as_ref().expect("an error payload");
+    assert_eq!(error.code, ErrorCode::INTERNAL);
+    assert!(
+        error.message.contains("parser crashed"),
+        "{}",
+        error.message
+    );
+    assert!(!fixture.registered());
+}
+
+#[test]
+fn graphless_signal_exit_is_code_1_and_names_the_signal() {
+    let fixture = Fixture::with_missing_worker();
+    let (env, code) = graphless(&fixture, &IndexArgs::default(), |_, _| {
+        Ok(report(WorkerExit::Signal(Some(9)), Vec::new()))
+    });
+    assert_eq!(code, 1);
+    let error = env.error.as_ref().expect("an error payload");
+    assert!(error.message.contains("signal 9"), "{}", error.message);
+    assert!(env.payload.is_none());
+}
+
+#[test]
+fn graphless_spawn_failure_is_code_1_and_names_the_command() {
+    let fixture = Fixture::with_missing_worker();
+    let (env, code) = run_without_graph(
+        &fixture.ctx.config,
+        &fixture.ctx.log,
+        clock,
+        &IndexArgs::default(),
+    );
+    assert_eq!(code, 1);
+    let error = env.error.as_ref().expect("an error payload");
+    assert!(
+        error.message.contains("missing-worker.sh"),
+        "{}",
+        error.message
+    );
+    assert!(!fixture.registered());
 }

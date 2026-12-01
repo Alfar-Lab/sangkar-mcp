@@ -96,6 +96,22 @@ first claimed), and `sangkar-mcp-linux-x64-gnu` answers 404. Those tags are hist
 is the number the last TypeScript build already spent, so the native release took `0.7.0-beta.1` and
 ships `0.7.0-beta.2` after the packaging change; a published number is never reused.
 
+## Breaking-release cutover and rollback
+
+The compact-output contract (`docs/my-product/TOOLS-SPEC.md` §0) removes legacy fields in one breaking
+release. No version number is fixed for it. The maintainer announces that release only after:
+
+- known clients have moved to the replacement fields (`coverage.unresolved_edges`, `totals`,
+  `incoming_edges_total`, `read_status.stale`), and
+- the contract checks in "Checks" below pass, including the golden suite.
+
+A correctness release (the stale-implies-`gte` and cold `status --json` exit fixes) ships on its own and
+does not wait for the cutover.
+
+**Rollback:** reinstall the last compatible release binary through the installer. The graph schema does
+not change, so no schema migration runs in either direction. Tags and publishing are separate steps, done
+by the maintainer.
+
 ## Checks
 
 Run from the repository root; `cargo` comes from rustup, and the workspace pins 1.100.0 in
