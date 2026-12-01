@@ -26,8 +26,9 @@ const HOSTILE_TOOL: &str = "</script><img onerror=\"alert('x')\">";
 const HOSTILE_ARG: &str = "<b>depth</b>";
 
 /// Panel order when the window contains every supported record kind.
-const POPULATED_ORDER: [&str; 10] = [
+const POPULATED_ORDER: [&str; 11] = [
     "header",
+    "execution-summary",
     "tools",
     "truncation",
     "relations",
@@ -297,7 +298,7 @@ fn render_body_is_the_panels_without_the_document() {
     let body = render_body(&fixture());
 
     assert!(
-        body.starts_with("<section id=\"tools\" class=\"panel\">"),
+        body.starts_with("<section id=\"execution-summary\" class=\"panel\">"),
         "the body opens on the first panel"
     );
     assert!(
@@ -333,7 +334,10 @@ fn an_execution_only_window_shows_records_without_legacy_metrics() {
     let data = aggregate_with_executions(&[], &[execution], 0, None);
     let page = render_html(&data, GENERATED_AT, None);
 
-    assert_eq!(panel_order(&page), ["header", "executions"]);
+    assert_eq!(
+        panel_order(&page),
+        ["header", "execution-summary", "executions"]
+    );
     assert!(panel(&page, "executions").contains("cli.&lt;search&gt;"));
     assert!(!page.contains("<dt>legacy calls</dt>"));
     assert!(!page.contains("<dt>legacy index runs</dt>"));
@@ -344,8 +348,70 @@ fn an_execution_only_window_shows_records_without_legacy_metrics() {
     let served = render_multi_page(&data, GENERATED_AT, None, &[section]);
     assert_eq!(
         panel_order(&served),
-        ["machine", "executions", "repo-1", "executions"]
+        [
+            "machine",
+            "execution-summary",
+            "executions",
+            "repo-1",
+            "execution-summary",
+            "executions"
+        ]
     );
+}
+
+#[test]
+fn execution_summary_groups_tools_and_reports_outcomes_and_latency() {
+    let base = fixture().executions.remove(0);
+    let executions: Vec<_> = [
+        ("mcp.status", "ok", 30),
+        ("mcp.<search>", "error", 144),
+        ("mcp.<search>", "not_found", 2),
+        ("mcp.<search>", "ok", 9),
+        ("mcp.<search>", "ok", 0),
+        ("mcp.status", "bootstrapping", 0),
+        ("cli.status", "ok", 4),
+    ]
+    .into_iter()
+    .map(|(function, status, duration_ms)| ExecutionRecord {
+        function: function.to_owned(),
+        status: status.to_owned(),
+        duration_ms,
+        ..base.clone()
+    })
+    .collect();
+    let data = aggregate_with_executions(&[], &executions, 0, None);
+    let page = render_html(&data, GENERATED_AT, None);
+    let summary = panel(&page, "execution-summary");
+
+    let headers = [
+        "Tool",
+        "Calls",
+        "ok",
+        "not_found",
+        "error",
+        "other",
+        "Median / max",
+    ]
+    .map(|label| format!("<th scope=\"col\">{label}</th>"))
+    .concat();
+    assert!(summary.contains(&headers));
+    let rows: Vec<_> = summary.split("<tr><th scope=\"row\">").skip(1).collect();
+    assert_eq!(rows.len(), 3);
+    for (row, (tool, counts, latency)) in rows.into_iter().zip([
+        ("mcp.&lt;search&gt;", [4, 2, 1, 1, 0], "5.5 / 144 ms"),
+        ("mcp.status", [2, 1, 0, 0, 1], "15 / 30 ms"),
+        ("cli.status", [1, 1, 0, 0, 0], "4 / 4 ms"),
+    ]) {
+        let cells = counts
+            .map(|count| format!("<td class=\"num\">{count}</td>"))
+            .concat();
+        assert!(
+            row.starts_with(&format!(
+                "{tool}</th>{cells}<td class=\"num\">{latency}</td></tr>"
+            )),
+            "{row}"
+        );
+    }
 }
 
 #[test]

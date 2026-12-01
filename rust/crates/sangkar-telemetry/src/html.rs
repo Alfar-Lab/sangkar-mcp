@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use sangkar_core::errors::ErrorCode;
 use sangkar_core::log;
 
+use crate::execution::ExecutionRecord;
 use crate::report::{
     ArgNameCount, Coverage, IndexRunRow, Relations, ReportData, SessionBreakdown, ToolStats,
     Totals, TrendPoint, TruncationSummary,
@@ -429,6 +430,74 @@ fn header_panel(totals: &Totals, window_label: &str, generated_at: &str) -> Stri
     )
 }
 
+#[derive(Default)]
+struct ExecutionSummary {
+    ok: usize,
+    not_found: usize,
+    error: usize,
+    other: usize,
+    durations: Vec<u64>,
+}
+
+fn execution_summary_panel(executions: &[ExecutionRecord]) -> String {
+    let mut by_tool = BTreeMap::<&str, ExecutionSummary>::new();
+    for entry in executions {
+        let tool = by_tool.entry(&entry.function).or_default();
+        match entry.status.as_str() {
+            "ok" => tool.ok += 1,
+            "not_found" => tool.not_found += 1,
+            "error" => tool.error += 1,
+            _ => tool.other += 1,
+        }
+        tool.durations.push(entry.duration_ms);
+    }
+    let mut tools: Vec<_> = by_tool.into_iter().collect();
+    // Stable sort keeps alphabetic tool order for equal call counts.
+    tools.sort_by_key(|(_, tool)| std::cmp::Reverse(tool.durations.len()));
+    let rows: Vec<_> = tools
+        .into_iter()
+        .map(|(name, mut tool)| {
+            tool.durations.sort_unstable();
+            let calls = tool.durations.len();
+            let low = tool.durations[(calls - 1) / 2];
+            let high = tool.durations[calls / 2];
+            let median = low.midpoint(high);
+            let half = if (high - low).is_multiple_of(2) {
+                ""
+            } else {
+                ".5"
+            };
+            let max = tool.durations[calls - 1];
+            row_of(&[
+                label_cell(&escape_html(name)),
+                num_cell(&calls.to_string()),
+                num_cell(&tool.ok.to_string()),
+                num_cell(&tool.not_found.to_string()),
+                num_cell(&tool.error.to_string()),
+                num_cell(&tool.other.to_string()),
+                num_cell(&format!("{median}{half} / {max} ms")),
+            ])
+        })
+        .collect();
+    panel_of(
+        "execution-summary",
+        "execution summary",
+        &table_of(
+            &[
+                "Tool",
+                "Calls",
+                "ok",
+                "not_found",
+                "error",
+                "other",
+                "Median / max",
+            ],
+            &rows,
+            "no execution records in this window",
+        ),
+    )
+}
+
 fn executions_panel(data: &ReportData) -> String {
     let rows = data
         .executions
@@ -727,6 +796,9 @@ pub fn render_body(data: &ReportData) -> String {
         return empty_panel();
     }
     let mut panels = Vec::new();
+    if !data.executions.is_empty() {
+        panels.push(execution_summary_panel(&data.executions));
+    }
     // Execution rows do not supply legacy metrics. A missing source is not a measured zero.
     if data.totals.calls > 0 {
         panels.extend([

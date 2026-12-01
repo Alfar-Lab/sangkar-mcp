@@ -25,7 +25,11 @@ available, otherwise `null`. `exit_message` is a fixed summary of the error code
 raw error text, queries, paths, or argument values. `duration_ms` is elapsed wall-clock time measured
 with a monotonic clock.
 
-Both `sangkar telemetry` and `--serve` display these fields in **Executions**. Older execution rows
+Both `sangkar telemetry` and `--serve` show an **Execution summary** above the detail panels.
+It groups execution records in the selected window by tool and lists call counts, outcome counts,
+and median / maximum duration in milliseconds. `other` counts statuses such as `bootstrapping`
+and `ambiguous`, without treating them as errors. Tools are sorted by call count, most first,
+then by name. The **Executions** panel displays the original fields. Older execution rows
 with `exit_code: null` or missing `error_code` and `exit_message` still read and display missing values
 as a dash. Execution rows count toward total records, not legacy calls, index runs, or sessions.
 The HTML omits legacy metric panels when their source record kind is missing. In particular,
