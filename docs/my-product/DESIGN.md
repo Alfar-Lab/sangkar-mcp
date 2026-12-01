@@ -192,16 +192,12 @@ Rules:
 
 ### 5.1 Consumer migration
 
-Historical aliases `read_status.decisive` and the static `next_tools` list are emitted until cutover, then
-removed. Freshness is read from `read_status.stale`; completeness from `coverage.complete`, `coverage.unresolved_edges`,
-`totals.total_relation` and `truncated`. A stale answer carries `total_relation: "gte"`. Field mappings,
-exit codes and the cutover and rollback procedure are in `TOOLS-SPEC.md` §0.
-
-**Breaking boundary.** The compact read-tool contract (`TOOLS-SPEC.md` §0.5) removes or renames fields only
-in the release after `0.7.0-beta.4`, announced by the maintainer; no version number is assigned here. Until
-then only the legacy common envelope fields (`read_status.decisive`, `next_tools`) stay emitted beside the
-replacements. Post-cutover examples and `index` `coverage: null` are in `TOOLS-SPEC.md` §0.3 and §8. Removed per-tool payload aliases are not kept beside their replacements in the compact implementation. Opt-ins are per tool (`status` `detail: "diagnostics"`, `search`
-`detail: "ranking"`); no global parameter is added.
+`0.8.0-beta.1` removes `read_status.decisive`, the static `next_tools` list, and duplicate per-tool
+fields. Freshness is read from `read_status.stale`; completeness from `coverage.complete`,
+`coverage.unresolved_edges`, `totals.total_relation` and `truncated`. A stale answer carries
+`total_relation: "gte"`. `index` reports `coverage: null`; ask `status` for graph coverage.
+Opt-ins are per tool (`status` `detail: "diagnostics"`, `search` `detail: "ranking"`). Field mappings,
+examples, exit codes and rollback are in `TOOLS-SPEC.md` §0 and §8.
 
 ---
 

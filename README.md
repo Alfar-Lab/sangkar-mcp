@@ -35,7 +35,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.7.0-beta.4` and `--version 0.7.0-beta.4` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.8.0-beta.1` and `--version 0.8.0-beta.1` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
@@ -59,7 +59,7 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.7.0-beta.4` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.8.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
 installer's `--version` flag; the CLI itself has six verbs and no flag that prints a version.
 
@@ -92,10 +92,9 @@ sangkar index      # index the tree into <repo>/.sangkar/graph.db
 sangkar status     # the envelope as TOON; --json prints the same envelope as JSON
 ```
 
-Until it has published once there is no store to answer from, so every other command answers
-`bootstrapping` and exits 1. `status` is the exception: it prints the one bare line naming the missing
-database — `no index at <dataDir>/graph.db yet`, the same bare line whether or not `--json` is given —
-and exits 0, because "no index yet" is the fact it exists to report and there is no envelope to render.
+Until the graph exists, read tools return a `bootstrapping` envelope and exit 1. For human use,
+`sangkar status` instead prints `no index at <dataDir>/graph.db yet` and exits 0. Use
+`sangkar status --json` for the `bootstrapping` envelope and exit 1.
 
 The repository is found by walking up from the current directory: the nearest ancestor holding
 `.sangkar`, else the nearest holding `.git`, else the current directory itself. `--repo-root` states
@@ -136,7 +135,7 @@ And, per tree:
 The data dir carries its own `.gitignore` holding one `*`, so git ignores everything inside without
 the repository's tracked `.gitignore` being edited, and `.sangkar` is excluded from discovery the way
 `.git` is — otherwise each index would index the previous database. One database belongs to one
-working tree, including a linked `git worktree`, reported at `status.payload.project.db_path`; a data
+working tree, including a linked `git worktree`, reported at `payload.graph.db_path` in `sangkar status --detail diagnostics`; a data
 dir holding an index of a different tree is refused with `wrong_project_db`, so a mis-pointed
 override is an error, not a quietly wrong answer.
 
@@ -176,7 +175,7 @@ A repository's own `<repo>/.sangkar/config.json` overrides these three keys for 
 `watch`, `watch_interval`, `telemetry` — and `sangkar repo config <path>` writes it. A missing or
 malformed key takes the machine value, never a silently invented one; a tree with no file at all is
 the normal state and falls back without a word, and `status` reports which file it read as
-`payload.config.source` (`project` or `global`). Precedence, widest override first: command-line
+`payload.config.source` (`project` or `global`) when asked for `--detail diagnostics`. Precedence, widest override first: command-line
 flag, then environment variable, then this file, then the built-in default.
 
 ### Environment
@@ -213,17 +212,23 @@ event. The text part of a `tools/call` result is the same envelope the CLI print
 
 | Tool | What it answers |
 |---|---|
-| `status` | The generation being served, how stale the tree is, per-path coverage and the language census. Call it before saying something does not exist. |
+| `status` | The generation being served, how stale the tree is, and per-path coverage. Use `detail: "diagnostics"` for the language census and other diagnostics. Call it before saying something does not exist. |
 | `summary` | The situation in a few hundred tokens: the working-tree diff (default), the whole repo, or one area, with risk, blast radius and test gaps. |
 | `trace` | Callers, callees, implementers, importers and tests for one query, grouped by edge and tier; several matches come back as candidates, not a guess. |
-| `search` | Symbols by keyword (BM25) with file:line and in/out degree — locations and shape, not source. |
+| `search` | Symbols by keyword (BM25) with file and line ranges. Use `detail: "ranking"` for scores and in/out degrees. |
 | `impact` | What a change set reaches: dependents, affected entry points, the tests that cover them, and a risk score; defaults to the working-tree diff. |
 | `expand` | More detail for one item from an earlier answer — `members`, `edges`, short `source`, or `coverage`. |
 | `index` | Force a full or fast re-index, or repair a graph the daemon could not fix. Not for normal use. |
 
 Every answer has the same shape — `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
-`truncation_reason`, `next`, `next_tools`, then the tool's `payload` — so a client that has read one tool
-knows where every field of the next one sits, whichever encoding delivered it.
+`truncation_reason`, `next`, then the tool's `payload`. `index` has `coverage: null`; find run counts in
+`payload.files` and use `status` for graph coverage.
+
+**Breaking change in `0.8.0-beta.1`:** CLI and MCP no longer emit `read_status.decisive`, `next_tools`,
+or duplicate per-tool fields. Use `read_status.stale` for freshness and `coverage`, `totals`, and
+`truncated` for completeness. Use the embedded instructions for tool routing. See the
+[client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover)
+for field mappings and rollback, and the [changelog](CHANGELOG.md) for the full release notes.
 
 Registered names are exactly these seven, in this order: no `_tool` suffix, no aliases, no eighth name.
 Six take an optional `budget` in tokens, defaulted per tool (`status` 800, `summary` 1200, `trace`
@@ -301,7 +306,7 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
 | `sangkar repo add .` / `sangkar daemon start` | Register this tree, then start the daemon that watches it. |
 | `sangkar trace --help` | `trace`'s own usage, exit 0. |
 
-- Every tool answer is one envelope — the same nine metadata fields plus `payload` — delivered as
+- Every tool answer is one envelope — the same eight metadata fields plus `payload` — delivered as
   [TOON](https://toonformat.dev), the token-oriented spelling of the same JSON data; `--json` prints
   that envelope as one line of JSON instead. Field names and their meaning are identical in both
   renderings, and `status` renders like every other tool.
@@ -311,8 +316,8 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
   accepted and ignored, never refused, on either side of the name (`--json status` and `repo add .
   --json` both run); a value flag with no value is still a usage error, exit 2, answered with that
   command's usage block. What each command does with them: a tool honours all four; `repo` changes
-  only `list`, so `--json repo list` and `repo list --json` are the same JSON document; `telemetry`,
-  `index` and `worker` honour the two path flags and ignore `--json`; `daemon` ignores all three.
+  only `list`, so `--json repo list` and `repo list --json` are the same JSON document; `telemetry`
+  and `worker` honour the two path flags and ignore `--json`; `daemon` ignores all three.
   With no command name at all, `sangkar --repo-root <path>` is the MCP server, because `mcp` is the
   default — and `--repo-root` takes the token after it as its value, so `sangkar --repo-root status`
   serves the tree named `status` rather than reporting a status.
@@ -320,8 +325,8 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
   for a run that has no terminal to ask on.
 - `--help` exits 0 with that tool's usage block, or, on a verb, the verb's own usage line — `sangkar
   daemon --help`, `sangkar repo --help`, and so on — answered before any argument is checked.
-- `sangkar index` streams progress as JSON log lines on stderr and exits 0 once it publishes. Nothing
-  else reaches stdout.
+- `sangkar index` streams progress as JSON log lines on stderr and exits 0 once it publishes. It
+  normally leaves stdout empty; `sangkar index --json` prints one run envelope there.
 - Exit codes, from the envelope's status: `0` for `ok`, `ambiguous` and `not_found` — a negative
   answer is still an answer — `1` for `error` and `bootstrapping`, `2` for a usage refusal. `sangkar
   index` has two of its own, because it is the worker rather than a tool call: `2` when nothing

@@ -12,16 +12,14 @@ shapes and magnitudes are plausible rather than invented from nothing. Two rules
 
 - every field shown is required by the envelope unless marked "when truncated" / "when ambiguous";
 - no field is ever omitted silently — absence of a list means the list is empty, not unknown.
-- the JSON in §1.1, §2–§7 and §8 shows the post-cutover shape: no `read_status.decisive`, no top-level `next_tools`, and `index` `coverage` is `null`. Those aliases are still emitted until cutover (§0.2); they are historical, not part of the final contract.
+- the JSON in §1.1, §2–§7 and §8 shows the post-cutover shape: no `read_status.decisive`, no top-level `next_tools`, and `index` `coverage` is `null`. Those aliases are historical and are not emitted in `0.8.0-beta.1` (§0.2).
 
 ---
 
 ## 0. Consumer migration: compact output cutover
 
-This section is the migration path for clients. It describes the corrected contract and what is
-deprecated. Nothing here sets a release version: the breaking cutover is announced by the maintainer
-once known clients have migrated and the contract checks pass (`docs/maintainers.md`, "Breaking-release
-cutover and rollback"). A correctness release ships independently of that cutover.
+This section is the migration path from `0.7.0-beta.4` to the compact output contract in
+`0.8.0-beta.1`. See the [changelog](../../CHANGELOG.md) for release notes.
 
 ### 0.1 Phase_0 contract (target behaviour)
 
@@ -42,12 +40,9 @@ cutover and rollback"). A correctness release ships independently of that cutove
 Old meaning of `decisive`: `false` exactly when `stale` is `true`. Its replacement carries the same
 information with no second authority, so consumers must not read `decisive` as completeness.
 
-### 0.3 Future aliases and diagnostics (documented, not existing)
+### 0.3 Payload field mappings and diagnostics
 
-These mappings describe the post-cutover shape. Field spellings are the ones in the current code.
-None of these keys is removed by phase_0.
-
-| Current field | After cutover |
+| Previous field | `0.8.0-beta.1` contract |
 |---|---|
 | `status` `project.db_path` | removed from the default payload; `graph.db_path` is opt-in through `detail` |
 | `status` `graph.size_bytes`, `config.source`, path SHA-256, language test census, unresolved bucket breakdown | moved to `detail diagnostics` |
@@ -92,18 +87,10 @@ Raw worker exit codes are preserved, including any arbitrary nonzero code the wo
 
 ### 0.4 Cutover and rollback
 
-- **Cutover:** the maintainer announces the breaking release after known clients have moved to the
-  replacement fields and the contract checks in `docs/maintainers.md` pass. No version number is fixed here.
-- **Explicit notice:** the breaking release notes say it is breaking and name each removed key (`read_status.decisive`, top-level `next_tools`, the §0.3 aliases) and each `null` change (`index` `coverage`).
-- **Wire status:** the post-cutover shape in §0.3 and §8 is the current working-tree contract. No release carries it yet; the next release is the breaking one.
-- **Rollback:** reinstall the last compatible release binary (`0.7.0-beta.4` today, the release before the compact output commit: run the installer with `--version 0.7.0-beta.4`). The graph schema is unchanged, so no schema
-  migration is needed.
-- Removed fields are not promised to stay compatible after the cutover.
-- **Breaking boundary:** the removals and renames in §0.3 and §0.5 are breaking changes and ship only in the
-  release after `0.7.0-beta.4` that the maintainer announces. No version number is assigned here. Until that
-  release, only the legacy common envelope fields (`read_status.decisive`, `next_tools`) stay emitted alongside
-  the replacements. Removed per-tool payload aliases are not kept beside their replacements in the compact
-  implementation.
+- **Cutover:** `0.8.0-beta.1` removes the common envelope aliases in §0.2 and changes the payload fields
+  in §0.3 and §0.5 on both CLI and MCP. Removed fields are not emitted alongside their replacements.
+- **Rollback:** run the installer with `--version 0.7.0-beta.4` for the previous wire contract. The graph
+  schema is unchanged; no migration is needed.
 
 ### 0.5 Compact read-tool contract (six read tools)
 
@@ -133,8 +120,7 @@ cursor, so `diagnostics` needs no cursor rule.
 `coverage.complete: false` unless every condition in §6 of `DESIGN.md` holds. Absence is claimed only by the
 `eq` rule, never by an empty list.
 
-While the legacy common envelope remains, its fields in §0.2 are still emitted. Per-tool payload aliases
-named in §0.3 (for example `payload.unresolved.total`, `dependents_total`, `project.db_path`) are not emitted
+Neither the legacy envelope aliases in §0.2 nor the retired per-tool fields in §0.3 are emitted
 alongside their replacements.
 
 ---

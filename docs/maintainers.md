@@ -98,15 +98,12 @@ ships `0.7.0-beta.2` after the packaging change; a published number is never reu
 
 ## Breaking-release cutover and rollback
 
-The compact-output contract (`docs/my-product/TOOLS-SPEC.md` §0) removes legacy fields in one breaking
-release. No version number is fixed for it. The maintainer announces that release only after:
+`0.8.0-beta.1` cuts over to the compact-output contract (`docs/my-product/TOOLS-SPEC.md` §0)
+and removes legacy fields. The maintainer announces the release only after:
 
 - known clients have moved to the replacement fields (`coverage.unresolved_edges`, `totals`,
   `incoming_edges_total`, `read_status.stale`), and
 - the contract checks in "Checks" below pass, including the golden suite.
-
-A correctness release (the stale-implies-`gte` and cold `status --json` exit fixes) ships on its own and
-does not wait for the cutover.
 
 ### Cutover checklist
 

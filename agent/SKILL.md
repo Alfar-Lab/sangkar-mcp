@@ -37,22 +37,21 @@ carries risk, blast radius, and missing tests at once, which is usually the whol
 
 Every answer has the same nine fields, delivered as TOON: a bare key and its value per line, nested
 objects indented under their key instead of wrapped in braces, and a list as `key[N]{field,field}:`
-followed by one row per item. The order below is the order they arrive in. Read them in this order,
-because each one can invalidate a conclusion drawn from `payload`:
+followed by one row per item. Read these fields before drawing a conclusion from `payload`:
 
 1. `status`: `ok` | `ambiguous` | `not_found` | `error` | `bootstrapping`. `error` and
    `bootstrapping` carry `error{code, message, hint, retryable, retry_after_ms}`.
-2. `coverage.complete`: if `false`, something was skipped (`coverage.skipped`, `coverage.failed`,
-   `coverage.not_indexed[].reason`), so the graph is honest but partial.
+2. `coverage.complete`: if `false`, the graph cannot support a completeness claim. Inspect
+   `coverage.skipped`, `coverage.failed`, `coverage.not_indexed[].reason`, and `coverage.unresolved_edges`.
+   `index` has `coverage: null`; ask `status` for graph coverage.
 3. `totals.total_relation`: `"eq"` is an exact count and `"gte"` a lower bound. See below.
 4. `truncated` / `truncation_reason`: `budget` | `item_cap` | `depth` | `page`. `depth` means the
    walk stopped at the depth you asked for. It is not the end of the list.
 5. `next`: `null`, or a cursor that continues *this same call*. Pass it back as `cursor`, unchanged.
-6. `read_status`: `generation`, `indexed_at`, `stale`, `stale_reason`, `decisive`. A stale or
-   non-decisive generation is a reason to re-ask later, not to state a fact now: the daemon brings
-   the graph current, and re-calling is how you wait for that.
-7. `next_tools`: the tools worth calling next, already filtered for this answer. Prefer it over
-   guessing.
+6. `read_status`: `generation`, `indexed_at`, `stale`, and optional `stale_reason` and
+   `stale_checked_at`. A stale generation cannot establish an exact count. Re-ask once the daemon
+   refreshes the graph. Use result-specific `suggested_next` or `next_call` where offered, or the
+   tool table above.
 
 ## Absence: `eq` is a claim, `gte` is a lower bound
 
@@ -95,8 +94,8 @@ Every tool ships a budget sized for its own job (`status` 800, `summary` 1200, `
   `out`), `kinds` to break a name collision across kinds, `path` (repo-relative prefix), `depth`
   1-4 (default 2), `unresolved` to list one unresolved bucket, `cursor`.
 - `search`: `query`, `kind` (`function`, `method`, `class`, `file`, `decorator`), `path`,
-  `budget`, `cursor`. It returns declarations with `file:line` and in/out degree, ranked by
-  keyword; `payload.mode` says `bm25` in this release, so expect keyword order.
+  `budget`, `cursor`. It returns declarations with file and line ranges, ranked by keyword
+  (`payload.mode: "bm25"`). Use `detail: "ranking"` for score and in/out degree.
 - `impact`: `paths` (omit it and the change set is the working-tree diff), `base`, `depth` 1-4
   (default 2), `budget`, `cursor`. Each node carries `hop` and `via`, entry points are flagged, and
   impacted nodes are marked tested or not. A `test_gaps` entry is a pointer, not a verdict.
@@ -104,8 +103,9 @@ Every tool ships a budget sized for its own job (`status` 800, `summary` 1200, `
   `outline`; `outline` is the one value never inferred, ask for it by name), `path`, `range`
   (`[from, to]`, 1-based and inclusive, narrows `source` only and is clamped to the node),
   `budget`.
-- `status`: `paths` (default: the whole repository), `budget`. Cheap and idempotent: call it
-  freely, and poll it while `bootstrapping` tells you to wait `retry_after_ms`.
+- `status`: `paths` (default: the whole repository), `budget`, `detail: "diagnostics"` for
+  database path and other diagnostic fields. Call it freely, and poll it while `bootstrapping`
+  tells you to wait `retry_after_ms`.
 - `index`: `force`, `mode` (`full`, `fast`), `register` (default `true`: the tree joins the
   registry, so the daemon watches it). Only when `status` reports a broken or unbuildable graph. A
   rebuild is a repair.
@@ -114,8 +114,8 @@ Every tool ships a budget sized for its own job (`status` 800, `summary` 1200, `
 
 `trace` and `expand` answer `status: "ambiguous"` with the candidates instead of picking one. Do
 not retry with the same string. Narrow with `kinds` (which kind of symbol) or `path` (which subtree),
-then call again. `search` first is usually cheaper than guessing: it ranks declarations and shows
-degree, which is what decides between two same-named functions.
+then call again. `search` first is usually cheaper than guessing: it ranks declarations.
+Use `detail: "ranking"` if degree helps distinguish same-named functions.
 
 ## Do not
 
