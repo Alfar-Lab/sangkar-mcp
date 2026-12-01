@@ -33,7 +33,6 @@ use sangkar_core::config::load_config;
 use sangkar_core::cursor::Cursor;
 use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry};
 use sangkar_core::errors::AppError;
-use sangkar_core::instructions::next_tools_for;
 use sangkar_domain::diff::sha256_hex;
 use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
@@ -753,18 +752,21 @@ fn symbol_ids(envelope: &Envelope<Value>) -> Vec<i64> {
         .collect()
 }
 
-/// The envelope as the capture recorded it: with the root's routing promise in `next_tools` and
-/// without `read_status.decisive`, the two fields a composition root sets and a handler may not.
+/// The envelope as the capture recorded it: without the static `next_tools` and without
+/// `read_status.decisive`, the two fields a composition root sets and a handler may not compare.
 fn as_captured(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
-    value["next_tools"] = serde_json::json!(next_tools_for(NAME));
+    value
+        .as_object_mut()
+        .expect("an envelope object")
+        .shift_remove("next_tools");
     if let Some(status) = value["read_status"].as_object_mut() {
         status.remove("decisive");
     }
     value
 }
 
-/// The same two transformations on the captured side, so the comparison is apples to apples.
+/// The same projection on the captured side, so the comparison is apples to apples.
 fn golden_as_captured(mut captured: Value) -> Value {
     if let Some(status) = captured["read_status"].as_object_mut() {
         status.remove("decisive");

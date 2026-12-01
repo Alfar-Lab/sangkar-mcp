@@ -272,6 +272,20 @@ fn recorded() -> (Vec<Value>, Map<String, Value>) {
     (sent, tc_only)
 }
 
+/// A recorded TOON envelope with the two aliases the wire withdraws removed: `read_status.decisive`
+/// and the top-level `next_tools`. `shift_remove` keeps every other key where the recording put it,
+/// and the reserialised text is compared byte for byte with what this surface writes.
+fn recorded_without_aliases(text: &str) -> String {
+    let mut envelope: Value = serde_toon::from_str(text).expect("a recorded TOON envelope");
+    if let Value::Object(fields) = &mut envelope {
+        fields.shift_remove("next_tools");
+        if let Some(Value::Object(read_status)) = fields.get_mut("read_status") {
+            read_status.shift_remove("decisive");
+        }
+    }
+    serde_toon::to_string(&envelope).expect("the envelope reserialises")
+}
+
 /// The recorded session as the bytes a client writes: one frame per line, in the recorded order.
 fn recorded_stdin(sent: &[Value]) -> String {
     let mut stdin = String::new();
@@ -385,8 +399,9 @@ fn the_handshake_reports_this_process_and_the_published_guide() {
     );
     // The guide, byte for byte: the only long string this surface publishes.
     assert_eq!(
-        ours["instructions"], theirs["instructions"],
-        "the instructions text differs from the recorded one"
+        ours["instructions"],
+        Value::from(sangkar_core::instructions::INSTRUCTIONS_TEXT.trim_end()),
+        "the instructions text differs from the published guide"
     );
 }
 
@@ -476,9 +491,11 @@ fn an_invalid_argument_is_the_recorded_in_band_error_envelope() {
     );
     assert_eq!(
         text,
-        recorded["4"]["result"]["content"][0]["text"]
-            .as_str()
-            .expect("the recorded text"),
+        recorded_without_aliases(
+            recorded["4"]["result"]["content"][0]["text"]
+                .as_str()
+                .expect("the recorded text"),
+        ),
         "the refusal's envelope differs from the recorded one"
     );
     assert!(text.contains("code: internal"));
@@ -504,10 +521,12 @@ fn an_absent_graph_is_a_bootstrapping_envelope_in_band() {
     let text = result["content"][0]["text"]
         .as_str()
         .expect("the text block");
-    let recorded = recorded["3"]["result"]["content"][0]["text"]
-        .as_str()
-        .expect("the recorded text");
-    let recorded = machine.recorded_text(recorded);
+    let recorded = recorded_without_aliases(
+        recorded["3"]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("the recorded text"),
+    );
+    let recorded = machine.recorded_text(&recorded);
 
     // The envelope up to its `error` object is byte-identical, which is the part this surface
     // builds. The error block carries the same three-plus-one lines in a different order here,
@@ -559,14 +578,9 @@ fn an_unknown_tool_is_an_error_envelope_that_names_the_surface() {
     assert_eq!(envelope["status"], "error");
     assert_eq!(envelope["error"]["code"], "not_found");
     assert_eq!(envelope["read_status"]["stale"], Value::Bool(true));
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+    assert!(envelope["read_status"].get("decisive").is_none());
     assert_eq!(envelope["coverage"]["complete"], Value::Bool(false));
-    assert!(
-        envelope["next_tools"]
-            .as_array()
-            .expect("a list")
-            .is_empty()
-    );
+    assert!(envelope.get("next_tools").is_none());
     let hint = envelope["error"]["hint"].as_str().expect("the hint");
     for tool in &TOOLS {
         assert!(
@@ -609,8 +623,8 @@ fn a_refused_cursor_is_the_handlers_own_envelope() {
     // The handler answered, so the envelope carries the graph it read and the route's own promise.
     assert_eq!(envelope["read_status"]["generation"], "g-cursor01");
     assert_eq!(envelope["read_status"]["stale"], Value::Bool(false));
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(true));
-    assert_eq!(envelope["next_tools"], serde_json::json!(["expand"]));
+    assert!(envelope["read_status"].get("decisive").is_none());
+    assert!(envelope.get("next_tools").is_none());
 }
 
 #[test]
@@ -653,6 +667,149 @@ fn the_answer_is_toon_by_default_and_json_with_the_global() {
         !json_text.ends_with('\n'),
         "an MCP text block carries no trailing newline"
     );
+}
+
+/// One `tools/call` frame, after the initialize frame every session in this file sends first.
+fn tool_call(id: u64, name: &str, arguments: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+    )
+}
+
+/// The stdin of a session: initialize, then each call in order, one frame per line.
+fn session_frames(calls: &[String]) -> String {
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcp-surface-test","version":"1.0.0"}}}"#;
+    let mut stdin = format!("{initialize}\n");
+    for call in calls {
+        stdin.push_str(call);
+        stdin.push('\n');
+    }
+    stdin
+}
+
+/// An envelope with the per-process values removed: `read_status.stale_checked_at` is the wall clock
+/// of the call, and the `health` counters are this process's own timings and cache, so two sessions
+/// over one graph never carry the same values for them.
+fn without_clock(mut envelope: Value) -> Value {
+    if let Some(Value::Object(read_status)) = envelope.get_mut("read_status") {
+        read_status.shift_remove("stale_checked_at");
+    }
+    if let Some(Value::Object(health)) = envelope.pointer_mut("/payload/health") {
+        health.shift_remove("last_publish_ms");
+        health.shift_remove("statement_cache_entries");
+    }
+    envelope
+}
+
+/// The text block of one answer, the form a client parses.
+fn text_of(answer: &Value) -> String {
+    answer["result"]["content"][0]["text"]
+        .as_str()
+        .expect("the text block")
+        .to_owned()
+}
+
+/// Indexes `machine.tree` through the real binary as JSON and returns the one envelope line.
+fn index_tree(machine: &Machine) -> Value {
+    fs::create_dir_all(machine.tree.join("src")).expect("create the source dir");
+    fs::write(
+        machine.tree.join("src").join("lib.rs"),
+        "pub fn alpha(x: u32) -> u32 {\n    beta(x)\n}\n\npub fn beta(x: u32) -> u32 {\n    x + 1\n}\n",
+    )
+    .expect("write the source");
+    let indexed = Command::new(SANGGAR)
+        .args(["index", "--yes", "--json"])
+        .args(machine.globals())
+        .env_clear()
+        .env("SANGKAR_HOME", machine.home())
+        .env("HOME", machine.home())
+        .output()
+        .expect("run index");
+    assert!(indexed.status.success(), "index failed");
+    let stdout = String::from_utf8(indexed.stdout).expect("UTF-8 stdout");
+    serde_json::from_str(stdout.trim_end()).expect("one JSON envelope line")
+}
+
+#[test]
+fn index_publishes_with_coverage_null_on_the_wire() {
+    let machine = Machine::new("index-coverage");
+    let indexed = index_tree(&machine);
+    assert_eq!(indexed["status"], "ok");
+    assert_eq!(
+        indexed["coverage"],
+        Value::Null,
+        "index makes no coverage claim"
+    );
+    assert!(indexed.get("next_tools").is_none());
+    assert!(indexed["read_status"].get("decisive").is_none());
+}
+
+#[test]
+fn toon_and_json_decode_to_one_envelope_on_one_graph_with_no_aliases() {
+    let machine = Machine::new("toon-json");
+    index_tree(&machine);
+    let calls = [
+        tool_call(2, "status", "{}"),
+        tool_call(3, "status", r#"{"detail":"diagnostics"}"#),
+        tool_call(4, "search", r#"{"query":"alpha"}"#),
+        tool_call(5, "search", r#"{"query":"alpha","detail":"ranking"}"#),
+    ];
+    let stdin = session_frames(&calls);
+    let toon = machine.session(&[], &stdin);
+    let json = machine.session(&["--json"], &stdin);
+
+    for id in [2, 3, 4, 5] {
+        let parsed = without_clock(serde_json::from_str(&text_of(&json.answer(id))).expect("JSON"));
+        let decoded =
+            without_clock(serde_toon::decode_to_value(&text_of(&toon.answer(id))).expect("TOON"));
+        assert_eq!(
+            decoded, parsed,
+            "answer {id}: TOON and JSON decode differently"
+        );
+        assert!(
+            parsed["read_status"].get("decisive").is_none(),
+            "answer {id}"
+        );
+        assert!(parsed.get("next_tools").is_none(), "answer {id}");
+    }
+
+    // Diagnostics: the extra blocks appear only under `detail: diagnostics`, on both surfaces.
+    let compact: Value = serde_json::from_str(&text_of(&json.answer(2))).expect("JSON");
+    assert!(compact["payload"]["graph"].get("size_bytes").is_none());
+    assert!(compact["payload"].get("languages").is_none());
+    let diagnostics = serde_toon::decode_to_value(&text_of(&toon.answer(3))).expect("TOON");
+    assert!(diagnostics["payload"]["graph"]["size_bytes"].is_number());
+    assert!(diagnostics["payload"]["languages"].is_array());
+
+    // Ranking: `score` and `degree` appear only under `detail: ranking`, and the hits are real.
+    let plain: Value = serde_json::from_str(&text_of(&json.answer(4))).expect("JSON");
+    let ranked: Value = serde_json::from_str(&text_of(&json.answer(5))).expect("JSON");
+    let ranked_toon = serde_toon::decode_to_value(&text_of(&toon.answer(5))).expect("TOON");
+    let first = &plain["payload"]["results"][0];
+    assert!(first.is_object(), "the search found the alpha fixture");
+    assert!(first.get("score").is_none() && first.get("degree").is_none());
+    assert!(ranked["payload"]["results"][0]["score"].is_number());
+    assert!(ranked["payload"]["results"][0]["degree"].is_object());
+    assert_eq!(
+        ranked_toon, ranked,
+        "ranking decodes equal on both surfaces"
+    );
+}
+
+#[test]
+fn an_empty_graph_answers_bootstrapping_with_no_aliases_on_both_surfaces() {
+    let machine = Machine::new("empty-both");
+    let stdin = session_frames(&[tool_call(2, "status", "{}")]);
+    let toon = machine.session(&[], &stdin);
+    let json = machine.session(&["--json"], &stdin);
+    let parsed: Value = serde_json::from_str(&text_of(&json.answer(2))).expect("JSON");
+    let decoded = serde_toon::decode_to_value(&text_of(&toon.answer(2))).expect("TOON");
+    assert_eq!(decoded, parsed);
+    assert_eq!(parsed["status"], "bootstrapping");
+    assert_eq!(parsed["read_status"]["stale"], Value::Bool(true));
+    assert_eq!(parsed["coverage"]["complete"], Value::Bool(false));
+    assert!(parsed["read_status"].get("decisive").is_none());
+    assert!(parsed.get("next_tools").is_none());
 }
 
 // -------------------------------------------------------------------------------------------
@@ -789,14 +946,10 @@ fn a_panicking_handler_answers_internal_and_the_surface_keeps_answering() {
         envelope["read_status"]["stale_reason"],
         "the call failed before the graph answered"
     );
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+    assert!(envelope["read_status"].get("decisive").is_none());
     assert_eq!(envelope["coverage"]["complete"], Value::Bool(false));
     assert_eq!(envelope["read_status"]["generation"], "g-panic001");
-    assert_eq!(
-        envelope["next_tools"],
-        serde_json::json!(["summary", "search"]),
-        "the routing table, not the handler's guess"
-    );
+    assert!(envelope.get("next_tools").is_none());
 
     // The session is not poisoned by the panic: a second panicking call is caught the same way,
     // which also proves the hook the catcher installed was put back (the second call would
@@ -1038,11 +1191,11 @@ fn a_moved_recorded_root_is_served_with_root_mismatch_and_a_gte_total() {
     );
     assert_eq!(search["read_status"]["stale"], Value::Bool(true));
     assert_eq!(search["read_status"]["stale_reason"], "root_mismatch");
-    assert_eq!(search["read_status"]["decisive"], Value::Bool(false));
+    assert!(search["read_status"].get("decisive").is_none());
     assert_eq!(search["totals"]["total_relation"], "gte");
     let status = envelope_of(&surface.call("status", None));
     assert_eq!(status["read_status"]["stale_reason"], "root_mismatch");
-    assert_eq!(status["read_status"]["decisive"], Value::Bool(false));
+    assert!(status["read_status"].get("decisive").is_none());
 }
 
 #[test]
@@ -1093,9 +1246,60 @@ fn a_canonically_equal_recorded_root_is_fresh_and_keeps_an_exact_total() {
             .get("stale_reason")
             .is_none_or(Value::is_null)
     );
-    assert_eq!(trace["read_status"]["decisive"], Value::Bool(true));
+    assert!(trace["read_status"].get("decisive").is_none());
     assert_eq!(trace["coverage"]["complete"], Value::Bool(true));
     assert_eq!(trace["totals"]["total_relation"], "eq");
+}
+
+/// A published graph with no hit answers an exact zero (`eq`) on a complete scope.
+#[test]
+fn a_complete_scope_with_no_hit_is_an_exact_zero() {
+    let machine = Machine::new("exact-zero");
+    index_tree(&machine);
+    let surface = surface_of(&machine, &TOOLS);
+    let mut scoped = query("nosuchsymbol");
+    scoped.insert("path".to_owned(), Value::from("src"));
+    let empty = envelope_of(&surface.call("search", Some(&scoped)));
+    assert_eq!(
+        empty["status"], "not_found",
+        "a published graph with no hit: {empty}"
+    );
+    assert_eq!(empty["payload"]["results"], Value::Array(Vec::new()));
+    assert_eq!(empty["coverage"]["complete"], Value::Bool(true));
+    assert_eq!(empty["read_status"]["stale"], Value::Bool(false));
+    assert_eq!(
+        empty["totals"]["total_relation"], "eq",
+        "an exact zero: {empty}"
+    );
+}
+
+/// An unsupported file the repo-wide scope skipped makes a fresh answer incomplete, so its total is
+/// a lower bound (`gte`), not an exact zero. The scope that never reaches the file stays `eq`.
+#[test]
+fn an_unsupported_file_makes_the_whole_graph_a_lower_bound_and_leaves_a_clean_scope_exact() {
+    let machine = Machine::new("partial-zero");
+    // `notes.txt` has no grammar, so the indexer records it as skipped.
+    fs::write(machine.tree.join("notes.txt"), "not source\n").expect("write the note");
+    index_tree(&machine);
+    let surface = surface_of(&machine, &TOOLS);
+
+    let mut scoped = query("nosuchsymbol");
+    scoped.insert("path".to_owned(), Value::from("src"));
+    let scoped = envelope_of(&surface.call("search", Some(&scoped)));
+    assert_eq!(scoped["coverage"]["complete"], Value::Bool(true));
+    assert_eq!(scoped["totals"]["total_relation"], "eq", "{scoped}");
+
+    // `status` with no path is the whole graph, so the skipped file is in its scope and named.
+    let whole = envelope_of(&surface.call("status", None));
+    assert_eq!(whole["read_status"]["stale"], Value::Bool(false));
+    assert_eq!(whole["coverage"]["complete"], Value::Bool(false));
+    assert!(
+        whole["coverage"]["not_indexed"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["path"] == "notes.txt")),
+        "the skipped file is named: {whole}"
+    );
+    assert_eq!(whole["totals"]["total_relation"], "gte", "{whole}");
 }
 
 /// A `tools/call` argument object carrying one `query`.

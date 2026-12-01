@@ -2100,9 +2100,13 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
     assert_eq!(envelope.summary, expected["summary"]);
     assert_eq!(envelope.next_tools, vec!["expand".to_owned()]);
 
-    // Everything else the capture pins, except `read_status.decisive`: the composition root sets that
-    // field, and a handler may not claim the answer is the one that should end a search.
+    // Everything else the capture pins, except the composition root's `next_tools` and
+    // `read_status.decisive`: a handler may not claim the answer is the one that should end a search.
     let mut served = serde_json::to_value(&envelope).expect("the envelope is JSON");
+    served
+        .as_object_mut()
+        .expect("an envelope object")
+        .shift_remove("next_tools");
     served["read_status"]
         .as_object_mut()
         .expect("a read_status object")
@@ -2114,7 +2118,7 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         .remove("decisive");
     assert_eq!(
         served, wanted,
-        "the served envelope is the golden's, minus the root-owned `read_status.decisive`"
+        "the served envelope is the golden's, minus the root-owned `next_tools` and `read_status.decisive`"
     );
 
     // The golden token verifies under the same key and call, and resumes after five of sixteen.

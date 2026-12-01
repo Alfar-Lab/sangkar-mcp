@@ -1,0 +1,10 @@
+{
+  "args": [
+    "--json",
+    "--mode",
+    "fast",
+    "--no-register"
+  ],
+  "stdout": "{\"status\":\"ok\",\"summary\":\"Fast index published: 15 file(s) parsed, 0 failed, 110 edge(s) in 0.1s.\",\"read_status\":{\"generation\":\"g-6a2395\",\"indexed_at\":\"2026-12-01T07:52:13.353Z\",\"stale\":false,\"stale_checked_at\":\"2026-12-01T07:52:13.353Z\"},\"coverage\":null,\"totals\":{\"total_relation\":\"gte\"},\"truncated\":false,\"truncation_reason\":null,\"next\":null,\"payload\":{\"mode\":\"fast\",\"duration_ms\":60,\"files\":{\"scanned\":15,\"parsed\":15,\"failed\":0},\"outcome\":\"published\"}}\n",
+  "exit_code": 0
+}

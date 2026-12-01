@@ -445,7 +445,7 @@ fn run_index_json(
     let (envelope, code) =
         run_without_graph(config, &Logger::new("index"), now_iso, &index_args(&args));
     let envelope = crate::route::route(payload_as_value(envelope), "index", None);
-    match render_output(&envelope, true) {
+    match render_output(&envelope, "index", true) {
         Ok(rendered) => write(run.stdout, rendered.as_bytes(), code),
         Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
     }
@@ -639,7 +639,7 @@ fn run_tool_for_repo(
     // staleness that survived the store. A CLI answer without them is one a caller cannot compare
     // with the protocol's answer to the same call.
     let envelope = crate::route::route(envelope, name, stale_reason.as_deref());
-    match render_output(&envelope, json) {
+    match render_output(&envelope, name, json) {
         Ok(rendered) => {
             let expected = exit_code_of(&envelope);
             let code = write(run.stdout, rendered.as_bytes(), expected);
@@ -690,7 +690,7 @@ fn absent(run: &mut Invocation<'_>, name: &str, config: &AppConfig, json: bool) 
             "the watcher starts a run when the tree changes; call status to see whether one is in flight",
         ),
     );
-    match render_output(&envelope, json) {
+    match render_output(&envelope, name, json) {
         Ok(rendered) => write(run.stdout, rendered.as_bytes(), EXIT_FAILURE),
         Err(error) => failure_refusal(run.stderr, &error, EXIT_FAILURE),
     }

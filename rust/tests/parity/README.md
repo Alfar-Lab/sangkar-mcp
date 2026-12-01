@@ -12,7 +12,7 @@ the seven tools must answer.
 
 ```
 rust/tests/parity/fixtures/     the three trees (this repo's own index ignores them, see .sangkarignore)
-rust/tests/golden/<fixture>/    57 captured answers: {args, stdout, exit_code}
+rust/tests/golden/<fixture>/    60 captured answers: {args, stdout, exit_code}
 scripts/parity/capture-goldens.ts   the retired recorder (TypeScript; it imported the deleted src tree)
 scripts/parity/compare.py           structural comparison of two goldens
 rust/crates/sangkar-cli/tests/goldens.rs  the same comparison, as a cargo test against the binary
@@ -147,8 +147,8 @@ across publishes; compare it by verifying the MAC with the key and comparing the
 
 ## Fields that are per-run, not contract
 
-Verified by capturing twice and diffing the parsed `stdout` — these are the only paths that moved
-(54 of 57 files):
+The original read captures were checked twice by diffing parsed `stdout`. These are the only paths
+that moved across those 54 read goldens:
 
 | path in `stdout` | why |
 | --- | --- |
@@ -171,9 +171,10 @@ Environmental, stable only when a replay archives the fixture at the same absolu
 Measurements the parity bar releases (`RUST-MIGRATION.md` §3) that happened to be stable in the two
 captures: `/payload/graph/size_bytes` (196 608 for `polyglot`, 172 032 for `broken` and `empty`) and
 `/payload/health/statement_cache_entries` (10 for `polyglot` and `broken`, 9 for `empty`). Compare
-them as numbers of the same shape, not as values to reproduce. No golden carries a token estimate or
-a `duration_ms`: the only tool whose payload reports a duration is `index`, whose CLI surface has no
-envelope.
+them as numbers of the same shape, not as values to reproduce. No golden carries a token estimate.
+The three machine index goldens compare nonnegative `payload.duration_ms` by shape and check the
+published generation and timestamp against each probe's isolated database and run window. The
+human index probes still check empty stdout and the exit code.
 
 Everything else — key sets, primitive values, array order and length, `status`, `error.code`,
 `totals`, exit codes — is the comparison.
@@ -186,12 +187,11 @@ cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens -- --no
 ```
 
 `rust/crates/sangkar-cli/tests/goldens.rs` is this whole page as one command: it rebuilds each
-fixture's database, replays all 57 goldens against the binary cargo just built
-(`CARGO_BIN_EXE_sangkar`), and fails with one JSON pointer per difference. Every run prints the
-fixture list, the pinned generation per fixture, a line per golden and a closing
-`57 compared (44 identical), 0 skipped in 0 fixture(s), J file(s) with differences` — the first
-number is the golden count, so a run that stopped replaying files cannot report a full one — a suite that quietly stopped
-comparing files cannot pass, because a floor of 19 goldens per fixture is asserted on the way in.
+fixture's database, replays all 60 goldens against the binary Cargo just built
+(`CARGO_BIN_EXE_sangkar`), and fails with one JSON pointer per difference. The passing bar is
+`60 compared (60 identical), 0 skipped in 0 fixture(s), 0 file(s) with differences`.
+The suite requires at least 20 goldens per fixture. Each fixture has 18 read cases, one human index
+case, and one machine index case. Both index cases publish in their own cold archive and data directory.
 
 Four things make the replay faithful rather than approximate, and each exists because the obvious
 version does not work:
@@ -200,14 +200,14 @@ version does not work:
   with the database beside it in `.../<fixture>/data`. `/payload/project/root`, both `db_path`s and
   the `repo` field *inside the signed cursor* all embed that absolute path, and the cursor is
   compared byte for byte, so a replay under a fresh `mkdtemp` name could not reproduce a single
-  `next` token. `SANGKAR_PARITY_REPLAY_ROOT` moves the root for a machine whose `$TMPDIR` differs —
-  it must then be set to a path the goldens were captured at, which means a recapture.
+  `next` token. If `$TMPDIR` differs, set `SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture`
+  to use the root recorded by the current goldens.
 - **The publish is pinned to the recorded generation.** `newGenerationId()` is `g-` plus three random
   bytes, minted once per publish and then carried by every `read_status` *and* by the cursor
   payload, so a fresh publish can never match. After indexing, the suite rewrites
   `generation.id`/`published_at`, `meta.generation`, every `file.indexed_generation` and the two
   tombstone columns (empty on a first publish) to the pair the fixture's goldens carry — the technique `scripts/parity/capture-reader-dump.ts` documents — and a
-  fixture whose 19 goldens disagree on that pair is refused before a byte is compared. The values
+  fixture whose read goldens disagree on that pair is refused before a byte is compared. The values
   come out of the oracle, so this reproduces the capture rather than relaxing it.
 - **The indexer is whichever one this build has.** While `bin/sangkar.ts` exists the database is
   built by `~/.bun/bin/bun run bin/sangkar.ts index --mode fast` (this phase's promise: the Rust
@@ -227,7 +227,7 @@ version does not work:
   prints both decoded cursor payloads so the field that moved — `generation`, `repo`, `argsHash`,
   `position` — is named.
 
-Four fields are compared by *shape* rather than by value, and only these four: the freshness clock at
+For read envelopes, four fields are compared by *shape* rather than by value: the freshness clock at
 call time (`/read_status/stale_checked_at`, an ISO-8601 instant), the publish's measured duration
 (`/payload/health/last_publish_ms`, a count), the database file's size (`/payload/graph/size_bytes`,
 a count) and the process-wide statement cache (`/payload/health/statement_cache_entries`, a count).

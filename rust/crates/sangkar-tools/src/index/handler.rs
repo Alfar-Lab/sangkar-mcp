@@ -69,12 +69,17 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// the full run is still on the operator's terminal.
 const RUN_HINT: &str = "run `sangkar index` and read its stderr for the full run";
 
-/// The files a run accounted for.
+/// The files a run accounted for. A count is `None` when the run did not measure it (the wire spells
+/// that `null`); `0` is only ever a measured zero.
 ///
 /// `scanned` is the number the worker's line reports as `files` — every path the discovery walk
 /// offered to the parser; `parsed` is that number minus the paths that logged a parse failure, which
-/// is exact over the set the child reported. `skipped` is always `0` because the child logs no
-/// count for the paths discovery excluded.
+/// is exact over the set the child reported, and `None` when `scanned` is missing or the failures
+/// outnumber it. `failed` counts the child's `worker.file_not_parsed` lines, which are always measured.
+/// `skipped` stays absent from the wire until a worker measures it: the child logs no count for the
+/// paths discovery excluded.
+///
+/// `Default` is the unmeasured value: every count `None`.
 ///
 /// The field is named `scanned` because `src/tools/index/handler.ts:55-63` names it `scanned`, and a
 /// payload key is wire contract: a consumer reading `files.indexed` gets nothing from the TypeScript.
@@ -82,10 +87,11 @@ const RUN_HINT: &str = "run `sangkar index` and read its stderr for the full run
 /// offered to the parser, not paths that produced a unit — `parsed` is that narrower number).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexFileCounts {
-    pub scanned: u64,
-    pub parsed: u64,
-    pub failed: u64,
-    pub skipped: u64,
+    pub scanned: Option<u64>,
+    pub parsed: Option<u64>,
+    pub failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<u64>,
 }
 
 /// What a successful run did: it wrote a new generation, or the tree already matched the graph.
@@ -107,9 +113,12 @@ pub enum IndexOutcome {
 pub struct IndexPayload {
     /// The mode the run published under, which can differ from the request after a forced rebuild.
     pub mode: IndexMode,
-    pub duration_ms: u64,
+    /// `None` when the child reported no `durationMs`; the key is then absent from the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     /// The generation that was live when the run started; `None` on a graph with no publish yet, and
-    /// always `None` on the graphless path, which reads no generation.
+    /// always `None` on the graphless path, which reads no generation. Absent from the wire when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_generation: Option<String>,
     pub files: IndexFileCounts,
     /// `published` when the run wrote a generation, `nothing_to_do` when the tree already matched.
@@ -436,22 +445,23 @@ fn published(
         );
     };
 
-    let offered = count_in(Some(line), "files").unwrap_or(0);
+    let offered = count_in(Some(line), "files");
     let failed = count_events(report, "worker.file_not_parsed");
     // Every offered path either produced a unit or logged a parse failure, so this subtraction is
-    // exact over the set the child reported; discovery's excluded paths never reach the parser.
+    // exact over the set the child reported; discovery's excluded paths never reach the parser. A
+    // failure count above the offered count contradicts that, so `parsed` is unknown, not zero.
     let files = IndexFileCounts {
         scanned: offered,
-        parsed: offered.saturating_sub(failed),
-        failed,
-        skipped: 0,
+        parsed: offered.and_then(|offered| offered.checked_sub(failed)),
+        failed: Some(failed),
+        skipped: None,
     };
     // The child names the mode it published under, which a forced rebuild may have changed; a mode
     // the manifest does not declare is not believed, and the request's own mode answers instead.
     let mode = text_in(Some(line), "mode")
         .and_then(|raw| IndexMode::parse(&raw))
         .unwrap_or_else(|| args.mode());
-    let duration_ms = count_in(Some(line), "durationMs").unwrap_or(0);
+    let duration_ms = count_in(Some(line), "durationMs");
     let edges = count_in(Some(line), "edges");
     let generation = text_in(Some(line), "generation")
         .or_else(|| snapshot.generation.clone())
@@ -469,21 +479,22 @@ fn published(
     // within the run's own tail.
     let mut read_status = ReadStatus::new(generation, now.to_owned());
     read_status.stale_checked_at = Some(now.to_owned());
-    let mut summary = format!(
-        "{} index published: {} file(s) parsed, {} failed",
-        capitalized(mode),
-        files.parsed,
-        files.failed
-    );
+    let mut summary = format!("{} index published", capitalized(mode));
+    if let (Some(parsed), Some(failed)) = (files.parsed, files.failed) {
+        summary.push_str(&format!(": {parsed} file(s) parsed, {failed} failed"));
+    }
     if let Some(edges) = edges {
         summary.push_str(&format!(", {edges} edge(s)"));
     }
-    summary.push_str(&format!(" in {}.", seconds(duration_ms)));
+    match duration_ms {
+        Some(duration_ms) => summary.push_str(&format!(" in {}.", seconds(duration_ms))),
+        None => summary.push('.'),
+    }
     sized(
         ctx,
         ok(
             payload,
-            EnvelopeSpec::new(summary, read_status, coverage_of(&files)),
+            EnvelopeSpec::new(summary, read_status, unknown_coverage()),
         ),
     )
 }
@@ -496,21 +507,25 @@ fn nothing_to_do(
     elapsed_ms: u64,
     now: &str,
 ) -> Envelope<IndexPayload> {
+    // A no-op runs no parse, so zero parsed and zero failed are measured facts. The offered count is
+    // the child's `files`, and unknown when the child reported none.
     let files = IndexFileCounts {
-        scanned: count_in(last_event(report, "worker.nothing_to_do"), "files").unwrap_or(0),
-        ..IndexFileCounts::default()
+        scanned: count_in(last_event(report, "worker.nothing_to_do"), "files"),
+        parsed: Some(0),
+        failed: Some(0),
+        skipped: None,
     };
     let payload = IndexPayload {
         mode: args.mode(),
-        duration_ms: elapsed_ms,
+        duration_ms: Some(elapsed_ms),
         previous_generation: snapshot.generation.clone(),
         files: files.clone(),
         outcome: IndexOutcome::NothingToDo,
     };
-    let summary = format!(
-        "Nothing to do: the graph already matches the working tree ({} files scanned).",
-        files.scanned
-    );
+    let scanned = files
+        .scanned
+        .map_or_else(String::new, |scanned| format!(" ({scanned} files scanned)"));
+    let summary = format!("Nothing to do: the graph already matches the working tree{scanned}.");
     // Nothing published, so the live generation answered and is unchanged — but it is still fresh:
     // the run just confirmed the tree matches it.
     ok(
@@ -518,7 +533,7 @@ fn nothing_to_do(
         EnvelopeSpec::new(
             summary,
             read_status_of_live(snapshot, now),
-            coverage_of(&files),
+            unknown_coverage(),
         ),
     )
 }
@@ -556,7 +571,7 @@ fn locked(
             EnvelopeSpec::new(
                 summary,
                 read_status_of_unpublished(snapshot, now),
-                coverage_of(&IndexFileCounts::default()),
+                unknown_coverage(),
             ),
         ),
     )
@@ -579,24 +594,22 @@ fn failed_internal(
             EnvelopeSpec::new(
                 summary,
                 read_status_of_unpublished(snapshot, now),
-                coverage_of(&IndexFileCounts::default()),
+                unknown_coverage(),
             ),
         ),
     )
 }
 
-/// The run's own accounting as the envelope's coverage. `complete` is always `false`: the child
-/// reports offered, failed and published files and nothing about `not_indexed` or unresolved edges,
-/// so this response may claim neither a complete graph nor an empty gap list.
-///
-/// A run that published nothing reports zeros, and `complete: false` is what makes them read as
-/// "this response measured nothing" rather than "the graph is empty".
-fn coverage_of(files: &IndexFileCounts) -> Coverage {
+/// Coverage for every response this tool writes. The run counts stay in the payload only: telemetry
+/// reads `coverage.indexed`/`failed`/`skipped` as graph coverage, so a run that reports files
+/// offered or failed must not feed them. `complete: false` says the graph's gap list is not measured
+/// here, and the plain `u64` fields stay `0` because `Coverage` has no null.
+fn unknown_coverage() -> Coverage {
     Coverage {
         complete: false,
-        indexed: files.parsed,
-        skipped: files.skipped,
-        failed: files.failed,
+        indexed: 0,
+        skipped: 0,
+        failed: 0,
         unresolved_edges: 0,
         not_indexed: Vec::new(),
         tests: None,

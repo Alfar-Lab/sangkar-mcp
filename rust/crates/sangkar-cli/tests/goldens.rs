@@ -13,7 +13,9 @@
 //!   cursor is compared byte for byte. A replay under a fresh `mkdtemp` name therefore cannot
 //!   reproduce a single `next` token. `SANGKAR_PARITY_REPLAY_ROOT` can move the root, but only to a
 //!   path the goldens were captured at — otherwise every `next` comparison answers with the path it
-//!   wanted, and that is a recapture, not a test change.
+//!   wanted, and that is a recapture, not a test change. The default root is `$TMPDIR`-relative, so a
+//!   host whose `TMPDIR` differs from the capture's needs the override: the isolated gate sets
+//!   `SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture`, the preserved root for that gate.
 //! - **The publish is pinned to the generation the goldens recorded.** `newGenerationId()` is `g-`
 //!   plus three random bytes (`src/indexer/worker.ts:701`), minted once per publish, and it is
 //!   inside the cursor payload *and* in every `read_status`. A fresh publish could never match, so
@@ -37,6 +39,12 @@
 //! - **Nothing is skipped silently.** A fixture the machine cannot stage is named, counted and
 //!   printed; a floor assertion fails a suite that shrank; every run prints how many goldens it
 //!   compared.
+//! - **Index probes publish for real.** `index.json` is the legacy human run: stdout empty, exit
+//!   code only. `index.machine.json` is `index --json`: its envelope is parsed, `read_status.generation`
+//!   must equal the newest generation in its own cold database, `indexed_at` must be the parent's
+//!   clock just after that publication and inside this run, and every other field is compared exactly.
+//!   Each index probe has its own cold archive and data dir, so none can answer "nothing to do" for
+//!   another.
 //!
 //! The `broken` fixture's `locked/` directory exists only while an index run is executing
 //! (`rust/tests/parity/README.md`), so this suite creates it, `chmod 000`s it and — as a runtime
@@ -72,9 +80,10 @@ const FIXED_CURSOR_KEY: &str = "sangkar-parity-fixed-cursor-key-0123456789abcdef
 /// reader harness (TASK-023) and is deliberately not replayed here.
 const FIXTURES: [&str; 3] = ["polyglot", "broken", "empty"];
 
-/// The number of probes `capture-goldens.ts` writes per fixture. A floor, not an equality: a new
-/// probe is welcome, a vanished one is a suite that shrank and must fail.
-const GOLDENS_PER_FIXTURE_FLOOR: usize = 19;
+/// The probes each fixture must carry: the 18 read probes, the legacy `index` run and the machine
+/// `index --json` publish. A floor, not an equality: a new probe is welcome, a vanished one is a suite
+/// that shrank and must fail.
+const GOLDENS_PER_FIXTURE_FLOOR: usize = 20;
 
 /// The archive root `capture-goldens.ts` used (`$TMPDIR/sangkar-parity-capture/<fixture>/<fixture>`),
 /// reproduced because that absolute path is inside the signed cursor.
@@ -190,6 +199,10 @@ impl Replay {
     fn captured_publish(&self, fixture: &str, names: &[String]) -> (String, String) {
         let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
         for name in names {
+            // The index probes publish their own generations, so none is pinned to the goldens'.
+            if name.starts_with("index.") {
+                continue;
+            }
             let golden = load_golden(&self.goldens.join(fixture).join(name));
             let Ok(document) = serde_json::from_str::<Value>(&golden.stdout) else {
                 continue;
@@ -531,9 +544,9 @@ impl Replay {
         );
     }
 
-    /// Builds the second, cold archive the `index` golden was captured on, and returns it unpublished.
-    fn build_cold(&self, fixture: &str) -> Built {
-        let root = self.cold(fixture);
+    /// Builds one index probe's cold archive under `cold/<probe>`, returned unpublished.
+    fn build_cold(&self, fixture: &str, probe: &str) -> Built {
+        let root = self.cold(fixture).join(probe);
         let archive = root.join(fixture);
         let data = root.join("data");
         make_removable(&root);
@@ -1018,17 +1031,14 @@ fn every_golden_answers_the_same() {
                 continue;
             }
         };
-        let cold = names
-            .iter()
-            .any(|name| name.starts_with("index."))
-            .then(|| replay.build_cold(fixture));
-
         for name in &names {
             let tool = name.split('.').next().expect("a file name has a stem");
             let golden = load_golden(&replay.goldens.join(fixture).join(name));
+            // Each index probe gets its own cold archive and data dir: a second publish into a data dir
+            // that already holds a generation can answer nothing-to-do (exit 2) instead of publishing.
             let (archive, data) = if tool == "index" {
-                let cold = cold.as_ref().expect("the index golden's cold archive");
-                (cold.archive.clone(), cold.data.clone())
+                let cold = replay.build_cold(fixture, name.trim_end_matches(".json"));
+                (cold.archive, cold.data)
             } else {
                 (built.archive.clone(), built.data.clone())
             };
@@ -1065,8 +1075,11 @@ fn every_golden_answers_the_same() {
                 ("SANGKAR_CURSOR_KEY", FIXED_CURSOR_KEY),
                 ("SANGKAR_TELEMETRY", "off"),
             ];
+            let run_started = now_millis();
             let ran = run(&program, &args, &replay.repo, &env);
+            let run_finished = now_millis();
             let label = format!("{fixture}/{name}");
+            let machine = tool == "index" && golden.args.iter().any(|arg| arg == "--json");
 
             if let Some(dir) = &capture_dir {
                 write_capture(dir, fixture, name, &golden.args, &ran);
@@ -1089,7 +1102,14 @@ fn every_golden_answers_the_same() {
                 ));
             }
 
-            if golden.stdout.is_empty() {
+            if machine {
+                found.extend(judge_machine(
+                    &golden,
+                    &ran,
+                    &data.join("graph.db"),
+                    (run_started, run_finished),
+                ));
+            } else if golden.stdout.is_empty() {
                 // `index` is the bootstrap verb: its contract is the exit code, and an envelope on
                 // stdout would be a byte the TypeScript never wrote.
                 if !ran.stdout.is_empty() {
@@ -1295,6 +1315,191 @@ fn cursor_bytes(expected: &Value, actual: &Value, diffs: &mut Vec<String>) {
     ));
 }
 
+/// The volatile fields of a machine `index --json` envelope. Each keeps only its shape; the value is
+/// measured by the run that produced it.
+const MACHINE_MEASURED: [(&str, Imprecise); 2] = [
+    // `freshness::read_status`'s clock, read after the publish.
+    ("/read_status/stale_checked_at", Imprecise::Instant),
+    // The worker's own measured publish time.
+    ("/payload/duration_ms", Imprecise::Count),
+];
+
+/// How far the envelope's `indexed_at` may trail the publication recorded in the database. The parent
+/// stamps the envelope after the worker exits, so the gap is a process exit and a pipe read.
+const MAX_PUBLISH_LAG_MS: i64 = 5_000;
+
+/// Judges one `index --json` probe against the database it published into.
+///
+/// `read_status.generation` must equal the database's newest generation; `indexed_at` must be the
+/// parent's clock within [`MAX_PUBLISH_LAG_MS`] after that publication and inside `window`, this
+/// run's own start and end. The summary is compared with its measured duration removed. Everything
+/// else is compared exactly, byte for byte, once the volatile fields carry this run's values.
+fn judge_machine(golden: &Golden, ran: &Ran, db: &Path, window: (i64, i64)) -> Vec<String> {
+    let expected = match serde_json::from_str::<Value>(&golden.stdout) {
+        Ok(value) => value,
+        Err(error) => return vec![format!("/stdout: the golden is not JSON ({error})")],
+    };
+    let actual = match serde_json::from_str::<Value>(&ran.stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            return vec![format!(
+                "/stdout: not JSON ({error}); the run printed {:?}",
+                excerpt(&ran.stdout, 0)
+            )];
+        }
+    };
+    let (generation, published) = match published_generation(db) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return vec![format!(
+                "/read_status: the isolated database has no published generation ({error})"
+            )];
+        }
+    };
+
+    let mut found = Vec::new();
+    let mut masked = expected.clone();
+
+    let served = lookup_or_null(&actual, "/read_status/generation");
+    if served != Value::String(generation.clone()) {
+        found.push(format!(
+            "/read_status/generation: {} (actual) vs {} (the isolated database's newest generation)",
+            describe(&served),
+            generation
+        ));
+    }
+    mask(&mut masked, &actual, "/read_status/generation");
+
+    let indexed = lookup_or_null(&actual, "/read_status/indexed_at");
+    let fresh = match (
+        indexed.as_str().and_then(instant_ms),
+        instant_ms(&published),
+    ) {
+        (Some(at), Some(db_at)) => {
+            at >= db_at && at - db_at <= MAX_PUBLISH_LAG_MS && window.0 <= at && at <= window.1
+        }
+        _ => false,
+    };
+    if !fresh {
+        found.push(format!(
+            "/read_status/indexed_at: {} (actual) is not within {MAX_PUBLISH_LAG_MS}ms after the database's publication {published}, inside this run ({} to {} ms)",
+            describe(&indexed),
+            window.0,
+            window.1
+        ));
+    }
+    mask(&mut masked, &actual, "/read_status/indexed_at");
+
+    for (pointer, shape) in MACHINE_MEASURED {
+        let value = lookup_or_null(&actual, pointer);
+        if !shape_agrees(shape, &value) {
+            found.push(format!(
+                "{pointer}: {} (expected) vs {} (actual)",
+                shape.expected(),
+                describe(&value)
+            ));
+        }
+        mask(&mut masked, &actual, pointer);
+    }
+
+    let summary = lookup_or_null(&actual, "/summary");
+    if without_duration(summary.as_str().unwrap_or_default())
+        == without_duration(expected["summary"].as_str().unwrap_or_default())
+    {
+        mask(&mut masked, &actual, "/summary");
+    }
+
+    compare(&masked, &actual, "", &mut found);
+    let rendered = format!(
+        "{}\n",
+        serde_json::to_string(&masked).expect("a document renders")
+    );
+    if rendered != ran.stdout {
+        let offset = rendered
+            .bytes()
+            .zip(ran.stdout.bytes())
+            .take_while(|(left, right)| left == right)
+            .count();
+        found.push(format!(
+            "/stdout: bytes differ at offset {offset} once the volatile fields carry this run's values ({} expected vs {} actual); expected {:?}, actual {:?}",
+            rendered.len(),
+            ran.stdout.len(),
+            excerpt(&rendered, offset),
+            excerpt(&ran.stdout, offset)
+        ));
+    }
+    found
+}
+
+/// The newest published generation and its publication instant, read from one isolated database.
+fn published_generation(db: &Path) -> Result<(String, String), String> {
+    let conn = sangkar_store::db::open_reader(db).map_err(|error| error.message)?;
+    conn.connection()
+        .query_row(
+            "SELECT id, published_at FROM generation ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(|error| format!("{}: {error}", db.display()))
+}
+
+/// The value at a JSON pointer, or `null` when it is absent.
+fn lookup_or_null(root: &Value, pointer: &str) -> Value {
+    lookup(root, pointer).cloned().unwrap_or(Value::Null)
+}
+
+/// Replaces the value at a JSON pointer in `masked` with the one `actual` carries, if it has one.
+fn mask(masked: &mut Value, actual: &Value, pointer: &str) {
+    if let Some(value) = lookup(actual, pointer) {
+        replace_at(masked, pointer, value);
+    }
+}
+
+/// The summary without its measured duration: `... edge(s) in 0.1s.` becomes `... edge(s)`.
+fn without_duration(summary: &str) -> &str {
+    let Some(at) = summary.rfind(" in ") else {
+        return summary;
+    };
+    let measured = summary
+        .get(at + 4..summary.len().saturating_sub(2))
+        .is_some_and(|text| text.parse::<f64>().is_ok());
+    if measured && summary.ends_with("s.") {
+        &summary[..at]
+    } else {
+        summary
+    }
+}
+
+/// The current wall clock in milliseconds since the Unix epoch.
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Milliseconds since the Unix epoch of an ISO-8601 UTC instant with milliseconds.
+fn instant_ms(text: &str) -> Option<i64> {
+    if !is_instant(text) {
+        return None;
+    }
+    let field = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let days = days_from_civil(field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let seconds = days * 86_400 + field(11, 13)? * 3_600 + field(14, 16)? * 60 + field(17, 19)?;
+    Some(seconds * 1_000 + field(20, 23)?)
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 /// A few bytes either side of an offset, so a byte difference is readable without a hex dump.
 fn excerpt(text: &str, offset: usize) -> String {
     let start = offset.saturating_sub(24);
@@ -1365,4 +1570,28 @@ fn comparator_compares_imprecise_fields_by_shape() {
             "/payload/graph/size_bytes: a non-negative number (expected number 196608) vs number -1 (actual)",
         ]
     );
+}
+
+#[test]
+fn instant_ms_counts_utc_milliseconds() {
+    assert_eq!(instant_ms("1970-01-01T00:00:00.000Z"), Some(0));
+    assert_eq!(instant_ms("1970-01-02T00:00:00.001Z"), Some(86_400_001));
+    // 2000 is a leap year, so 28 February to 1 March is two days.
+    assert_eq!(
+        instant_ms("2000-03-01T00:00:00.000Z")
+            .zip(instant_ms("2000-02-28T00:00:00.000Z"))
+            .map(|(later, earlier)| later - earlier),
+        Some(2 * 86_400_000)
+    );
+    assert_eq!(instant_ms("2026-12-01 07:43:03.992Z"), None);
+}
+
+#[test]
+fn without_duration_drops_only_the_measured_tail() {
+    assert_eq!(
+        without_duration("Fast index published: 15 file(s) parsed, 110 edge(s) in 0.1s."),
+        "Fast index published: 15 file(s) parsed, 110 edge(s)"
+    );
+    let plain = "15 files indexed, generation g-4b56df. Whole repository.";
+    assert_eq!(without_duration(plain), plain);
 }

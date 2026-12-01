@@ -9,10 +9,19 @@
 //!
 //! Byte discipline is the contract: [`render_json`] ends in exactly one newline, [`mcp_text`] ends
 //! in none, and a stray newline on either is a failure rather than a formatting preference.
+//!
+//! # The wire projection
+//!
+//! Every rendering goes through [`project`], so JSON and TOON carry the same fields in the same
+//! order. The in-process [`Envelope`] is untouched: budgeting and recording read it as typed. On the
+//! wire, `read_status.decisive` and the top-level `next_tools` are withdrawn, and the `index` tool's
+//! `coverage` is written as `null`. The tool is named by the caller from the registry, never inferred
+//! from the payload.
 
 use sangkar_core::envelope::{Envelope, Status};
 use sangkar_core::errors::AppError;
 use serde::Serialize;
+use serde_json::Value;
 
 /// The code a caller returns when the envelope says the run failed.
 pub const EXIT_FAILURE: i32 = 1;
@@ -21,14 +30,37 @@ pub const EXIT_FAILURE: i32 = 1;
 /// returned by the argument layer, never derived from a status.
 pub const EXIT_USAGE: i32 = 2;
 
+/// The one tool whose wire envelope carries `coverage: null`: its answer makes no coverage claim.
+pub const INDEX_TOOL: &str = "index";
+
+/// The envelope as the wire carries it, with its keys in the envelope's own order.
+///
+/// `shift_remove` keeps the order of the keys that stay: under `preserve_order` a plain `remove` is a
+/// swap, which would move the last key into the removed key's place.
+fn project<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<Value, AppError> {
+    let mut wire = serde_json::to_value(envelope).map_err(|error| {
+        AppError::internal(format!("the envelope could not be rendered: {error}"))
+    })?;
+    if let Value::Object(fields) = &mut wire {
+        fields.shift_remove("next_tools");
+        if let Some(Value::Object(read_status)) = fields.get_mut("read_status") {
+            read_status.shift_remove("decisive");
+        }
+        if tool == INDEX_TOOL {
+            // Replaces in place, so `coverage` keeps its position between `read_status` and `totals`.
+            fields.insert("coverage".to_owned(), Value::Null);
+        }
+    }
+    Ok(wire)
+}
+
 /// The envelope as one line of compact JSON plus a terminating newline: the `--json` rendering, and
 /// the shape a caller that captures stdout can parse without knowing TOON.
 ///
 /// Key order is the envelope's own declaration order and every payload object keeps the order its
-/// handler wrote (`preserve_order`), so the line is byte-identical to
-/// `JSON.stringify(envelope)`.
-pub fn render_json<T: Serialize>(envelope: &Envelope<T>) -> Result<String, AppError> {
-    let mut line = serde_json::to_string(envelope).map_err(|error| {
+/// handler wrote (`preserve_order`).
+pub fn render_json<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<String, AppError> {
+    let mut line = serde_json::to_string(&project(envelope, tool)?).map_err(|error| {
         AppError::internal(format!(
             "the envelope could not be rendered as JSON: {error}"
         ))
@@ -41,8 +73,8 @@ pub fn render_json<T: Serialize>(envelope: &Envelope<T>) -> Result<String, AppEr
 /// newline. TOON spells the same JSON data model in fewer tokens, which is what an agent pays for on
 /// every answer; a decoder turns it back into the identical value, so nothing is lost by not being
 /// JSON.
-pub fn render_toon<T: Serialize>(envelope: &Envelope<T>) -> Result<String, AppError> {
-    let mut rendered = serde_toon::to_string(envelope).map_err(|error| {
+pub fn render_toon<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<String, AppError> {
+    let mut rendered = serde_toon::to_string(&project(envelope, tool)?).map_err(|error| {
         AppError::internal(format!(
             "the envelope could not be rendered as TOON: {error}"
         ))
@@ -53,25 +85,34 @@ pub fn render_toon<T: Serialize>(envelope: &Envelope<T>) -> Result<String, AppEr
 
 /// One envelope, in whichever of the two forms the caller asked for. The only place a CLI rendering
 /// is chosen, so `--json` cannot mean one thing for the tool commands and another for `mcp`.
-pub fn render_output<T: Serialize>(envelope: &Envelope<T>, json: bool) -> Result<String, AppError> {
+pub fn render_output<T: Serialize>(
+    envelope: &Envelope<T>,
+    tool: &str,
+    json: bool,
+) -> Result<String, AppError> {
     if json {
-        render_json(envelope)
+        render_json(envelope, tool)
     } else {
-        render_toon(envelope)
+        render_toon(envelope, tool)
     }
 }
 
 /// The MCP `tools/call` text: the same choice without the trailing newline, because a protocol result
 /// is a string field rather than a line stream and the JSON it replaces never ended in one.
-pub fn mcp_text<T: Serialize>(envelope: &Envelope<T>, json: bool) -> Result<String, AppError> {
+pub fn mcp_text<T: Serialize>(
+    envelope: &Envelope<T>,
+    tool: &str,
+    json: bool,
+) -> Result<String, AppError> {
+    let wire = project(envelope, tool)?;
     if json {
-        serde_json::to_string(envelope).map_err(|error| {
+        serde_json::to_string(&wire).map_err(|error| {
             AppError::internal(format!(
                 "the envelope could not be rendered as JSON: {error}"
             ))
         })
     } else {
-        serde_toon::to_string(envelope).map_err(|error| {
+        serde_toon::to_string(&wire).map_err(|error| {
             AppError::internal(format!(
                 "the envelope could not be rendered as TOON: {error}"
             ))

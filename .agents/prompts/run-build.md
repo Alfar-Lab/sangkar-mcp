@@ -44,9 +44,9 @@ with it. Delete the stale `.codegraph/` directory after the first index (`.gitig
 |---|---|
 | `cargo fmt --manifest-path rust/Cargo.toml --all --check` | rustfmt over the workspace; `cargo fmt --all` writes |
 | `cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings` | the lint gate: warnings denied, `[workspace.lints]` applied |
-| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 978 tests, 71 suites, 1 ignored |
+| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 1,035 passed, 1 ignored, 71 suites |
 | `cargo test --manifest-path rust/Cargo.toml -p sangkar-boundary` | the module-rule gate: 8 tests over the nine manifests and every source file |
-| `cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens` | the parity bar: 57 goldens replayed, 57 identical |
+| `cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens` | the parity bar: 60 goldens replayed, 60 identical, none skipped |
 | `cargo check --manifest-path rust/Cargo.toml --workspace --all-targets` | type-check every crate and its tests without linking |
 | `cargo build --release --locked --manifest-path rust/Cargo.toml -p sangkar-cli --target x86_64-unknown-linux-gnu`, then `strip rust/target/x86_64-unknown-linux-gnu/release/sangkar` | the release build the workflow runs, in the same order: one target, `--locked`, then strip |
 | local asset-shape check: `tar -czf`, `( cd dist && sha256sum … > SHA256SUMS )`, then `tar -tzf` | what the release tarball carries: one member, `sangkar`, at the archive root |

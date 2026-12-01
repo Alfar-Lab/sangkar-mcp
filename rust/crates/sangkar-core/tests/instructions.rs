@@ -8,12 +8,12 @@ use sangkar_core::instructions::{INSTRUCTIONS_TEXT, TOOL_NAMES, next_tools_for};
 
 /// `wc -c src/prompts/INSTRUCTIONS.md` — the byte count of the file `INSTRUCTIONS_TEXT` embeds,
 /// trailing newline included. Pinned as a literal so an edit to either side fails the build.
-const INSTRUCTIONS_BYTES: usize = 4087;
+const INSTRUCTIONS_BYTES: usize = 5490;
 
 /// The same text counted in characters. A byte count alone would accept a swap of a two-byte dash
 /// for two ASCII bytes; the pair of pins closes the cheap way to keep the byte count and lose the
 /// guide. `python3 -c 'print(len(open("src/prompts/INSTRUCTIONS.md").read()))'` gives this number.
-const INSTRUCTIONS_CHARS: usize = 4075;
+const INSTRUCTIONS_CHARS: usize = 5490;
 
 #[test]
 fn the_guide_embeds_the_pinned_bytes() {
@@ -42,7 +42,7 @@ fn the_guide_is_the_published_text_and_nothing_else() {
         "the guide starts with its title"
     );
     assert!(
-        INSTRUCTIONS_TEXT.ends_with("next, always from this list.\n"),
+        INSTRUCTIONS_TEXT.ends_with("`expand` and `index`.\n"),
         "the guide ends with its closing sentence and one newline"
     );
     assert_eq!(
@@ -120,4 +120,65 @@ fn every_call_returns_a_fresh_vector_so_one_envelope_cannot_mutate_the_table() {
     first.push("index".to_owned());
     first.clear();
     assert_eq!(next_tools_for("summary"), ["impact", "trace", "expand"]);
+}
+
+#[test]
+fn the_guide_names_no_retired_wire_field() {
+    // `next_tools` and `read_status.decisive` are not on the wire after the cutover, so the guide
+    // may not teach a reader to decode either of them.
+    for retired in ["next_tools", "decisive"] {
+        assert!(
+            !INSTRUCTIONS_TEXT.contains(retired),
+            "the guide still names the retired field `{retired}`"
+        );
+    }
+}
+
+#[test]
+fn the_guide_judges_exactness_from_freshness_coverage_totals_and_truncation() {
+    for field in [
+        "`read_status.stale`",
+        "`coverage.complete`",
+        "`coverage.unresolved_edges`",
+        "`totals.total_relation`",
+        "`truncated`",
+        "`truncation_reason`",
+        "`eq` is exact",
+        "`gte` is a lower bound",
+    ] {
+        assert!(INSTRUCTIONS_TEXT.contains(field), "guide omits {field}");
+    }
+}
+
+#[test]
+fn the_guide_states_each_useful_tool_chain() {
+    // Each chain is one sentence the agent can act on; the guide is the only place it is published
+    // now that responses stop carrying routing hints.
+    for chain in [
+        "Call `status` when freshness or coverage decides the claim.",
+        "pass `scope: area` and the path as `target`",
+        "Without a name yet, call `search`.",
+        "Then call `trace` with one `query`",
+        "Run `impact` before editing and before merging",
+        "pass it back as `cursor`",
+        "Call `index` only when `status` says the graph is broken",
+    ] {
+        assert!(
+            INSTRUCTIONS_TEXT.contains(chain),
+            "guide omits the chain: {chain}"
+        );
+    }
+}
+
+#[test]
+fn the_guide_keeps_index_a_repair_and_source_verification() {
+    assert!(INSTRUCTIONS_TEXT.contains("Do not use `index` as a query."));
+    assert!(INSTRUCTIONS_TEXT.contains("Read the file with your own"));
+    assert!(INSTRUCTIONS_TEXT.contains("Its top-level `coverage` is not graph"));
+}
+
+#[test]
+fn the_guide_does_not_grant_absence_from_a_stale_or_partial_answer() {
+    assert!(INSTRUCTIONS_TEXT.contains("Claim \"none exists\" only from `eq`"));
+    assert!(INSTRUCTIONS_TEXT.contains("Do not claim absence from a stale or partial answer."));
 }

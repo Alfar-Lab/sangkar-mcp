@@ -1545,29 +1545,32 @@ fn parity_context(reader: FakeReader) -> ToolContext {
     }
 }
 
-/// The served envelope minus the field the composition root owns.
+/// The served envelope minus two fields the golden does not carry: `next_tools`, which the handler
+/// writes from the routing table (`next_tools_for`), and `read_status.decisive`, which only `route()`
+/// fills after the handler returns. Both are removed with `shift_remove`: under `preserve_order`,
+/// `remove` is a swap that would move the last key into the gap and reorder the surrounding keys.
 fn served(envelope: &SearchEnvelope) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
+    value
+        .as_object_mut()
+        .expect("an envelope object")
+        .shift_remove("next_tools");
     value["read_status"]
         .as_object_mut()
         .expect("a read_status object")
-        .remove("decisive");
+        .shift_remove("decisive");
     value
 }
 
-/// A golden's envelope, with the root-owned field removed on the same terms.
+/// The golden's envelope exactly as captured, with no projection: a golden that gains or reorders a
+/// field fails the comparison.
 fn wanted(golden: &Value) -> Value {
-    let mut value: Value = serde_json::from_str(
+    serde_json::from_str(
         golden["stdout"]
             .as_str()
             .expect("the golden's stdout is a string"),
     )
-    .expect("the golden's stdout is an envelope");
-    value["read_status"]
-        .as_object_mut()
-        .expect("a read_status object")
-        .remove("decisive");
-    value
+    .expect("the golden's stdout is an envelope")
 }
 
 /// Byte comparison, not `Value` equality: a `serde_json::Map` compares as a map, so only the bytes can
@@ -1576,7 +1579,7 @@ fn same_bytes(envelope: &SearchEnvelope, expected: &Value) {
     assert_eq!(
         serde_json::to_string(&served(envelope)).expect("the served envelope is JSON"),
         serde_json::to_string(expected).expect("the golden's envelope is JSON"),
-        "the served envelope is the golden's, minus the root-owned `read_status.decisive`"
+        "the served envelope is the golden's, minus the handler-written `next_tools` and the route-owned `read_status.decisive`"
     );
 }
 

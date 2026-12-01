@@ -31,8 +31,8 @@ use sangkar_cli::render::{
     EXIT_FAILURE, EXIT_USAGE, exit_code_of, mcp_text, render_json, render_output, render_toon,
 };
 use sangkar_core::envelope::{
-    BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, ambiguous, bootstrapping,
-    fail, not_found, ok,
+    BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TruncationReason, ambiguous,
+    bootstrapping, fail, not_found, ok,
 };
 use sangkar_core::errors::AppError;
 use sangkar_core::repo_config::{WATCH_INTERVAL_MAX_MS, WATCH_INTERVAL_MIN_MS};
@@ -1419,9 +1419,22 @@ fn decoded(rendered: &str) -> Value {
     serde_toon::from_str(body_of(rendered)).expect("the rendering decodes")
 }
 
-/// An envelope, typed as the value a JSON reader speaks: what a round trip is compared against.
-fn as_json<T: Serialize>(envelope: &Envelope<T>) -> Value {
-    serde_json::to_value(envelope).expect("the envelope serialises")
+/// An envelope as the wire carries it, typed as the value a JSON reader speaks: what a round trip is
+/// compared against. The projection is applied by hand here so the expectation is written out, not
+/// read back from the code under test.
+fn as_wire<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Value {
+    let mut wire = serde_json::to_value(envelope).expect("the envelope serialises");
+    wire.as_object_mut()
+        .expect("an envelope is an object")
+        .shift_remove("next_tools");
+    wire["read_status"]
+        .as_object_mut()
+        .expect("read_status is an object")
+        .shift_remove("decisive");
+    if tool == "index" {
+        wire["coverage"] = Value::Null;
+    }
+    wire
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1431,33 +1444,33 @@ fn as_json<T: Serialize>(envelope: &Envelope<T>) -> Value {
 #[test]
 fn the_json_output_parses_back_to_the_envelope_it_was_given() {
     let envelope = status_envelope();
-    let rendered = render_json(&envelope).expect("a renderable envelope");
+    let rendered = render_json(&envelope, "status").expect("a renderable envelope");
     assert_eq!(
         serde_json::from_str::<Value>(&rendered).expect("one JSON document"),
-        as_json(&envelope)
+        as_wire(&envelope, "status")
     );
 }
 
 #[test]
 fn the_json_output_has_only_the_trailing_newline() {
-    body_of(&render_json(&status_envelope()).expect("a renderable envelope"));
+    body_of(&render_json(&status_envelope(), "status").expect("a renderable envelope"));
 }
 
 #[test]
 fn an_envelope_with_no_payload_still_renders_compact_json() {
     let envelope: Envelope<Value> =
         fail(AppError::internal("store refused"), spec("store refused"));
-    let output = render_json(&envelope).expect("a renderable envelope");
+    let output = render_json(&envelope, "status").expect("a renderable envelope");
     assert_eq!(
         output,
         format!(
             "{}\n",
-            serde_json::to_string(&envelope).expect("compact JSON")
+            serde_json::to_string(&as_wire(&envelope, "status")).expect("compact JSON")
         )
     );
     assert_eq!(
         serde_json::from_str::<Value>(&output).expect("one JSON document"),
-        as_json(&envelope)
+        as_wire(&envelope, "status")
     );
 }
 
@@ -1466,7 +1479,7 @@ fn a_payload_keeps_the_order_of_its_keys() {
     // `preserve_order` is the load-bearing half of the JSON pin: a sorted map would answer with the
     // same data and different bytes, which is what a caller diffing two captures sees.
     let envelope = ok(json!({"z": 1, "a": 2, "m": 3}), spec(SUMMARY));
-    let rendered = render_json(&envelope).expect("a renderable envelope");
+    let rendered = render_json(&envelope, "status").expect("a renderable envelope");
     let z = rendered.find("\"z\"").expect("z is present");
     let a = rendered.find("\"a\"").expect("a is present");
     let m = rendered.find("\"m\"").expect("m is present");
@@ -1480,15 +1493,15 @@ fn a_payload_keeps_the_order_of_its_keys() {
 #[test]
 fn a_status_envelope_decodes_back_to_the_value_it_was_given() {
     let envelope = status_envelope();
-    let rendered = render_toon(&envelope).expect("a renderable envelope");
-    assert_eq!(decoded(&rendered), as_json(&envelope));
+    let rendered = render_toon(&envelope, "status").expect("a renderable envelope");
+    assert_eq!(decoded(&rendered), as_wire(&envelope, "status"));
 }
 
 #[test]
 fn the_toon_output_has_only_the_trailing_newline_whatever_the_payload_holds() {
     // A newline inside a value is escaped, so the line count of the rendering stays one answer.
     let envelope = ok(adversarial_payload(), spec(SUMMARY));
-    body_of(&render_toon(&envelope).expect("a renderable envelope"));
+    body_of(&render_toon(&envelope, "status").expect("a renderable envelope"));
 }
 
 #[test]
@@ -1501,8 +1514,8 @@ fn adversarial_content_survives_the_toon_round_trip_unchanged() {
         },
     );
     assert_eq!(
-        decoded(&render_toon(&envelope).expect("a renderable envelope")),
-        as_json(&envelope)
+        decoded(&render_toon(&envelope, "status").expect("a renderable envelope")),
+        as_wire(&envelope, "status")
     );
 }
 
@@ -1515,22 +1528,22 @@ fn a_null_element_a_null_payload_and_an_empty_payload_all_round_trip() {
         spec(SUMMARY),
     );
     assert_eq!(
-        decoded(&render_toon(&with_nulls).expect("a renderable envelope")),
-        as_json(&with_nulls)
+        decoded(&render_toon(&with_nulls, "status").expect("a renderable envelope")),
+        as_wire(&with_nulls, "status")
     );
 
     let no_payload: Envelope<Value> =
         fail(AppError::internal("store refused"), spec("store refused"));
     assert!(no_payload.payload.is_none());
     assert_eq!(
-        decoded(&render_toon(&no_payload).expect("a renderable envelope")),
-        as_json(&no_payload)
+        decoded(&render_toon(&no_payload, "status").expect("a renderable envelope")),
+        as_wire(&no_payload, "status")
     );
 
     let empty_payload = ok(json!({}), spec(SUMMARY));
     assert_eq!(
-        decoded(&render_toon(&empty_payload).expect("a renderable envelope")),
-        as_json(&empty_payload)
+        decoded(&render_toon(&empty_payload, "status").expect("a renderable envelope")),
+        as_wire(&empty_payload, "status")
     );
 }
 
@@ -1538,7 +1551,7 @@ fn a_null_element_a_null_payload_and_an_empty_payload_all_round_trip() {
 fn a_long_summary_is_not_wrapped_into_a_second_line() {
     let summary = "y".repeat(2_000);
     let envelope = ok(json!({}), spec(&summary));
-    let rendered = render_toon(&envelope).expect("a renderable envelope");
+    let rendered = render_toon(&envelope, "status").expect("a renderable envelope");
     assert_eq!(
         decoded(&rendered)["summary"].as_str(),
         Some("y".repeat(2_000).as_str())
@@ -1549,7 +1562,7 @@ fn a_long_summary_is_not_wrapped_into_a_second_line() {
 #[test]
 fn a_uniform_array_renders_as_one_table_header_and_one_row_per_item() {
     let envelope = ok(json!({"results": uniform_skip_list()}), spec(SUMMARY));
-    let rendered = render_toon(&envelope).expect("a renderable envelope");
+    let rendered = render_toon(&envelope, "status").expect("a renderable envelope");
     let body = body_of(&rendered);
     let lines: Vec<&str> = body.lines().collect();
     // The table form is what makes a uniform list cheap: the field names appear once, not per row.
@@ -1579,10 +1592,10 @@ fn a_uniform_array_renders_as_one_table_header_and_one_row_per_item() {
 #[test]
 fn every_status_encodes_and_decodes_to_itself() {
     for (status, envelope) in all_statuses() {
-        let rendered = render_toon(&envelope).expect("a renderable envelope");
+        let rendered = render_toon(&envelope, "status").expect("a renderable envelope");
         assert_eq!(
             decoded(&rendered),
-            as_json(&envelope),
+            as_wire(&envelope, "status"),
             "{status} did not round-trip"
         );
     }
@@ -1596,20 +1609,20 @@ fn every_status_encodes_and_decodes_to_itself() {
 fn the_json_flag_picks_the_form() {
     let envelope = status_envelope();
     assert_eq!(
-        render_output(&envelope, true).expect("JSON"),
-        render_json(&envelope).expect("JSON")
+        render_output(&envelope, "status", true).expect("JSON"),
+        render_json(&envelope, "status").expect("JSON")
     );
     assert_eq!(
-        render_output(&envelope, false).expect("TOON"),
-        render_toon(&envelope).expect("TOON")
+        render_output(&envelope, "status", false).expect("TOON"),
+        render_toon(&envelope, "status").expect("TOON")
     );
 }
 
 #[test]
 fn both_forms_carry_the_same_envelope() {
     let envelope = status_envelope();
-    let toon = render_output(&envelope, false).expect("TOON");
-    let json = render_output(&envelope, true).expect("JSON");
+    let toon = render_output(&envelope, "status", false).expect("TOON");
+    let json = render_output(&envelope, "status", true).expect("JSON");
     assert_eq!(
         decoded(&toon),
         serde_json::from_str::<Value>(&json).expect("JSON")
@@ -1623,28 +1636,28 @@ fn both_forms_carry_the_same_envelope() {
 #[test]
 fn the_default_mcp_text_is_toon_and_parses_to_the_envelope() {
     let envelope = status_envelope();
-    let text = mcp_text(&envelope, false).expect("TOON");
+    let text = mcp_text(&envelope, "status", false).expect("TOON");
     // A protocol result is one string field, not a line stream: the newline `render_toon` adds would
     // be part of the answer text.
     assert!(!text.ends_with('\n'));
     assert_eq!(
         serde_toon::from_str::<Value>(&text).expect("TOON decodes"),
-        as_json(&envelope)
+        as_wire(&envelope, "status")
     );
 }
 
 #[test]
 fn the_json_mcp_text_is_json_still_without_a_newline() {
     let envelope = status_envelope();
-    let text = mcp_text(&envelope, true).expect("JSON");
+    let text = mcp_text(&envelope, "status", true).expect("JSON");
     assert!(!text.ends_with('\n'));
     assert_eq!(
         text,
-        serde_json::to_string(&envelope).expect("compact JSON")
+        serde_json::to_string(&as_wire(&envelope, "status")).expect("compact JSON")
     );
     assert_eq!(
         serde_json::from_str::<Value>(&text).expect("one JSON document"),
-        as_json(&envelope)
+        as_wire(&envelope, "status")
     );
 }
 
@@ -1659,6 +1672,10 @@ const STATUS_GOLDEN: &str = concat!(
 );
 
 /// The envelope a golden's `stdout` carries, read back through the Rust contract type.
+///
+/// The captured stdout has no `next_tools` key, but `Envelope` requires one to deserialise. An empty
+/// `next_tools` is inserted into the parsed copy used for the typed read only. The returned stdout is
+/// the untouched capture and is the byte expectation for the wire.
 fn golden_envelope() -> (String, Envelope<Value>) {
     let captured = fs::read_to_string(STATUS_GOLDEN).expect("the captured status golden");
     let captured: Value = serde_json::from_str(&captured).expect("the golden is a JSON document");
@@ -1672,20 +1689,30 @@ fn golden_envelope() -> (String, Envelope<Value>) {
         "the status golden was captured with the globals and no tool argument"
     );
     assert_eq!(captured["exit_code"], json!(0));
-    let envelope = serde_json::from_str(&stdout).expect("the golden's stdout is an envelope");
+    let mut parsed: Value = serde_json::from_str(&stdout).expect("the golden's stdout is JSON");
+    parsed
+        .as_object_mut()
+        .expect("the golden's stdout is an envelope object")
+        .entry("next_tools")
+        .or_insert(json!([]));
+    let envelope = serde_json::from_value(parsed).expect("the golden's stdout is an envelope");
     (stdout, envelope)
 }
 
 #[test]
 fn the_json_rendering_of_the_status_golden_is_byte_identical() {
     let (stdout, envelope) = golden_envelope();
-    // The capture wrote `JSON.stringify(envelope)` and the CLI appended one newline; a renderer that
-    // re-ordered `totals`, wrote an absent `stale_reason` as `null` or ended in two newlines answers
-    // a different byte string and fails here.
+    // The capture carries neither `next_tools` nor `decisive`, so the wire expectation is the captured
+    // stdout itself: nothing is withdrawn from it and nothing is added.
+    let rendered = render_json(&envelope, "status").expect("the golden envelope renders");
     assert_eq!(
-        render_json(&envelope).expect("the golden envelope renders"),
-        stdout,
-        "render_json must reproduce the TypeScript `--json` stdout byte for byte"
+        serde_json::from_str::<Value>(&rendered).expect("one JSON document"),
+        serde_json::from_str::<Value>(&stdout).expect("the golden stdout is JSON"),
+        "the wire carries the captured envelope's parsed value"
+    );
+    assert_eq!(
+        rendered, stdout,
+        "render_json must reproduce the captured stdout byte for byte"
     );
     assert!(
         stdout.ends_with('\n'),
@@ -1698,13 +1725,13 @@ fn the_json_rendering_of_the_status_golden_is_byte_identical() {
 fn the_toon_rendering_of_the_status_golden_decodes_back_to_it() {
     let (_, envelope) = golden_envelope();
     assert_eq!(
-        decoded(&render_toon(&envelope).expect("the golden envelope renders")),
-        as_json(&envelope),
+        decoded(&render_toon(&envelope, "status").expect("the golden envelope renders")),
+        as_wire(&envelope, "status"),
         "the default rendering carries the same envelope the JSON one does"
     );
     assert_eq!(
-        mcp_text(&envelope, true).expect("JSON"),
-        serde_json::to_string(&envelope).expect("compact JSON"),
+        mcp_text(&envelope, "status", true).expect("JSON"),
+        serde_json::to_string(&as_wire(&envelope, "status")).expect("compact JSON"),
         "the protocol text is the same bytes without the newline"
     );
 }
@@ -1743,4 +1770,140 @@ fn the_codes_are_the_documented_pair() {
             "{status} answered {code}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The wire projection: both aliases withdrawn, index coverage null, one ordering
+// ---------------------------------------------------------------------------------------------
+
+/// The top-level keys of an encoded envelope, in the order they were written.
+fn key_order(wire: &Value) -> Vec<String> {
+    wire.as_object()
+        .expect("a JSON object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn no_rendering_carries_next_tools_or_decisive_for_any_status_or_tool() {
+    for tool in ["status", "index"] {
+        for (status, envelope) in all_statuses() {
+            let json = render_json(&envelope, tool).expect("JSON");
+            let toon = render_toon(&envelope, tool).expect("TOON");
+            let text = mcp_text(&envelope, tool, false).expect("MCP TOON");
+            for (form, value) in [
+                (
+                    "json",
+                    serde_json::from_str::<Value>(body_of(&json)).expect("JSON"),
+                ),
+                ("toon", decoded(&toon)),
+                (
+                    "mcp",
+                    serde_json::from_str::<Value>(&text)
+                        .unwrap_or_else(|_| serde_toon::from_str(&text).expect("MCP TOON")),
+                ),
+            ] {
+                assert!(value.get("next_tools").is_none(), "{tool}/{status}/{form}");
+                assert!(
+                    value["read_status"].get("decisive").is_none(),
+                    "{tool}/{status}/{form}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn index_writes_coverage_null_and_every_other_tool_keeps_its_coverage() {
+    let envelope = status_envelope();
+    let index = decoded(&render_toon(&envelope, "index").expect("TOON"));
+    assert_eq!(index["coverage"], Value::Null);
+    let status = decoded(&render_toon(&envelope, "status").expect("TOON"));
+    assert_eq!(status["coverage"]["complete"], json!(true));
+    assert_eq!(status["coverage"]["indexed"], json!(530));
+}
+
+#[test]
+fn the_projection_keeps_the_envelope_key_order_without_the_withdrawn_keys() {
+    let envelope = status_envelope();
+    let expected = [
+        "status",
+        "summary",
+        "read_status",
+        "coverage",
+        "totals",
+        "truncated",
+        "truncation_reason",
+        "next",
+        "payload",
+    ];
+    for tool in ["status", "index"] {
+        let json = render_json(&envelope, tool).expect("JSON");
+        let json_value: Value = serde_json::from_str(body_of(&json)).expect("JSON");
+        assert_eq!(key_order(&json_value), expected, "{tool} JSON order");
+        let toon = decoded(&render_toon(&envelope, tool).expect("TOON"));
+        assert_eq!(key_order(&toon), expected, "{tool} TOON order");
+        let read_status: Value = serde_json::from_str(body_of(&json)).expect("JSON");
+        let keys: Vec<&String> = read_status["read_status"]
+            .as_object()
+            .expect("object")
+            .keys()
+            .collect();
+        assert_eq!(keys, ["generation", "indexed_at", "stale"]);
+    }
+}
+
+#[test]
+fn json_and_toon_carry_the_same_wire_value_for_index() {
+    let envelope = status_envelope();
+    let json: Value =
+        serde_json::from_str(body_of(&render_json(&envelope, "index").expect("JSON")))
+            .expect("JSON");
+    assert_eq!(
+        decoded(&render_toon(&envelope, "index").expect("TOON")),
+        json
+    );
+}
+
+#[test]
+fn the_mcp_text_has_no_newline_and_the_cli_rendering_has_exactly_one() {
+    let envelope = status_envelope();
+    for tool in ["status", "index"] {
+        for json in [false, true] {
+            let text = mcp_text(&envelope, tool, json).expect("MCP text");
+            assert!(!text.ends_with('\n'), "{tool} json={json}");
+        }
+        body_of(&render_toon(&envelope, tool).expect("TOON"));
+        body_of(&render_json(&envelope, tool).expect("JSON"));
+    }
+}
+
+#[test]
+fn a_truncated_page_keeps_its_continuation_and_the_typed_envelope_is_untouched() {
+    let envelope: Envelope<Value> = ok(
+        json!({"items": [1, 2]}),
+        spec(SUMMARY)
+            .with_truncation(TruncationReason::Page, Some(CURSOR.to_owned()))
+            .with_next_tools(["search"]),
+    );
+    let wire = decoded(&render_toon(&envelope, "search").expect("TOON"));
+    assert_eq!(wire["truncated"], json!(true));
+    assert_eq!(wire["truncation_reason"], json!("page"));
+    assert_eq!(wire["next"], json!(CURSOR));
+    assert!(wire.get("next_tools").is_none());
+    // Projection reads the envelope by reference: the typed contract still carries both fields.
+    assert!(!envelope.next_tools.is_empty());
+    assert_eq!(envelope.read_status.decisive, None);
+}
+
+#[test]
+fn a_failure_envelope_keeps_its_error_object_on_the_wire() {
+    let envelope: Envelope<Value> =
+        fail(AppError::internal("store refused"), spec("store refused"));
+    let wire = decoded(&render_toon(&envelope, "index").expect("TOON"));
+    assert_eq!(wire["status"], json!("error"));
+    assert_eq!(wire["error"]["message"], json!("store refused"));
+    assert_eq!(wire["coverage"], Value::Null);
+    assert!(wire.get("next_tools").is_none());
 }

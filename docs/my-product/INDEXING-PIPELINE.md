@@ -138,12 +138,13 @@ The worker's exit codes are unchanged by the migration. Consumers classify a run
 | `2` (pre-dispatch) | usage error or tree-confirmation refusal from §1.1; the worker never starts | no |
 
 - Worker `2` and pre-dispatch refusal `2` share a number. A consumer tells them apart by whether a worker
-  ran (the JSON outcome in `TOOLS-SPEC.md` §0.3 `index --json` is the accepted way once implemented).
-- `index --json` (accepted target, not yet implemented): one envelope line on stdout, `payload.outcome`
-  `published` or `nothing_to_do`, a structured `index_locked` error with `retry_after_ms` for exit `75`,
-  and structured error envelopes for other failures. Pre-dispatch refusals stay outside that guarantee.
-- `payload.files` counts follow `TOOLS-SPEC.md` §0.3: measured values, `null` when unknown. `skipped` is not
-  measured today. The top-level `coverage` becomes `null` after cutover.
+  ran: `index --json` reports the run's `payload.outcome` (`TOOLS-SPEC.md` §0.3).
+- `index --json`: one envelope line on stdout, `payload.outcome` `published` or `nothing_to_do`, a structured
+  `index_locked` error with `retry_after_ms` for exit `75`, and structured `internal` error envelopes for other
+  failures. Pre-dispatch refusals stay outside that guarantee.
+- `payload.files` counts follow `TOOLS-SPEC.md` §0.3: numbers when measured, `null` when unknown. `skipped` is absent
+  until measured. A confirmed no-op reports `parsed: 0`, `failed: 0`. Top-level `coverage` becomes `null` on `index`
+  answers at cutover (`TOOLS-SPEC.md` §8).
 - The `index` tool is for an absent graph (`bootstrapping`) only, under MCP. It never bypasses an unreadable
   or wrong-tree database. A valid warm graph keeps the existing tool behaviour. See `TOOLS-SPEC.md` §0.1.
 - Migration mapping and cutover procedure: `TOOLS-SPEC.md` §0 and `docs/maintainers.md`.

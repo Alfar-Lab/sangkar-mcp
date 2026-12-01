@@ -108,9 +108,23 @@ release. No version number is fixed for it. The maintainer announces that releas
 A correctness release (the stale-implies-`gte` and cold `status --json` exit fixes) ships on its own and
 does not wait for the cutover.
 
-**Rollback:** reinstall the last compatible release binary through the installer. The graph schema does
-not change, so no schema migration runs in either direction. Tags and publishing are separate steps, done
-by the maintainer.
+### Cutover checklist
+
+- [ ] Emitted contract, per `TOOLS-SPEC.md` §0.3 and §8: `read_status` has no `decisive`; no top-level
+  `next_tools`; `index` `coverage` is `null`; `payload.files` counts are numbers when measured and `null`
+  when unknown; `skipped` is absent until measured; a no-op reports `parsed: 0`, `failed: 0`.
+- [ ] Historical aliases (`TOOLS-SPEC.md` §0.2) appear only in labeled migration prose: the §0.2 table and
+  the sections marked historical (for example "Historical rationale" in §1.2). No current example, golden
+  or doc sample shows them as emitted after cutover.
+- [ ] Static routing lives in the embedded instructions; `suggested_next` and `next_call` stay per result.
+- [ ] Breaking release notes say the release is breaking, and name each removed key and each `null` change.
+- [ ] Rollback target is recorded (below) and reachable through the installer.
+- [ ] Nothing is tagged or published by the cutover commit; tags and registry steps are separate.
+
+**Rollback:** reinstall the last compatible release binary through the installer, for example
+`sh install.sh --version 0.7.0-beta.4` (tag `v0.7.0-beta.4`, which predates the compact-output commit
+`47ab249`). The graph schema does not change, so no schema migration runs in either direction. Tags and
+publishing are separate steps, done by the maintainer.
 
 ## Checks
 

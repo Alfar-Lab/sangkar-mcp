@@ -54,6 +54,6 @@ argument.
   `## Usage` (`### MCP & Skill`, `### CLI`), `## License`. Maintainer material
   belongs in `docs/maintainers.md`, not in a new top-level README section.
 - `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` — the agent-facing text embedded as `INSTRUCTIONS_TEXT`;
-  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (4 087 bytes, 4 075 characters).
+  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (5 490 bytes, 5 490 characters).
 
 Changing behaviour that a doc specifies means changing the doc in the same commit.

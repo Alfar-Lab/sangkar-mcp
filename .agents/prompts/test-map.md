@@ -66,7 +66,7 @@ payload that moves on purpose moves its golden in the same commit.
 | the `repo` verb: add, remove, list, config | `rust/crates/sangkar-cli/tests/repo_cmd.rs` |
 | the index gate: its five facts, the question, the refusal, `--yes` | `rust/crates/sangkar-cli/tests/index_gate.rs` |
 | the store lifecycle: what the handle opened, the reopen after a publish, `schema_too_new` | `rust/crates/sangkar-cli/tests/store_refresh.rs` |
-| any tool's answer on the three fixtures — key order, values, array order, `next`, exit code | `rust/crates/sangkar-cli/tests/goldens.rs`, which replays all 57 goldens in `rust/tests/golden/` against the binary cargo just built |
+| any tool's answer on the three fixtures — key order, values, array order, `next`, exit code and machine index publication | `rust/crates/sangkar-cli/tests/goldens.rs`, which replays all 60 goldens in `rust/tests/golden/` against the binary cargo just built |
 | the MCP handshake, the framing, an in-band error, stdout discipline | `rust/crates/sangkar-cli/tests/mcp_surface.rs`, over `rust/tests/vectors/mcp_session.ndjson` and `rust/tests/vectors/mcp_session_ts_only.json`; the server itself in `rust/crates/sangkar-cli/src/mcp.rs` |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
 | the release installer and its systemd user service | `sh scripts/test-install.sh`, with a simulated user manager and a local release fixture |

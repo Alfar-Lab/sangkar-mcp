@@ -582,7 +582,7 @@ fn an_exit_0_publishes_the_counts_the_worker_printed() {
     assert_eq!(env.status, Status::Ok, "{:?}", env.error);
     let payload = payload_of(&env);
     assert_eq!(payload.mode, IndexMode::Full);
-    assert_eq!(payload.duration_ms, 1450);
+    assert_eq!(payload.duration_ms, Some(1450));
     assert_eq!(
         payload.previous_generation.as_deref(),
         Some(GENERATION_LIVE)
@@ -591,17 +591,19 @@ fn an_exit_0_publishes_the_counts_the_worker_printed() {
     assert_eq!(
         payload.files,
         IndexFileCounts {
-            scanned: 12,
-            parsed: 11,
-            failed: 1,
-            skipped: 0,
+            scanned: Some(12),
+            parsed: Some(11),
+            failed: Some(1),
+            skipped: None,
         }
     );
     assert_eq!(env.read_status.generation, "g-new");
     assert!(!env.read_status.stale);
     assert_eq!(env.read_status.indexed_at, NOW);
-    assert_eq!(env.coverage.indexed, 11);
-    assert_eq!(env.coverage.failed, 1);
+    // Run counts live in the payload; coverage carries no run counts for telemetry to ingest.
+    assert_eq!(env.coverage.indexed, 0);
+    assert_eq!(env.coverage.skipped, 0);
+    assert_eq!(env.coverage.failed, 0);
     // The child never reports the gap list, so coverage may not claim completeness.
     assert!(!env.coverage.complete);
     assert!(
@@ -620,8 +622,8 @@ fn an_exit_0_publishes_the_counts_the_worker_printed() {
     let text = serde_json::to_string(&env).expect("serialise the answer");
     assert!(text.contains(r#""duration_ms":1450"#), "{text}");
     assert!(
-        text.contains(r#""files":{"scanned":12,"parsed":11,"failed":1,"skipped":0}"#),
-        "the payload key is `scanned`, the name handler.ts:57 gives it: {text}"
+        text.contains(r#""files":{"scanned":12,"parsed":11,"failed":1}"#),
+        "the payload key is `scanned`, and an unmeasured `skipped` is absent: {text}"
     );
     assert!(!text.contains("1450.0"));
 
@@ -674,10 +676,10 @@ fn an_exit_2_reports_nothing_to_do_and_still_registers() {
     assert_eq!(
         payload.files,
         IndexFileCounts {
-            scanned: 7,
-            parsed: 0,
-            failed: 0,
-            skipped: 0,
+            scanned: Some(7),
+            parsed: Some(0),
+            failed: Some(0),
+            skipped: None,
         }
     );
     assert_eq!(
@@ -699,6 +701,123 @@ fn an_exit_2_reports_nothing_to_do_and_still_registers() {
         fixture.registry().repos,
         vec![canonical_root(&fixture.ctx.config.repo_root, None)]
     );
+}
+
+#[test]
+fn a_publish_without_measured_counts_reports_null_and_omits_unmeasured_keys() {
+    let fixture = Fixture::with_script(
+        "bare.sh",
+        &[line(
+            "worker.published",
+            "info",
+            &[("generation", json!("g-new"))],
+        )],
+        0,
+    );
+
+    let env = handle(&fixture.ctx, &IndexArgs::default());
+
+    let payload = payload_of(&env);
+    assert_eq!(
+        payload.files,
+        IndexFileCounts {
+            scanned: None,
+            parsed: None,
+            failed: Some(0),
+            skipped: None,
+        }
+    );
+    assert_eq!(payload.duration_ms, None);
+    assert_eq!(env.summary, "Full index published.");
+    let wire = serde_json::to_value(&env).expect("serialise the answer");
+    assert_eq!(
+        wire["payload"]["files"],
+        json!({"scanned": null, "parsed": null, "failed": 0})
+    );
+    assert!(wire["payload"].get("duration_ms").is_none());
+    // The failure count is measured in the payload; coverage stays unknown and carries no counts.
+    assert_eq!(env.coverage.indexed, 0);
+    assert_eq!(env.coverage.failed, 0);
+    assert!(!env.coverage.complete);
+}
+
+#[test]
+fn a_measured_zero_is_a_zero_on_the_wire_and_a_missing_count_is_null() {
+    let fixture = Fixture::with_script(
+        "empty-tree.sh",
+        &[line(
+            "worker.published",
+            "info",
+            &[("files", json!(0)), ("durationMs", json!(0))],
+        )],
+        0,
+    );
+
+    let env = handle(&fixture.ctx, &IndexArgs::default());
+
+    let payload = payload_of(&env);
+    assert_eq!(payload.files.scanned, Some(0));
+    assert_eq!(payload.files.parsed, Some(0));
+    assert_eq!(payload.duration_ms, Some(0));
+    let wire = serde_json::to_value(&env).expect("serialise the answer");
+    assert_eq!(
+        wire["payload"]["files"],
+        json!({"scanned": 0, "parsed": 0, "failed": 0})
+    );
+    assert_eq!(wire["payload"]["duration_ms"], json!(0));
+}
+
+#[test]
+fn parsed_is_unknown_when_the_child_reports_more_failures_than_files() {
+    let fixture = Fixture::with_script(
+        "contradiction.sh",
+        &[
+            line("worker.file_not_parsed", "warn", &[("path", json!("a.ts"))]),
+            line("worker.file_not_parsed", "warn", &[("path", json!("b.ts"))]),
+            line("worker.published", "info", &[("files", json!(1))]),
+        ],
+        0,
+    );
+
+    let env = handle(&fixture.ctx, &IndexArgs::default());
+
+    let payload = payload_of(&env);
+    assert_eq!(payload.files.scanned, Some(1));
+    assert_eq!(payload.files.parsed, None);
+    assert_eq!(payload.files.failed, Some(2));
+    assert_eq!(env.summary, "Full index published.");
+}
+
+#[test]
+fn a_no_op_without_a_files_count_reports_zero_parses_and_null_scanned() {
+    let fixture = Fixture::with_script("quiet.sh", &[line("worker.nothing_to_do", "info", &[])], 2);
+
+    let env = handle(&fixture.ctx, &IndexArgs::default());
+
+    let payload = payload_of(&env);
+    assert_eq!(payload.outcome, IndexOutcome::NothingToDo);
+    assert_eq!(
+        payload.files,
+        IndexFileCounts {
+            scanned: None,
+            parsed: Some(0),
+            failed: Some(0),
+            skipped: None,
+        }
+    );
+    assert_eq!(
+        env.summary,
+        "Nothing to do: the graph already matches the working tree."
+    );
+    let wire = serde_json::to_value(&env).expect("serialise the answer");
+    assert_eq!(
+        wire["payload"]["files"],
+        json!({"scanned": null, "parsed": 0, "failed": 0})
+    );
+    // A no-op's zero parses are payload facts only; coverage must not ingest them as indexed.
+    assert_eq!(env.coverage.indexed, 0);
+    assert_eq!(env.coverage.failed, 0);
+    assert!(!env.coverage.complete);
 }
 
 #[test]
@@ -874,7 +993,7 @@ fn register_false_indexes_without_publishing_the_tree_to_the_registry() {
             ..IndexArgs::default()
         },
     );
-    assert_eq!(payload_of(&env).files.scanned, 3);
+    assert_eq!(payload_of(&env).files.scanned, Some(3));
     assert!(!fixture.registered());
     assert!(
         logged_since(0)
@@ -905,7 +1024,7 @@ fn an_unwritable_registry_warns_once_and_leaves_the_published_answer_alone() {
 
     assert_eq!(env.status, Status::Ok, "{:?}", env.error);
     assert_eq!(env.read_status.generation, "g-new");
-    assert_eq!(payload_of(&env).files.scanned, 3);
+    assert_eq!(payload_of(&env).files.scanned, Some(3));
     let lines = logged_since(mark);
     let warned: Vec<&(String, String)> = lines
         .iter()
@@ -1046,8 +1165,9 @@ fn graphless_exit_0_publishes_with_outcome_and_no_prior_generation() {
     assert_eq!(payload.outcome, IndexOutcome::Published);
     assert_eq!(payload.previous_generation, None);
     assert_eq!(payload.mode, IndexMode::Fast);
-    assert_eq!(payload.files.scanned, 3);
-    assert_eq!(payload.files.failed, 1);
+    assert_eq!(payload.files.scanned, Some(3));
+    assert_eq!(payload.files.failed, Some(1));
+    assert_eq!(payload.duration_ms, Some(120));
     assert_eq!(env.read_status.generation, "g-new");
     assert!(fixture.registered(), "exit 0 registers when enabled");
 }
@@ -1067,7 +1187,7 @@ fn graphless_exit_2_is_nothing_to_do_and_registers() {
     assert_eq!(code, 2);
     let payload = payload_of(&env);
     assert_eq!(payload.outcome, IndexOutcome::NothingToDo);
-    assert_eq!(payload.files.scanned, 7);
+    assert_eq!(payload.files.scanned, Some(7));
     assert!(fixture.registered(), "exit 2 registers when enabled");
 }
 

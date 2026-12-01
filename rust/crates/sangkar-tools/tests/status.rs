@@ -2002,7 +2002,8 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
         ["project", "graph", "unresolved", "paths"]
     );
 
-    // Every envelope field whose value is a property of the answer rather than of the run.
+    // Every envelope field whose value is a property of the answer rather than of the run. The
+    // `next_tools` is written by the handler from the routing table and is absent from the compact golden.
     for key in [
         "status",
         "summary",
@@ -2011,7 +2012,6 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
         "truncated",
         "truncation_reason",
         "next",
-        "next_tools",
     ] {
         assert_eq!(actual[key], expected[key], "{key}");
     }
@@ -2029,7 +2029,7 @@ fn the_golden_polyglot_answer_matches_key_for_key_and_value_for_value() {
     );
     // Per-run and composition-root fields, both outside the handler's half of the answer:
     // `stale_checked_at` is the freshness verdict's own wall clock (`tests/parity/README.md` lists
-    // it as per-run) and `decisive` is filled once by `route()`, which this crate does not own yet.
+    // it as per-run); `read_status.decisive` is filled once by `route()`, and `next_tools` by the handler.
     assert!(
         actual["read_status"]["stale_checked_at"]
             .as_str()

@@ -12,6 +12,7 @@ shapes and magnitudes are plausible rather than invented from nothing. Two rules
 
 - every field shown is required by the envelope unless marked "when truncated" / "when ambiguous";
 - no field is ever omitted silently — absence of a list means the list is empty, not unknown.
+- the JSON in §1.1, §2–§7 and §8 shows the post-cutover shape: no `read_status.decisive`, no top-level `next_tools`, and `index` `coverage` is `null`. Those aliases are still emitted until cutover (§0.2); they are historical, not part of the final contract.
 
 ---
 
@@ -31,12 +32,12 @@ cutover and rollback"). A correctness release ships independently of that cutove
 | Cold `status --json` | Returns the `bootstrapping` envelope and exits `1`. Only `--json` changes this exit code. |
 | Graphless MCP `index` | The MCP `index` tool may run without a graph only when the graph is absent (`bootstrapping`). It never bypasses an unreadable or wrong-tree database: that is reported through `status`. A valid warm graph (including a stale one) keeps the existing `index` tool behaviour. |
 
-### 0.2 Deprecated fields (still emitted in phase_0)
+### 0.2 Historical aliases (emitted until cutover, then removed)
 
 | Field | Status | Replacement |
 |---|---|---|
-| `read_status.decisive` | deprecated; still written by the root | Freshness: `read_status.stale`. Completeness: `coverage.complete`, `coverage.unresolved_edges`, `totals.total_relation`, `truncated`. |
-| `next_tools` (static list per tool) | deprecated; still emitted | Later moved into the embedded instructions. No response key replaces it. Result-specific next actions (for example the `next` cursor and candidate follow-ups) stay in the response. |
+| `read_status.decisive` | historical alias; written by the root until cutover, then removed | Freshness: `read_status.stale`. Completeness: `coverage.complete`, `coverage.unresolved_edges`, `totals.total_relation`, `truncated`. |
+| `next_tools` (static list per tool) | historical alias; emitted until cutover, then removed | Static routing moves into the embedded instructions. No response key replaces it. Result-specific next actions stay in the response: `next`, `suggested_next`, `next_call`. |
 
 Old meaning of `decisive`: `false` exactly when `stale` is `true`. Its replacement carries the same
 information with no second authority, so consumers must not read `decisive` as completeness.
@@ -58,19 +59,34 @@ None of these keys is removed by phase_0.
 | `trace` identity node and candidate counters | identity node kept; counters are `totals` (`candidates_total`, `candidates_shown`); not-indexed evidence goes to `coverage`; unresolved rows use the existing filter; material evidence retained |
 | `impact` `drivers` with low or empty level | omitted; medium and high retained |
 | `expand` direct `why` | mode-local; omitted unless it carries value; drift never emits content |
-| `index` payload file counts | `payload.files`: `scanned`, `parsed`, `failed` are reported when measured; `null` when unknown. `files.skipped` is not measured today and is absent until it is. |
-| `index` top-level `coverage` | `null` after cutover |
+| `index` payload file counts | `payload.files`: `scanned`, `parsed`, `failed` are numbers when measured and `null` when unknown. `skipped` is not measured today and is absent until it is. A confirmed no-op reports `parsed: 0`, `failed: 0` because no parse ran. |
+| `index` top-level `coverage` | `null` after cutover: `index` makes no coverage claim; use `status` for coverage |
 
-For every count above, a measured `0` and an unknown `null` are different answers. Do not read a missing or `null` count as `0`.
+For every count above, a measured `0` and an unknown `null` are different answers. Do not read a missing or `null` count as `0`. Executable meaning after cutover:
 
-#### `index --json` outcomes (accepted target, not yet implemented)
+| Wire value | Consumer does |
+|---|---|
+| a number, `0` included | act on it; `0` is a measured zero |
+| `null` count, or absent key (`payload.files.skipped`) | unknown: do not sum, compare or treat as `0`; ask `status` if the number matters |
+| `coverage: null` on `index` | no coverage claim from this run; call `status` |
+| `totals.<list>_total: null` | the list does not apply to this scope; not a zero-result answer |
+
+#### `index --json` outcomes
 
 `sangkar index --json` is accepted to print one envelope line on stdout:
 
-- published: `payload.outcome: "published"`.
-- nothing to do: `payload.outcome: "nothing_to_do"`.
-- another indexer holds the lock: structured error `index_locked` with `retry_after_ms`; the caller retries after that delay.
-- other failures: structured error envelope.
+- published: `payload.outcome: "published"`; `payload.files` numbers as measured; `mode`, `duration_ms` and `previous_generation` included as available.
+- nothing to do: `payload.outcome: "nothing_to_do"`; the live generation stays in `read_status`; `payload.files.scanned` is measured, `parsed` and `failed` are `0` because no parse ran.
+- another indexer holds the lock: exit `75`; `error.code: "index_locked"`, `error.retryable: true`, and `error.retry_after_ms` when the worker reported it. Wait that many milliseconds, then retry the same call.
+- other failures: `error.code: "internal"`, `payload: null`, no `error.retryable` key. `error.message` depends on the cause:
+  - worker exits with a code other than `0`, `2` or `75`: `the index worker failed (exit <code>): <worker's last error line>`; exit is that raw code.
+  - worker killed by a signal: `the index worker failed (<signal>): <worker's last error line>`; exit `1`.
+  - worker killed by this tool after its deadline: `the index worker did not finish and was killed after <time>: <worker's last error line>`; exit `1`.
+  - worker cannot be started: `could not start the index worker <command>: <OS error>`; exit `1`. Hint names `worker_cmd` (`SANGKAR_WORKER_CMD`, or this executable).
+  - no worker command configured: `no worker command is configured`; exit `1`.
+  - worker exits `0` without a `worker.published` report: `the index worker exited 0 without publishing a report`; exit is the raw `0`, with `status: error`.
+  - waiting on or reaping the worker fails: `cannot wait for the index worker: <error>` or `cannot reap the index worker: <error>`; exit `1`.
+  Every failure hint is `run \`sangkar index\` and read its stderr for the full run`, except the spawn and no-command hints above.
 
 Raw worker exit codes are preserved, including any arbitrary nonzero code the worker returns. A spawn failure or signal termination exits `1`. Pre-dispatch refusals (usage errors, the tree confirmation from `INDEXING-PIPELINE.md` §1.1) happen before the worker starts, exit `2` on stderr, and are outside the JSON guarantee.
 
@@ -78,7 +94,9 @@ Raw worker exit codes are preserved, including any arbitrary nonzero code the wo
 
 - **Cutover:** the maintainer announces the breaking release after known clients have moved to the
   replacement fields and the contract checks in `docs/maintainers.md` pass. No version number is fixed here.
-- **Rollback:** reinstall the last compatible release binary. The graph schema is unchanged, so no schema
+- **Explicit notice:** the breaking release notes say it is breaking and name each removed key (`read_status.decisive`, top-level `next_tools`, the §0.3 aliases) and each `null` change (`index` `coverage`).
+- **Wire status:** the post-cutover shape in §0.3 and §8 is the current working-tree contract. No release carries it yet; the next release is the breaking one.
+- **Rollback:** reinstall the last compatible release binary (`0.7.0-beta.4` today, the release before the compact output commit: run the installer with `--version 0.7.0-beta.4`). The graph schema is unchanged, so no schema
   migration is needed.
 - Removed fields are not promised to stay compatible after the cutover.
 - **Breaking boundary:** the removals and renames in §0.3 and §0.5 are breaking changes and ship only in the
@@ -145,8 +163,7 @@ alongside their replacements.
     "indexed_at": "2026-11-17T13:50:15Z",
     "stale": true,
     "stale_reason": "3 files changed since index",
-    "stale_checked_at": "2026-11-17T14:02:00Z",
-    "decisive": false
+    "stale_checked_at": "2026-11-17T14:02:00Z"
   },
   "coverage": {
     "complete": false,
@@ -161,12 +178,11 @@ alongside their replacements.
   "truncated": false,
   "truncation_reason": null,
   "next": null,
-  "next_tools": ["expand"],
   "payload": { }
 }
 ```
 
-`status` ∈ `ok | ambiguous | not_found | error | bootstrapping`.
+`status` ∈ `ok | ambiguous | not_found | error | bootstrapping`. `index` is the one exception: its `coverage` is `null` after cutover (§8).
 
 The block above is the *shape*, written as JSON because that is what a reader can check field by
 field. What is delivered is TOON — the same keys, the same values, the same nesting, spelled in fewer
@@ -189,7 +205,7 @@ could still be user-defined code — §2) and `candidates_shown` (the candidate 
 after budget trimming, beside `candidates_total`, the full tie size — §3, §7). `emit()` remains
 the single truncation point and downgrades `total_relation` from `eq` to `gte` when it cuts.
 
-**`read_status.decisive`.** `false` exactly when `stale` is `true`; filled by the composition root,
+**`read_status.decisive` (historical alias, §0.2; removed at cutover).** Until then it is `false` exactly when `stale` is `true`, filled by the composition root,
 never by a handler; a stale answer is self-describing, not silently wrong. A handler knows its own
 verdict and not the freshness it answered under, so the one place that sees both — `route()` in
 `src/index.ts` — writes this field, and it writes it after the `root_mismatch` downgrade, which is
@@ -202,7 +218,7 @@ each answering a different question:
 
 | key | type | what it is |
 |---|---|---|
-| `coverage.skipped` | integer | the count of `not_indexed` rows in the scope this answer assembled — the rows the list beside it holds, so `coverage.skipped` is `coverage.not_indexed.length` in every answer that assembles coverage from the graph (`status`, `summary`, `impact`, `trace`, `expand`); what the *repository* never read is `totals.not_indexed_total`'s job. `index` is the one answer this does not describe: it reports a run's accounting, so its `skipped` is the run's count of non-indexable paths and its list is empty by construction (§8) |
+| `coverage.skipped` | integer | the count of `not_indexed` rows in the scope this answer assembled — the rows the list beside it holds, so `coverage.skipped` is `coverage.not_indexed.length` in every answer that assembles coverage from the graph (`status`, `summary`, `impact`, `trace`, `expand`); what the *repository* never read is `totals.not_indexed_total`'s job. `index` makes no coverage claim: its top-level `coverage` is `null` after cutover (§8), and its run counts live in `payload.files` (§0.3) |
 | `coverage.tests` | object | `{ nodes, languages: [{ language, nodes }] }` — the test corpus this graph indexed. `nodes: 0` means no test symbols were indexed, a different fact from "nothing covers this change"; `status` and `summary` always carry it, and the other tools do not pay for the query |
 | `totals.not_indexed_total` | integer | the repo-wide count of paths the index never read, read from the graph rather than from this answer's list; `status`, `summary` and `expand` report the same number for one generation, so a narrow scope cannot understate what the repository never read |
 
@@ -220,17 +236,17 @@ unless nothing else can pay for it.
 | `coverage.complete` / `unresolved_edges` | this is what converts "0 callers" into either a fact or a caveat. Without it the agent will assert absences the index cannot support. |
 | `totals.total_relation` | `eq` vs `gte` is the single cheapest honest signal in the whole protocol. It costs ~20 bytes and prevents the worst class of error. |
 | `truncated` + `next` | truncation without a continuation is data loss the agent cannot detect. |
-| `next_tools` | with six tools and no prompt scaffolding, this is how the agent routes. CRG got 43 % of its calls from prompts that hard-coded exactly this chaining. |
+| `next_tools` | historical alias (§0.2), removed at cutover. Routing moves to the embedded instructions; result-specific `suggested_next` and `next_call` stay. Measured: CRG got 43 % of its calls from prompts that hard-coded this chaining. |
 | `summary` | the one field a model can quote directly into its answer without re-serialising anything. |
 
-**Decision: `read_status` keeps its field set.** Issue #9's item 2 proposed a compact form for the
+**Historical rationale (pre-cutover, not the post-cutover contract). Decision: `read_status` keeps its field set.** Issue #9's item 2 proposed a compact form for the
 common fresh answer, and this is the recorded answer: no. A fresh graph fills the first three members
 (`generation`, `indexed_at`, `stale`) and the rest by whichever layer knows them — `stale_reason` only
 when `stale` is true, `stale_checked_at` by the handler that ran the check, `decisive` by the
 composition root (§1.1) — so the whole set costs a measured few dozen tokens per answer, and
 `next_tools` on the same answer is worth more than a compact form would save. `read_status` is a public
 contract rather than an internal detail: `DESIGN.md` §5 fixes its members, and a second shape would
-have to say twice which of `stale` and `decisive` is authoritative.
+have to say twice which of `stale` and `decisive` is authoritative. After cutover `read_status` is `{generation, indexed_at, stale, stale_reason?, stale_checked_at?}`: `decisive` is removed with `next_tools` (§0.2).
 
 ### 1.3 The `repo` argument (all seven tools)
 
@@ -367,7 +383,6 @@ An example of the census on its own (`diagnostics` view; default omits `buckets`
   "truncated": false,
   "truncation_reason": null,
   "next": null,
-  "next_tools": ["expand"],
   "payload": {
     "project": { "name": "acme-graph-7f3a", "root": "/work/acme-graph", "branch": "staging", "remote": "origin", "commit": "bbdda4b9" },
     "graph": { "nodes": 13955, "edges": 130044 },
@@ -448,7 +463,6 @@ are separate products.
   "truncated": true,
   "truncation_reason": "budget",
   "next": "cur_8f21ad",
-  "next_tools": ["expand"],
   "payload": {
     "resolution": {
       "query": "resolve_bare_call_targets",
@@ -528,7 +542,6 @@ are separate products.
   "truncated": true,
   "truncation_reason": "budget",
   "next": null,
-  "next_tools": ["search", "status"],
   "payload": {
     "candidates": [
       {
@@ -596,7 +609,6 @@ uniformly.
   "totals": { "changed_files_total": 3, "changed_symbols_total": 5, "test_gaps_total": 2, "removed_symbols_total": 0, "impacted_total": 41, "unresolved_material": 188, "not_indexed_total": 12, "total_relation": "gte" },
   "truncated": false,
   "next": null,
-  "next_tools": ["impact", "trace", "expand"],
   "payload": {
     "base": "bbdda4b9",
     "changed_files": [
@@ -801,7 +813,6 @@ nine of these and produced a 190-byte answer on a clean tree; the knobs cost mor
   "truncated": true,
   "truncation_reason": "budget",
   "next": "cur_31be07",
-  "next_tools": ["trace", "expand"],
   "payload": {
     "changed": [
       { "path": "src/graph.py", "state": "modified", "symbols": 3, "entry_point": false },
@@ -937,7 +948,6 @@ and `status` as "what the repository never read".
   "truncated": false,
   "truncation_reason": null,
   "next": null,
-  "next_tools": ["trace", "status"],
   "payload": {
     "target": { "id": 1003, "qn": "src/graph.py", "kind": "file", "lines": [1, 5859] },
     "what": "outline",
@@ -970,7 +980,6 @@ arity.
   "truncated": false,
   "truncation_reason": null,
   "next": null,
-  "next_tools": ["trace", "status"],
   "payload": {
     "target": { "id": 3211, "qn": "src/graph.py::GraphStore.resolve_bare_call_targets", "kind": "method", "lines": [3201, 3216] },
     "what": "source",
@@ -998,7 +1007,6 @@ current.
   "truncated": true,
   "truncation_reason": "budget",
   "next": null,
-  "next_tools": ["trace", "status"],
   "payload": {
     "target": "Widget",
     "candidates": [
@@ -1057,17 +1065,66 @@ The summary uses the same counts. Each returned candidate's `next_call` passes i
 ```json
 {
   "status": "ok",
-  "summary": "Full index published: 530 files, 13,955 nodes, 130,044 edges in 41.2s.",
-  "read_status": { "generation": "g-9c02d1", "indexed_at": "2026-11-17T14:10:02Z", "stale": false },
-  "coverage": { "complete": false, "indexed": 530, "skipped": 12, "failed": 3, "unresolved_edges": 0, "not_indexed": [] },
+  "summary": "Full index published: 539 file(s) parsed, 3 failed in 41.2s.",
+  "read_status": { "generation": "g-9c02d1", "indexed_at": "2026-11-17T14:10:02Z", "stale": false, "stale_checked_at": "2026-11-17T14:10:02Z" },
+  "coverage": null,
+  "totals": { "total_relation": "gte" },
+  "truncated": false,
+  "truncation_reason": null,
+  "next": null,
   "payload": {
     "mode": "full",
     "duration_ms": 41203,
     "previous_generation": "g-7f3a91",
-    "files": { "scanned": 542, "parsed": 530, "failed": 3, "skipped": 12 }
+    "files": { "scanned": 542, "parsed": 539, "failed": 3 },
+    "outcome": "published"
   }
 }
 ```
+
+**Other outcomes** (`coverage` is `null` on every `index` answer; `totals` is `gte` on every `index` answer, because `index` makes no coverage claim):
+
+```json
+{
+  "status": "ok",
+  "summary": "Nothing to do: the graph already matches the working tree (542 files scanned).",
+  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": false, "stale_checked_at": "2026-11-17T14:02:00Z" },
+  "coverage": null,
+  "totals": { "total_relation": "gte" },
+  "truncated": false,
+  "truncation_reason": null,
+  "next": null,
+  "payload": {
+    "mode": "full",
+    "duration_ms": 812,
+    "previous_generation": "g-7f3a91",
+    "files": { "scanned": 542, "parsed": 0, "failed": 0 },
+    "outcome": "nothing_to_do"
+  }
+}
+```
+
+```json
+{
+  "status": "error",
+  "summary": "another indexer (pid 4242) is writing this graph",
+  "read_status": { "generation": "g-7f3a91", "indexed_at": "2026-11-17T13:50:15Z", "stale": true, "stale_reason": "the index run did not publish; the live generation is unchanged", "stale_checked_at": "2026-11-17T14:02:00Z" },
+  "coverage": null,
+  "totals": { "total_relation": "gte" },
+  "truncated": false,
+  "truncation_reason": null,
+  "next": null,
+  "payload": null,
+  "error": { "code": "index_locked", "message": "another indexer (pid 4242) is writing this graph", "hint": "wait for it to finish and retry; the lock file is <lock path>", "retryable": true, "retry_after_ms": 1500 }
+}
+```
+
+Wire notes for the examples above: `payload` keys are in the order `mode`, `duration_ms`, `previous_generation`,
+`files`, `outcome`. `payload.files.skipped` is absent (not measured). `error` is absent on success and present
+only on failure; `error.retryable` and `error.retry_after_ms` are absent unless set. `error` for failures
+other than `index_locked` is listed in "`index --json` outcomes" in §0.3. Keys `decisive` and `next_tools` are
+never on the wire after cutover.
+
 
 ### Why this tool exists at all, and why it is a repair tool
 
@@ -1078,7 +1135,7 @@ tool: under MCP, call it only when `status` reports no graph (`bootstrapping`) o
 wrong, call `status` and report — do not rebuild.
 
 The output deliberately reports `previous_generation` and the full file accounting: after a rebuild the
-only questions are "did it take" and "what did it still miss", and both are in the envelope already.
+only questions are "did it take" and "what did it still miss", `payload.outcome` and `read_status` answer the first; `status` answers the second, because `index` makes no coverage claim.
 
 ---
 

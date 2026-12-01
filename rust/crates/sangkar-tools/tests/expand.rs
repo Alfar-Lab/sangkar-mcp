@@ -1802,11 +1802,15 @@ const PARITY_REPO: &str = "/tmp/sangkar-parity-capture/polyglot/polyglot";
 ///
 /// One field is normalised, and it is the composition root's rather than the handler's:
 /// `read_status.decisive` is set by `route()` after the handler returns, so a unit test that claimed
-/// it would be claiming knowledge of whether the answer ends the agent's search. The generation and
-/// `indexed_at` are *not* normalised here: the fixture serves the golden's own publish, so they are
-/// the captured values.
+/// it would be claiming knowledge of whether the answer ends the agent's search. `next_tools` is the
+/// same root-owned routing promise. The generation and `indexed_at` are *not* normalised here: the
+/// fixture serves the golden's own publish, so they are the captured values.
 fn served(envelope: &Envelope<Value>) -> Value {
     let mut value = serde_json::to_value(envelope).expect("the envelope is JSON");
+    value
+        .as_object_mut()
+        .expect("an envelope object")
+        .shift_remove("next_tools");
     value["read_status"]
         .as_object_mut()
         .expect("a read_status object")

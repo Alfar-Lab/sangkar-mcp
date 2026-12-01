@@ -17,9 +17,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test index; assert measured zero versus null and unknown coverage, including missing report data."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:31:42Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:31:57Z",
+          "detail": "OUT-201 done. Payload files now Option counts: measured zero vs null; skipped absent until measured; no-op parsed/failed Some(0). Coverage always unknown (complete:false, zeros) via unknown_coverage(). cargo test -p sangkar-tools --test index: 23 passed, 0 failed. cargo fmt --check and cargo check --workspace --all-targets pass. Files: handler.rs, tests/index.rs only."
+        },
+        {
+          "time": "2026-12-01T07:33:02Z",
+          "detail": "VERIFIED | index suite 23/23. Publish and no-op separate measured/unknown file counts from typed incomplete coverage; worker protocol, report validation, raw exit codes and owned scope preserved."
+        }
+      ],
+      "updated_at": "2026-12-01T07:33:05Z"
     },
     {
       "id": "OUT-202",
@@ -42,9 +51,22 @@
         ],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test args_render; assert absence of both aliases, index coverage null, valid graph coverage and preserved newlines."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:31:42Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:29:35Z",
+          "detail": "ESCALATE, no edits. Baseline args_render: 64 passed 0 failed. Conflict: spec omits read_status.decisive and next_tools on tool envelopes, but polyglot goldens (goldens.rs parity compare) and unowned tests dispatch.rs, binary_smoke.rs, mcp_surface.rs assert both. Need orchestrator decision: drop aliases on wire and update those tests, or keep them."
+        },
+        {
+          "time": "2026-12-01T07:40:43Z",
+          "detail": "render.rs: shared project() drops next_tools and read_status.decisive via shift_remove, sets coverage null for index; JSON, TOON, MCP text all use it. dispatch.rs/mcp.rs pass tool identity (MCP uses registry name, unknown maps to empty). args_render: 71/71 pass, rustfmt clean on owned files. Golden snapshots and binary_smoke not touched."
+        },
+        {
+          "time": "2026-12-01T07:40:58Z",
+          "detail": "VERIFIED | args_render 71/71; ordered projection removes aliases, keeps query coverage and cursors, nulls index coverage using validated identity, preserves CLI/MCP newlines and typed budgeting/recording."
+        }
+      ],
+      "updated_at": "2026-12-01T07:41:02Z"
     },
     {
       "id": "OUT-203",
@@ -61,9 +83,22 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-core --test instructions; instructions remain present on MCP initialize and contain actionable chains."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:31:42Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:24:01Z",
+          "detail": "Added decisive/source rules to INSTRUCTIONS.md; repinned 4542 bytes/4530 chars. instructions test 8/8 pass; rustfmt --check clean. BLOCKER: sangkar-cli mcp_surface the_handshake_reports_this_process_and_the_published_guide fails, guide differs from recorded rust/tests/vectors/mcp_session.ndjson (outside owned files). Orchestrator decision needed."
+        },
+        {
+          "time": "2026-12-01T07:29:47Z",
+          "detail": "INSTRUCTIONS.md rewritten to 5490 B/5490 chars ASCII; removed next_tools/decisive; added chains, cursor, exactness rules, index null-after-cutover note. Core tests repinned, 6 behavioral tests added: instructions 13/13, sangkar-core suite green, fmt clean. Initializer sends current guide. Handshake mcp_surface fails on stale vector (OUT-205)."
+        },
+        {
+          "time": "2026-12-01T07:33:28Z",
+          "detail": "VERIFIED | instructions 13/13; isolated MCP initialize emitted one frame with exact current embedded instructions. Historical handshake expectation to be updated in OUT-205; original capture stays unchanged."
+        }
+      ],
+      "updated_at": "2026-12-01T07:33:32Z"
     },
     {
       "id": "OUT-204",
@@ -82,9 +117,18 @@
         "steps": [],
         "verify": "git diff --check; maintainer checklist and current examples distinguish historical aliases from emitted contract."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:31:42Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:59:38Z",
+          "detail": "OUT-204 docs edited: TOOLS-SPEC 8 examples fixed (totals gte, truncated/next null, payload null on error, error omitted on success, publish 542/539/3 41.2s, key order); 0.3 failure messages per cause, raw exit kept; 0.4 wire-status note; historical rationale labeled. DESIGN, INDEXING-PIPELINE, maintainers checklist updated. JSON 8 parses; diff --check clean."
+        },
+        {
+          "time": "2026-12-01T08:00:46Z",
+          "detail": "VERIFIED | three §8 index examples parse and match wire order, coverage, outcomes and file accounting. Raw exit mapping, breaking notice and no schema migration documented. Rollback tag v0.7.0-beta.4 resolves to ancestor 5b11abd. git diff --check clean."
+        }
+      ],
+      "updated_at": "2026-12-01T08:00:52Z"
     },
     {
       "id": "OUT-205",
@@ -106,9 +150,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test dispatch --test mcp_surface; no superseded wire assumptions and no protocol regressions."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:31:53Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T08:01:44Z",
+          "detail": "Tests only: mcp_surface.rs and dispatch.rs. Aliases decisive/next_tools now asserted absent (get().is_none()) at 9 sites; recorded TOON envelopes compared after shift_remove via recorded_without_aliases; handshake instructions == INSTRUCTIONS_TEXT.trim_end(). Added TOON-vs-JSON decode, coverage null, empty, diagnostics, ranking tests. dispatch 12 + mcp_surface 24 pass."
+        },
+        {
+          "time": "2026-12-01T08:07:03Z",
+          "detail": "VERIFIED | dispatch 13/13, MCP 26/26. JSON/TOON compact parity, index coverage null, graphless bootstrapping, exact scoped empty, fresh partial gte, stale moved root, and CLI/MCP detail opts covered. Protocol and recorded cursor assertions retained."
+        }
+      ],
+      "updated_at": "2026-12-01T08:07:06Z"
     },
     {
       "id": "OUT-206",
@@ -131,9 +184,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens; all existing probes replay and machine index outcomes are parsed and checked."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:32:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:54:08Z",
+          "detail": "Recaptured 60 goldens via isolated Rust replay (SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture). Added index.machine.json per fixture (cold dir per probe; generation/indexed_at checked vs DB; 5s lag). goldens.rs: floor 19->20, judge_machine, unit tests. Verify with root override: 6 passed. Without override: 30 root-path diffs (TMPDIR)."
+        },
+        {
+          "time": "2026-12-01T07:57:38Z",
+          "detail": "VERIFIED | 60/60 probes, zero skipped. Exact replay uses SANGKAR_PARITY_REPLAY_ROOT=/tmp/sangkar-parity-capture for signed paths. Compared 54 read goldens against HEAD: only two withdrawn keys and existing volatile timestamps changed; all old human index probes unchanged."
+        }
+      ],
+      "updated_at": "2026-12-01T07:57:41Z"
     },
     {
       "id": "OUT-207",
@@ -153,9 +215,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test status --test search; compact golden and typed regressions both pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:32:46Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:59:22Z",
+          "detail": "search.rs: served/wanted now also strip static next_tools (route()-owned), alongside decisive; golden byte compare intact. status.rs: next_tools removed from golden key list, comment updated. No production/fixture edits. cargo test -p sangkar-tools --test status --test search: status 26 ok, search 32 ok (sangkar-tools tests only)."
+        },
+        {
+          "time": "2026-12-01T08:03:16Z",
+          "detail": "VERIFIED | search 32/32, status 26/26. Search projects only actual retired aliases with shift_remove and compares unchanged golden bytes/order; status keeps payload and freshness evidence. git diff --check clean."
+        }
+      ],
+      "updated_at": "2026-12-01T08:03:19Z"
     },
     {
       "id": "OUT-208",
@@ -177,9 +248,22 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-tools --test summary --test trace --test impact --test expand; final CLI goldens remain strict on canonical fields."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:32:46Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T07:59:57Z",
+          "detail": "OUT-208: test-only edits in summary/trace/impact/expand.rs project out next_tools and read_status.decisive before golden compare. expand 32/32 pass. summary 13/17, impact 14/16, trace 34/35 still fail on stale_checked_at only: uncommitted polyglot goldens hold 2026-12-01 wall-clock; test clocks match HEAD (2026-11-24). Fixtures untouched; escalate fixture regen."
+        },
+        {
+          "time": "2026-12-01T08:02:28Z",
+          "detail": "Retry: actual-side next_tools strip now shift_remove in impact/summary/trace/expand (as_captured/served). Expected-side next_tools strips removed (goldens have no next_tools). Freshness asserts untouched. cargo test -p sangkar-tools --test summary --test trace --test impact --test expand: 100 passed, 4 suites. No timestamp gap, no clock/fixture edits."
+        },
+        {
+          "time": "2026-12-01T08:03:37Z",
+          "detail": "VERIFIED | expand 32/32, impact 16/16, summary 17/17, trace 35/35. Actual projections preserve key order; frozen timestamps and payload/cursor/evidence checks retained. CLI golden replay also passed after timestamp restoration."
+        }
+      ],
+      "updated_at": "2026-12-01T08:03:40Z"
     },
     {
       "id": "OUT-209",
@@ -203,10 +287,23 @@
         "steps": [],
         "verify": "cargo fmt --manifest-path rust/Cargo.toml --all --check && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path rust/Cargo.toml --workspace && git diff --check; all gates pass, with no dropped fixtures or undocumented behavior."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-01T05:32:54Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-01T08:09:51Z",
+          "detail": "OUT-209 partial vs HEAD 47ab249. fmt pass; clippy -D warnings pass; git diff --check pass. cargo test: all suites pass except goldens every_golden_answers_the_same (Rust indexer WAL checkpoint disk I/O error on polyglot stage db; reproduces on fresh root). Golden semantics unverified. stdout bytes HEAD vs worktree: 54 read cases all differ, 3 index cases 0B."
+        },
+        {
+          "time": "2026-12-01T08:12:11Z",
+          "detail": "Retry (verify-only, no edits): full exact gate in sequence PASSED, exit 0. fmt --check clean (5 test files formatted). clippy -D warnings: no issues. cargo test: 1035 passed, 1 ignored, 71 suites. git diff --check clean. Golden every_golden_answers_the_same passed; WAL disk I/O error did not recur. Not run: canonical docs/byte comparison."
+        },
+        {
+          "time": "2026-12-01T08:13:07Z",
+          "detail": "VERIFIED | fmt, clippy -D warnings, workspace (1,035 passed/1 ignored), diff check green; 60/60 goldens, all 7 tools, isolated CLI/MCP. 54 read snapshots lose only aliases: 50,792 to 48,194 stdout bytes. Canonical field maps and rollback reviewed; schema, versions and releases unchanged."
+        }
+      ],
+      "updated_at": "2026-12-01T08:13:11Z"
     }
   ],
-  "updated_at": "2026-12-01T05:32:54Z"
+  "updated_at": "2026-12-01T08:13:11Z"
 }

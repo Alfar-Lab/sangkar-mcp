@@ -36,7 +36,7 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/src/registry.rs       the machine registry and which tree a call selects
   rust/crates/sangkar-core/src/pidlock.rs        the daemon's pid file: acquire, heartbeat, release, reclaim
   rust/crates/sangkar-core/src/runtime.rs        the process facts telemetry records
-  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the agent-facing text, embedded and pinned at 4087 bytes
+  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 5490 bytes
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
 
 rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, migrations, publish
@@ -105,7 +105,7 @@ rust/crates/sangkar-daemon/         the background process; never depends on too
 rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that names tools + index + daemon
   rust/crates/sangkar-cli/src/dispatch.rs        the process entry point: six verbs, else a tool name
   rust/crates/sangkar-cli/src/args.rs            the parser, driven by the manifests' field descriptors
-  rust/crates/sangkar-cli/src/render.rs          TOON by default, JSON under `--json`, and the exit codes
+  rust/crates/sangkar-cli/src/render.rs          compact wire projection, TOON/JSON encoding, exit codes
   rust/crates/sangkar-cli/src/route.rs           the post-conditions every envelope passes, and its spec
   rust/crates/sangkar-cli/src/mcp.rs             `rmcp` 3.11 over newline-delimited JSON-RPC on stdio
   rust/crates/sangkar-cli/src/repo.rs            the `repo` verb: add, remove, list, config

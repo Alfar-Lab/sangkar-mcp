@@ -597,14 +597,14 @@ fn a_moved_recorded_root_is_served_with_root_mismatch_and_gte_on_trace_and_statu
     let envelope = trace.envelope("trace");
     assert_eq!(envelope["read_status"]["stale"], Value::Bool(true));
     assert_eq!(envelope["read_status"]["stale_reason"], "root_mismatch");
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+    assert!(envelope["read_status"].get("decisive").is_none());
     assert_eq!(envelope["totals"]["total_relation"], "gte");
 
     let status = run_at(&machine, "status", &new_tree, &new_data, &[]);
     status.exited_zero("sangkar status on a moved tree");
     let envelope = status.envelope("status");
     assert_eq!(envelope["read_status"]["stale_reason"], "root_mismatch");
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(false));
+    assert!(envelope["read_status"].get("decisive").is_none());
 }
 
 #[test]
@@ -666,7 +666,7 @@ fn a_canonically_equal_recorded_root_is_fresh_and_keeps_an_exact_total() {
     ran.exited_zero("sangkar trace on the recorded tree");
     let envelope = ran.envelope("trace");
     assert_eq!(envelope["read_status"]["stale"], Value::Bool(false));
-    assert_eq!(envelope["read_status"]["decisive"], Value::Bool(true));
+    assert!(envelope["read_status"].get("decisive").is_none());
     assert_eq!(envelope["coverage"]["complete"], Value::Bool(true));
     assert_eq!(envelope["totals"]["total_relation"], "eq");
 }

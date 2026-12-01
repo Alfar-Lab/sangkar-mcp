@@ -1,63 +1,96 @@
 # Using the graph: five rules, seven tools, every registered repository
 
-The server serves every repository in the registry: pass `repo`, a path or a basename, to answer
-from another one. Omit it and the working directory's repository, or the only registered one, is
-used; a call naming an unregistered repository fails with `not_found` and a hint listing the
-registry. A background daemon watches registered repositories and this server does not, so an
-answer is only as fresh as its `read_status` generation; every answer carries that with `coverage`
-(what could not be indexed), so gaps are in the response rather than in a follow-up call.
+The server serves every registered repository: pass `repo`, a path or a basename, to answer from
+another one. Omit it and the working directory's repository, or the only registered one, is used.
+A call naming an unregistered repository fails with `not_found` and a hint listing the registry. A
+background daemon watches registered repositories and this server does not, so an answer is only as
+fresh as its `read_status` generation. Check that before you trust it.
 
-## 1. Start a task with `summary`
+Every answer carries `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
+`truncation_reason`, `next` and `payload`. The envelope `status` is the outcome: `ok`, `ambiguous`
+(candidates listed), `not_found`, or `error` and `bootstrapping`, which carry an `error` object. The
+tool `status` is different: it reports what is indexed.
 
-Call `summary` and let `scope` default to `change`. It answers what the state of this working
-tree is — changed files, changed symbols, a risk score with its drivers, the largest blast
-radius, and the tests that are missing — in a few hundred tokens. It is the cheapest complete
-answer in the surface, and the job CRG's equivalent absorbed 43 % of its traffic with.
+## 1. Check freshness and coverage with `status`
 
-## 2. Confine work to an area with `summary` and `target`
+Call `status` when freshness or coverage decides the claim. It takes `paths` (default: the
+repository root) and reports the index for those paths. Read `read_status` for the generation and
+`coverage` for what could not be indexed. Call it before you claim that nothing exists, and before
+you trust an answer from a generation that is stale.
 
-When the task lives in one directory or file, call `summary` with `scope: area` and pass the path
-as `target`. Same envelope, same fields, scoped to that subtree. A repository-wide summary is a
-selection, not a census, so do not infer an area from it.
+## 2. Start a task with `summary`
 
-## 3. Look a symbol up with `trace` and one query
+Call `summary` and let `scope` default to `change`. It gives changed files, changed symbols, a risk
+score with its drivers, the largest blast radius and the tests that are missing, in a few hundred
+tokens. For one directory or file, pass `scope: area` and the path as `target`: same envelope,
+scoped to that subtree. A repository-wide summary (`scope: repo`) is a selection, not a census, so
+do not infer an area from it.
 
-`trace` takes a single `query`: a bare name, a dotted name, a file path, or a `@decorator`. It
-returns callers, callees, implementers, importers and tests grouped by edge and tier, plus the
-resolution it chose. When several symbols match, it answers `status: ambiguous` with candidates
-instead of picking one. Without a name yet, call `search` first — it ranks declarations by
-keyword and shows in/out degree, which usually decides between them.
+## 3. Discover with `search`, then `trace` or `expand`
 
-## 4. Call `impact` before editing and before merging
+Without a name yet, call `search`. It ranks declarations by keyword and shows in and out degree,
+which usually picks the symbol. Then call `trace` with one `query`: a bare name, a dotted name, a
+file path or a `@decorator`. It returns callers, callees, implementers, importers and tests. On
+`status: ambiguous`, take a candidate and query again with its dotted name or path. Use `expand` on
+one id, qualified name or path, exactly as it appeared. Its detail follows the kind: `members` for a
+file or class, `edges` for a function or method, `coverage` for a folder. `what: source` is for a
+short span only.
 
-`impact` defaults to the working-tree diff, so the common call takes no arguments. It lists what
-the change can reach with `hop` and `via` per node, flags the affected entry points, and marks
-which impacted nodes are tested. Run it before you edit to see what you are about to break, and
-again before you merge to see what the reviewer should look at. A `test_gaps` reason is a
-pointer, not a verdict.
+## 4. Run `impact` before editing and before merging
 
-## 5. Reach for `expand`, never for a bigger `budget`
+`impact` defaults to the working-tree diff, so the common call takes no arguments. Run it before you
+edit to see what you are about to break, and again before you merge to see what the reviewer should
+check. Each node carries `hop` and `via`, affected entry points are flagged, and impacted nodes
+that are tested are marked. A `test_gaps` reason is a pointer, not a verdict. Follow a node with
+`trace` or `expand`.
 
-Every tool takes `budget`, and each default is sized for that tool's job. When an answer is
-truncated, `next` holds the cursor for the rest of the list while `totals` keeps the full count.
-For one item, `expand` takes the id, qualified name or path exactly as it appeared and infers the
-detail from the kind — `members` for a file or class, `edges` for a function or method,
-`coverage` for a folder — echoing the choice in `payload.what` and `payload.why`. Asking for
-32000 tokens to avoid a follow-up call is how a small question becomes a 40 KB answer.
+## 5. Continue truncated answers with `cursor`, never a bigger `budget`
+
+Every tool has a `budget` sized for its job. When `truncated` is `true`, `truncation_reason` says
+why: `budget`, `item_cap`, `depth` or `page`. `next` holds the cursor for the rest of the list;
+pass it back as `cursor`. `totals` keeps the full count per list (`<list>_total`), so `calls_total: 2`
+with one item shown means one of two. Raising `budget` to skip a follow-up call turns a small
+question into a large answer.
+
+## 6. `index` repairs the graph; it does not answer questions
+
+Call `index` only when `status` says the graph is broken, then call `status` again. An `index`
+answer reports the run's own accounting in `payload.files`. Its top-level `coverage` is not graph
+coverage: it is `null` after the wire cutover and `complete: false` before it. Read freshness and
+coverage from `status`, not from `index`.
+
+## Reading exactness
+
+Judge an answer in this order:
+
+- `read_status.stale`: `true` means the generation predates the working tree. Treat its
+  relationships as old.
+- `coverage.complete` and `coverage.unresolved_edges`: `false`, or any unresolved edge, means
+  absences are not proven.
+- `truncated`: `true` means the list is partial.
+- `totals.total_relation`: `eq` is exact and appears only when the answer is fresh, complete,
+  has no unresolved edges and is not truncated. `gte` is a lower bound: say "at least N".
+
+Claim "none exists" only from `eq` with all of the above clean.
+
+## Confirm in source
+
+`search`, `trace` and `impact` name candidates. An empty or partial list does not prove absence.
+Read the file with your own reader before you edit or claim. `trace` returns relationships, not
+code.
 
 ## Do not
 
-- **Do not read `total_relation: gte` as none.** `gte` means lower bound: coverage is incomplete,
-  call sites are unresolved, the generation is stale, or the list was cut. Say at least N, and
-  call `status` with the paths you care about before claiming nothing exists.
-- **Do not use `trace` to read source.** It returns relationships, not code. Read files with your
-  own reader; `expand` with `what: source` exists for the twenty-line case, not as a viewer.
-- **Do not expect `repo` to work for an unregistered path.** It selects among registered
-  repositories; add one with `sangkar repo add <path>` and the next answer can name it.
+- **Do not read `total_relation: gte` as none.** It is a lower bound. Say at least N, and call
+  `status` with the paths you care about before claiming nothing exists.
+- **Do not claim absence from a stale or partial answer.** Check `read_status.stale` and
+  `coverage.complete` first.
+- **Do not act on a relationship before reading its source.** `trace`, `impact` and `search` name
+  candidates, and an empty or partial list does not prove absence.
+- **Do not use `trace` to read source.** Read files with your own reader; `expand` with
+  `what: source` is for the twenty-line case, not a viewer.
+- **Do not expect `repo` to work for an unregistered path.** Add the repository with
+  `sangkar repo add <path>`, and the next answer can name it.
+- **Do not use `index` as a query.** A rebuild is a repair.
 
-The surface is seven tools: `status`, `summary`, `trace`, `search`, `impact`, `expand` and
-`index`. `status` says what is indexed, `summary`, `trace` and `search` answer questions about
-the code, `impact` says what a change reaches, `expand` answers a follow-up about one item, and
-`index` rebuilds the graph: call it only when `status` says the graph is broken, and never as a
-query — a rebuild is a repair. `next_tools` on every response names the tools worth calling
-next, always from this list.
+The surface is seven tools: `status`, `summary`, `trace`, `search`, `impact`, `expand` and `index`.

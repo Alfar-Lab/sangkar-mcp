@@ -26,7 +26,7 @@
 //!
 //! `tools/list` is the registry's own descriptors, one `Tool` each, so the published surface has
 //! exactly one home. `tools/call` is [`Surface::call`], which is one answer per call:
-//! `{content: [{type: "text", text: mcp_text(envelope, output_json)}], isError}` — and no
+//! `{content: [{type: "text", text: mcp_text(envelope, tool, output_json)}], isError}` — and no
 //! `structuredContent`, because the envelope already *is* the documented shape and doubling it
 //! would double the tokens of every answer.
 //!
@@ -183,7 +183,14 @@ impl Surface {
     /// chose the store and is not an argument of the tool.
     #[must_use]
     pub fn call(&self, name: &str, arguments: Option<&JsonObject>) -> CallToolResult {
-        mcp_answer(self.answer(name, arguments), self.output_json)
+        // The wire projection keys on the registry's own name, never the caller's string: an unknown
+        // name matches nothing and projects as a generic tool.
+        let validated = self
+            .tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .map_or("", |tool| tool.name);
+        mcp_answer(self.answer(name, arguments), validated, self.output_json)
     }
 
     /// [`Self::call`]'s envelope: the handler's own answer with [`route`]'s post-conditions, or one
@@ -441,9 +448,9 @@ fn tool_of(tool: &RegisteredTool) -> Tool {
 /// started with `--json`. It is not also sent as `structuredContent`, and `isError` is true exactly
 /// when the envelope carries an `error`, so a client that reads only the flag and one that reads
 /// only the body agree.
-fn mcp_answer(envelope: Envelope<Value>, output_json: bool) -> CallToolResult {
+fn mcp_answer(envelope: Envelope<Value>, tool: &str, output_json: bool) -> CallToolResult {
     let is_error = is_error_status(envelope.status);
-    match mcp_text(&envelope, output_json) {
+    match mcp_text(&envelope, tool, output_json) {
         Ok(text) => {
             let content = vec![ContentBlock::text(text)];
             if is_error {

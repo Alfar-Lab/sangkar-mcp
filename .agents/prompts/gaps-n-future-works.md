@@ -4,18 +4,18 @@ Plan state and the open work. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
 ## Current state and known gaps
 
-For `tool-output-contract`, Phase 1 is complete. `trace` and `expand` now report how many
-candidate rows survive budget trimming. The final gate (`OUT-109`) passed: 351 CLI/tool tests,
-57 exact golden comparisons, and isolated CLI/MCP checks. Phase 2 has not started. A separate
-isolated full index of the working tree at `f0af691` published `g-6a0525`: 169 files, 4,444 nodes,
-15,705 edges, 28,537 unresolved sites, and 264 `not_indexed` paths (SQLite `quick_check`: `ok`).
-The measurements below describe the earlier Rust migration run, not this index.
+`tool-output-contract` is complete. The Phase 2 gate (`OUT-209`) passed: 1,035 workspace tests
+passed, one ignored, and 60 golden comparisons matched with none skipped. No release was cut.
+A separate isolated full index of the dirty cutover tree based on `47ab249` published `g-87925f`.
+Its stored rows: 169 files, 4,485 nodes, 15,959 edges, 28,898 unresolved sites, and 264
+`not_indexed` paths (SQLite `quick_check`: `ok`). The measurements below describe the earlier
+Rust migration run, not this index.
 
 One implementation: the nine-crate Rust workspace under `rust/`, shipped as one tarball per release —
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which the root `install.sh` verifies and installs. The
 `rust-migration` plan is in its last phase — `ppm plan_status` is the state, not this file. What the tree
-carries: `cargo test --workspace` (978 passed, 1 ignored, 71 suites),
-`cargo test -p sangkar-cli --test goldens` (57 goldens, 57 identical), `cargo test -p sangkar-boundary`
+carries: `cargo test --workspace` (1,035 passed, 1 ignored, 71 suites),
+`cargo test -p sangkar-cli --test goldens` (60 goldens, 60 identical, none skipped), `cargo test -p sangkar-boundary`
 (8 tests), and the two packaging checks — `sh -n install.sh` and the local asset-shape build, whose
 `tar -tzf` prints exactly `sangkar`.
 

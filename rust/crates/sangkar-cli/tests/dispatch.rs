@@ -19,6 +19,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -525,10 +526,13 @@ fn a_missing_graph_is_bootstrapping_for_every_tool_but_status() {
     assert_eq!(envelope["status"], "bootstrapping");
     assert_eq!(envelope["error"]["code"], "bootstrapping");
     assert_eq!(envelope["error"]["retry_after_ms"], 5_000);
-    assert_eq!(envelope["read_status"]["decisive"], false);
-    assert_eq!(
-        envelope["next_tools"][0], "trace",
-        "the absence answer carries the routing promise route() will reassert"
+    assert!(
+        envelope["read_status"].get("decisive").is_none(),
+        "decisive is withdrawn from the wire: {envelope}"
+    );
+    assert!(
+        envelope.get("next_tools").is_none(),
+        "next_tools is withdrawn from the wire: {envelope}"
     );
 }
 
@@ -707,6 +711,114 @@ fn help_answers_on_stdout_and_a_refusal_answers_on_stderr() {
     assert_eq!(tool.code, 0);
     assert!(tool.stdout.starts_with("sangkar trace [<query>] [options]"));
     assert!(tool.stdout.contains("--depth <integer>"));
+}
+
+/// Indexes one Rust file with the built binary, so the detail case below answers from a graph with
+/// real symbols; the publication in [`publish`] has none to rank.
+fn index_alpha(machine: &Machine, tree: &Path) {
+    fs::create_dir_all(tree.join("src")).expect("create the source dir");
+    fs::write(
+        tree.join("src").join("lib.rs"),
+        "pub fn alpha(x: u32) -> u32 {\n    beta(x)\n}\n\npub fn beta(x: u32) -> u32 {\n    x + 1\n}\n",
+    )
+    .expect("write the source");
+    let indexed = Command::new(env!("CARGO_BIN_EXE_sangkar"))
+        .args(["index", "--yes", "--no-register", "--repo-root"])
+        .arg(tree)
+        .env_clear()
+        .env("SANGKAR_HOME", machine.home())
+        .env("HOME", machine.home())
+        .env("SANGKAR_TELEMETRY", "off")
+        .output()
+        .expect("run index");
+    assert!(
+        indexed.status.success(),
+        "index failed: {}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+}
+
+#[test]
+fn detail_diagnostics_and_ranking_add_their_blocks_and_the_defaults_leave_them_out() {
+    let machine = Machine::new("detail");
+    let tree = machine.tree("tree");
+    index_alpha(&machine, &tree);
+    let arg = tree.display().to_string();
+
+    let compact = machine.run_in(machine.home(), &["status", "--repo-root", &arg, "--json"]);
+    let diagnostics = machine.run_in(
+        machine.home(),
+        &[
+            "status",
+            "--repo-root",
+            &arg,
+            "--json",
+            "--detail",
+            "diagnostics",
+        ],
+    );
+    assert_eq!(compact.code, 0, "stderr was: {}", compact.stderr);
+    assert_eq!(diagnostics.code, 0, "stderr was: {}", diagnostics.stderr);
+    let compact = envelope_of(&compact);
+    let diagnostics = envelope_of(&diagnostics);
+    for block in ["config", "languages"] {
+        assert!(
+            compact["payload"].get(block).is_none(),
+            "the default omits {block}: {compact}"
+        );
+        assert!(
+            diagnostics["payload"].get(block).is_some(),
+            "diagnostics carries {block}: {diagnostics}"
+        );
+    }
+    assert!(compact["payload"]["graph"].get("size_bytes").is_none());
+    assert!(diagnostics["payload"]["graph"]["size_bytes"].is_number());
+    assert!(diagnostics["payload"]["graph"]["db_path"].is_string());
+    assert_eq!(
+        compact["payload"]["project"], diagnostics["payload"]["project"],
+        "detail adds blocks; it does not change the project block"
+    );
+
+    let plain = machine.run_in(
+        machine.home(),
+        &["search", "alpha", "--repo-root", &arg, "--json"],
+    );
+    let ranked = machine.run_in(
+        machine.home(),
+        &[
+            "search",
+            "alpha",
+            "--repo-root",
+            &arg,
+            "--json",
+            "--detail",
+            "ranking",
+        ],
+    );
+    assert_eq!(plain.code, 0, "stderr was: {}", plain.stderr);
+    assert_eq!(ranked.code, 0, "stderr was: {}", ranked.stderr);
+    let plain = envelope_of(&plain);
+    let ranked = envelope_of(&ranked);
+    let plain_hit = &plain["payload"]["results"][0];
+    let ranked_hit = &ranked["payload"]["results"][0];
+    assert!(plain_hit.is_object(), "the search found alpha: {plain}");
+    assert!(
+        plain_hit.get("score").is_none() && plain_hit.get("degree").is_none(),
+        "the default hides the ranking evidence: {plain_hit}"
+    );
+    assert!(
+        ranked_hit["score"].is_number(),
+        "ranking carries the bm25 score: {ranked_hit}"
+    );
+    assert!(
+        ranked_hit["degree"].is_object(),
+        "ranking carries the degree pair: {ranked_hit}"
+    );
+    assert_eq!(
+        plain["payload"]["results"].as_array().map(Vec::len),
+        ranked["payload"]["results"].as_array().map(Vec::len),
+        "detail changes the shape of each hit, not the hits"
+    );
 }
 
 #[test]

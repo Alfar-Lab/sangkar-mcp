@@ -172,18 +172,18 @@ One shape for everything. This is the single most important contract in the desi
 |---|---|---|---|
 | `status` | enum | yes | `ok` \| `ambiguous` \| `not_found` \| `error` \| `bootstrapping` |
 | `summary` | string | yes | one line, human-readable, `showing N of M` when truncated |
-| `read_status` | object | yes | `{generation, indexed_at, stale, stale_reason?, stale_checked_at?, decisive?}` — freshness of the answer itself; `decisive` is `!stale`, written once by the composition root (rule 1, below) |
-| `coverage` | object | yes | `{complete: bool, indexed: N, skipped: N, failed: N, unresolved_edges: N, not_indexed: [{path, reason}], tests?}` — `complete` is a boolean, not a tri-state (`TOOLS-SPEC.md` §1.1) |
+| `read_status` | object | yes | `{generation, indexed_at, stale, stale_reason?, stale_checked_at?}` — freshness of the answer itself. `decisive` was removed at cutover (historical alias, `TOOLS-SPEC.md` §0.2) |
+| `coverage` | object or `null` | yes | query tools: `{complete: bool, indexed: N, skipped: N, failed: N, unresolved_edges: N, not_indexed: [{path, reason}], tests?}`; `index`: always `null`, since it makes no coverage claim (`TOOLS-SPEC.md` §8). `complete` is a boolean, not a tri-state (`TOOLS-SPEC.md` §1.1) |
 | `totals` | object | when lists exist | `{<list>_total, total_relation: "eq"\|"gte"}` |
 | `truncated` | bool | yes | true when `budget` cut the payload |
 | `truncation_reason` | string | when truncated | `budget` \| `item_cap` \| `depth` \| `page` |
 | `next` | string | when truncated | cursor for `expand` |
-| `next_tools` | array\<string> | when useful | ≤3 suggested next calls |
+| `suggested_next` / `next_call` | result-specific | when useful | next actions for this result. The static `next_tools` list (historical alias, §0.2) is removed at cutover; its routing moves to the embedded instructions |
 | `error` | object | on failure | `{code, message, hint, retryable}` |
 
 Rules:
 
-1. `stale: true` is a **warning, not a failure** — the answer is returned, flagged, and never silently so: `read_status.decisive` is `false` exactly when `stale` is `true`, and is written once, by the composition root (`route()` in `src/index.ts`), after the `root_mismatch` downgrade — a handler knows its own verdict, not the freshness it answered under, so `stale: true` with `decisive: true` is unreachable.
+1. `stale: true` is a **warning, not a failure** — the answer is returned, flagged, and never silently so: `stale` is the one freshness flag consumers read. Before cutover the composition root also wrote `read_status.decisive` (`false` exactly when `stale` is `true`); that alias is historical and removed at cutover.
 2. `total_relation: "gte"` whenever the total is a lower bound (truncation, partial coverage, unresolved edges).
 3. `status: "bootstrapping"` returns `{retry_after_ms}` instead of blocking the client past its deadline.
 4. Errors name the tool, the argument, and the fix. No bare stack traces.
@@ -192,15 +192,15 @@ Rules:
 
 ### 5.1 Consumer migration
 
-Phase_0 keeps `read_status.decisive` and the static `next_tools` list, both marked deprecated. Freshness
-is read from `read_status.stale`; completeness from `coverage.complete`, `coverage.unresolved_edges`,
+Historical aliases `read_status.decisive` and the static `next_tools` list are emitted until cutover, then
+removed. Freshness is read from `read_status.stale`; completeness from `coverage.complete`, `coverage.unresolved_edges`,
 `totals.total_relation` and `truncated`. A stale answer carries `total_relation: "gte"`. Field mappings,
 exit codes and the cutover and rollback procedure are in `TOOLS-SPEC.md` §0.
 
 **Breaking boundary.** The compact read-tool contract (`TOOLS-SPEC.md` §0.5) removes or renames fields only
 in the release after `0.7.0-beta.4`, announced by the maintainer; no version number is assigned here. Until
 then only the legacy common envelope fields (`read_status.decisive`, `next_tools`) stay emitted beside the
-replacements. Removed per-tool payload aliases are not kept beside their replacements in the compact implementation. Opt-ins are per tool (`status` `detail: "diagnostics"`, `search`
+replacements. Post-cutover examples and `index` `coverage: null` are in `TOOLS-SPEC.md` §0.3 and §8. Removed per-tool payload aliases are not kept beside their replacements in the compact implementation. Opt-ins are per tool (`status` `detail: "diagnostics"`, `search`
 `detail: "ranking"`); no global parameter is added.
 
 ---
@@ -218,7 +218,7 @@ This design uses **four distinct outcomes** and never collapses them:
 | **absent** | The scope was indexed, fresh, and no edge exists | `status: ok`, `total: 0`, `total_relation: "eq"`, `coverage.complete: true` |
 | **unresolved** | Call sites exist whose target did not bind | `total: 0`, `total_relation: "gte"`, `unresolved: [{file, line, name, evidence}]` |
 | **out of scope** | The path/file was skipped, ignored, failed to parse, or exceeds limits | `coverage.complete: false`, `not_indexed: [{path, reason}]` |
-| **stale** | The answer came from a generation older than the working tree | `read_status.stale: true`, `read_status.stale_reason` (`status` words the drift there as "N of M indexed files changed on disk since the index"), `read_status.decisive: false` |
+| **stale** | The answer came from a generation older than the working tree | `read_status.stale: true`, `read_status.stale_reason` (`status` words the drift there as "N of M indexed files changed on disk since the index"). Before cutover `read_status.decisive: false` also appears (historical alias) |
 
 The rule: **`total_relation: "eq"` is only permitted when all four hold** — coverage complete, no unresolved candidates in the queried files, generation fresh, no truncation. Anything else must be `gte`, and `summary` must say why in words (`"no callers in 530 indexed files; 321 call sites unresolved"`).
 
