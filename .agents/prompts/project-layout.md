@@ -180,6 +180,7 @@ contract; `rust/crates/sangkar-cli/tests/goldens.rs` compares key sets, key orde
 behavior section of `docs/my-product/TELEMETRY.md`, and the Executions panel in
 `rust/crates/sangkar-telemetry/src/html.rs` together. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
 The legacy schemas remain in `rust/crates/sangkar-telemetry/src/record.rs` and §4 of the telemetry doc.
+Only render a metric panel when its source record kind is present; execution rows do not supply legacy metrics.
 
 **Add a table or column.** Write the file under `rust/crates/sangkar-store/migrations/raw/` — the 0000 stream
 stays the drizzle-kit capture of the eleven tables and is never edited — add its constant and its

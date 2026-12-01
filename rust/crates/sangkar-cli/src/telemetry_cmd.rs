@@ -356,17 +356,14 @@ mod tests {
 
     use super::run_telemetry_with;
 
-    /// The eight panel ids `html.rs` gives the report, named rather than counted.
-    const PANEL_IDS: [&str; 8] = [
+    const CALL_PANEL_IDS: [&str; 5] = [
         "tools",
         "truncation",
         "relations",
         "coverage",
         "argument-names",
-        "trend",
-        "index-runs",
-        "sessions",
     ];
+    const OTHER_PANEL_IDS: [&str; 4] = ["trend", "index-runs", "sessions", "executions"];
 
     const FIXED_TS: &str = "2026-11-18T10:00:00.000Z";
 
@@ -544,10 +541,16 @@ mod tests {
         );
 
         let written = fs::read_to_string(&report).expect("read the report");
-        for id in PANEL_IDS {
+        for id in CALL_PANEL_IDS {
             assert!(
                 written.contains(&format!("id=\"{id}\"")),
                 "the report has the {id} panel"
+            );
+        }
+        for id in OTHER_PANEL_IDS {
+            assert!(
+                !written.contains(&format!("id=\"{id}\"")),
+                "no data for {id}"
             );
         }
         // The header states the window this run folded, which no `--since` narrowed.
@@ -712,10 +715,9 @@ mod tests {
             content_type.starts_with("text/html"),
             "content-type: {content_type}"
         );
-        // An empty registry is still a page with every panel, which is what makes the marker check
-        // meaningful on a served body rather than on a fixture's copy.
-        for id in PANEL_IDS {
-            assert!(body.contains(&format!("id=\"{id}\"")), "the page has {id}");
+        assert!(body.contains("id=\"empty\""));
+        for id in CALL_PANEL_IDS.into_iter().chain(OTHER_PANEL_IDS) {
+            assert!(!body.contains(&format!("id=\"{id}\"")), "no data for {id}");
         }
 
         let address: SocketAddr = format!("127.0.0.1:{port}")

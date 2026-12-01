@@ -14,7 +14,7 @@ use sangkar_telemetry::html::{escape_html, render_body, render_html};
 use sangkar_telemetry::html_multi::{ReportSection, render_multi_page, render_multi_report};
 use sangkar_telemetry::report::{
     ArgNameCount, Coverage, DurationStats, IndexRunRow, Relations, ReportData, SessionBreakdown,
-    ToolStats, Totals, TrendPoint, TruncationSummary, Window, aggregate,
+    ToolStats, Totals, TrendPoint, TruncationSummary, Window, aggregate, aggregate_with_executions,
 };
 
 /// One clock reading, supplied rather than taken: the renderer must never read the clock itself.
@@ -25,8 +25,7 @@ const HOSTILE_TOOL: &str = "</script><img onerror=\"alert('x')\">";
 /// An argument name with markup in it, which the argument-names panel interpolates unquoted.
 const HOSTILE_ARG: &str = "<b>depth</b>";
 
-/// The panel order the contract fixes: the header, then these eight sections, and `empty` only for an
-/// empty window.
+/// Panel order when the window contains every supported record kind.
 const POPULATED_ORDER: [&str; 10] = [
     "header",
     "tools",
@@ -277,7 +276,7 @@ fn panel_ids_follow_the_documented_order() {
     assert_eq!(
         panel_order(&page),
         POPULATED_ORDER,
-        "the header comes first, then the eight panels in their documented order"
+        "the header comes first, then the populated panels in their documented order"
     );
     assert!(
         !page.contains("<section id=\"empty\""),
@@ -309,25 +308,13 @@ fn render_body_is_the_panels_without_the_document() {
 }
 
 #[test]
-fn an_empty_window_appends_the_empty_panel_last() {
+fn an_empty_window_shows_no_metric_panels() {
     let page = render_html(&aggregate(&[]), GENERATED_AT, None);
 
     assert_eq!(
         panel_order(&page),
-        [
-            "header",
-            "tools",
-            "truncation",
-            "relations",
-            "coverage",
-            "argument-names",
-            "trend",
-            "index-runs",
-            "sessions",
-            "executions",
-            "empty",
-        ],
-        "the empty panel is appended after the eight tables"
+        ["header", "empty"],
+        "an empty window does not render metric tables"
     );
     assert!(page.contains("<h2>nothing recorded yet</h2>"));
     assert!(
@@ -338,7 +325,27 @@ fn an_empty_window_appends_the_empty_panel_last() {
         page.contains("<div><dt>records</dt><dd>0</dd></div>"),
         "the totals still state zero rather than disappearing"
     );
-    assert!(page.contains("no calls in this window"));
+}
+
+#[test]
+fn an_execution_only_window_shows_records_without_legacy_metrics() {
+    let execution = fixture().executions.remove(0);
+    let data = aggregate_with_executions(&[], &[execution], 0, None);
+    let page = render_html(&data, GENERATED_AT, None);
+
+    assert_eq!(panel_order(&page), ["header", "executions"]);
+    assert!(panel(&page, "executions").contains("cli.&lt;search&gt;"));
+    assert!(!page.contains("<dt>legacy calls</dt>"));
+    assert!(!page.contains("<dt>legacy index runs</dt>"));
+    assert!(!page.contains("<dt>legacy sessions</dt>"));
+    assert!(!page.contains("<dt>install ids</dt>"));
+
+    let section = ReportSection::new("/repo", "/repo/.sangkar/telemetry", data.clone());
+    let served = render_multi_page(&data, GENERATED_AT, None, &[section]);
+    assert_eq!(
+        panel_order(&served),
+        ["machine", "executions", "repo-1", "executions"]
+    );
 }
 
 #[test]

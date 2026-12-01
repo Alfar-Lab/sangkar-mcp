@@ -28,7 +28,9 @@ with a monotonic clock.
 Both `sangkar telemetry` and `--serve` display these fields in **Executions**. Older execution rows
 with `exit_code: null` or missing `error_code` and `exit_message` still read and display missing values
 as a dash. Execution rows count toward total records, not legacy calls, index runs, or sessions.
-`--since` applies to both execution and legacy records. See §6 for file and server commands.
+The HTML omits legacy metric panels when their source record kind is missing. In particular,
+truncation, total relations, and coverage are shown only for legacy call records; an execution-only
+window shows no metrics for them. `--since` applies to both formats. See §6 for file and server commands.
 
 ## Legacy reference
 
