@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0-beta.1] — 2026-12-01
+
+- Telemetry now summarizes executions by tool: call counts, outcomes, and median and maximum latency.
+- New records include numeric exit codes and fixed, privacy-safe exit messages. Older logs remain readable.
+- HTML reports hide legacy metric panels when no matching records exist, instead of showing unmeasured zeros.
+
 ## [0.8.0-beta.1] — 2026-12-01
 
 **Breaking CLI/MCP response changes.** Applies to both JSON and TOON. Tool names and the graph database schema are unchanged.
@@ -14,4 +20,5 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.9.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.9.0-beta.1
 [0.8.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.8.0-beta.1
