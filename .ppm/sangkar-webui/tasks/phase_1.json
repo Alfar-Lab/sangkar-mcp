@@ -1,0 +1,251 @@
+{
+  "phase": "phase_1",
+  "title": "Halaman dan data",
+  "tasks": [
+    {
+      "id": "TASK-005",
+      "title": "Resolve registered projects",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/projects.rs",
+        "rust/crates/sangkar-cli/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "List stable project identities and resolve only current exact registry matches.",
+        "contract": "Rust list emits {projects:[{id,name,root}]} sorted by root with SHA-256 lowercase hex of each exact UTF-8 registry root (use sha2 0.11 already locked); omit non-UTF8 roots instead of lossy identity. Fresh read per request; unknown ID returns 404 project_not_found. Derive AppConfig with sangkar_core::config::with_repo(startup, root, None) to match daemon per-tree storage. Registry source is startup.registry_path; no fallback selection. Keep functions visible to parent webui service.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --locked --lib webui::projects; fixtures cover same basename, distinct IDs, removal and no startup data-dir leakage."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:50Z"
+    },
+    {
+      "id": "TASK-006",
+      "title": "Read telemetry snapshots",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/telemetry.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "details": {
+        "goal": "Return a project-scoped report using the existing JSONL fold.",
+        "contract": "Implement telemetry::snapshot(config: &AppConfig, project_id: &str, since: Option<&str>) -> Result<Value, ApiError> using the phase-0 API error, existing parse_since/read_records, and config.telemetry.dir. Default 7d when absent; reject invalid since as 400. Return {project_id,recording_enabled,report}; use ReportData keys and keep totals across the whole window, show at most latest 200 each for executions and index_runs. Historical logs remain visible when recording disabled. Tests use current UTC date or injected clock and temp paths.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::telemetry; covers empty/mixed formats, invalid window and capped rows with unchanged totals."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-007",
+      "title": "Page published file and symbol rows",
+      "files": [
+        "rust/crates/sangkar-store/src/read/files.rs",
+        "rust/crates/sangkar-store/src/read/nodes.rs",
+        "rust/crates/sangkar-store/src/read/reader.rs"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "Query narrow indexed pages without loading a whole repo or file.",
+        "contract": "Add paths_page(after: Option<&str>, limit: usize) and file_symbols_page(file_id: i64, after: Option<i64>, limit: usize) as inherent SqliteReader methods backed by bound-parameter store queries. Deterministic path order and node ID order; no migrations, no use of live filesystem. Return existing row types. Support limit+1 for next-page detection; test path and node boundaries with fixture DB. Keep existing GraphReader behavior unchanged.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-store; fixture checks first/next/empty pages without overlap."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-008",
+      "title": "Build accessible dashboard shell",
+      "files": [
+        "webui/src/main.jsx",
+        "webui/src/api.js",
+        "webui/src/style.css"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "Switch between Telemetry and Sangkar with a common registered-project selector.",
+        "contract": "Provide named exports api(path, {method, body, signal}={}) (prepends /webui/api, handles HTTP errors) and projectPath(id, suffix). Menu uses hash for two tabs; selection keyed by opaque ID, displays root to disambiguate, refreshes project list on demand, resets view state on selection and has empty/error/loading states. Export App plus shared styling. Pass project={id,name,root} to page default exports at closing-task wiring. Tailwind + Lucide; mobile layout and keyboard-focus states.",
+        "steps": [],
+        "verify": "npm --prefix webui run build; shell builds with the project selector and shell-only placeholders."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-009",
+      "title": "Render live telemetry page",
+      "files": [
+        "webui/src/pages/Telemetry.jsx",
+        "webui/src/telemetry-poll.js",
+        "webui/tests/telemetry-poll.test.js"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-008"
+      ],
+      "details": {
+        "goal": "Show live usage of selected project without a page reload.",
+        "contract": "Default export Telemetry({project}); GET project telemetry, default 7d with 24h shown only if supported (choose presets 1d/7d/30d, labeled as calendar windows). Measure updates every 5s after settlement, no overlap, abort on unmount/selection/window change, preserve last good snapshot on transient failure and show stale timestamp. Display execution events, totals, per-tool counts/latency, relations/coverage and index history; provide empty/recording-off states. Use API client exports from shell.",
+        "steps": [],
+        "verify": "npm --prefix webui test; assert polling schedule, cancellation and rejection recovery with injected timer. npm --prefix webui run build."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-010",
+      "title": "Expose paginated index tree",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/tree.rs",
+        "rust/crates/sangkar-cli/src/mcp.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TASK-007"
+      ],
+      "details": {
+        "goal": "Expose index-backed file and symbol entries scoped to current registered project.",
+        "contract": "Implement tree::page(config: &AppConfig, project_id: &str, file: Option<&str>, after: Option<&str>) -> Result<Value, ApiError>. Reuse MCP opened/identity validation internally without changing MCP behavior. Return project_id, published generation, entries and nullable next; map no graph to 409 not_indexed, missing indexed file to 404, stale cursor to 409 stale_cursor. Bounded URL-safe opaque cursor includes project ID, exact file mode/path, generation and last key. Limit 100 + lookahead, no DB queries outside store, no filesystem tree scans. Support parent_id on symbol entries.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::tree; temporary store cases verify file/symbol page behavior, no graph, cursor scope and generation rollover."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-011",
+      "title": "Adapt tools to WebUI API",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/tools.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "details": {
+        "goal": "List and run all seven tools through the shared Rust lifecycle.",
+        "contract": "Implement tools::list() -> Value from TOOLS descriptors with repo field removed and tools::invoke(config: &AppConfig, name: &str, arguments: Map<String,Value>) -> Result<Value, ApiError>. Use find, parse_args/input_table and invoke_for_repo(WebUi). Reject any explicit repo key, unknown tool, and invalid input; force index register=false after validation because selected project already registered. Keep lock/publish safety, unchanged tool envelope and namespace telemetry. Never launch MCP subprocess.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::tools; cover 7 descriptors, unknown name, argument validation and rejected repo override."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-012",
+      "title": "Browse tree and focus graph",
+      "files": [
+        "webui/src/pages/Sangkar.jsx",
+        "webui/src/components/IndexTree.jsx",
+        "webui/src/components/SymbolGraph.jsx"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-008"
+      ],
+      "details": {
+        "goal": "Browse directories/files and symbols, then see a selected symbol’s relationships.",
+        "contract": "Default export Sangkar({project}). IndexTree uses page envelopes and exact file path; file paging keeps directories navigable, loads outline on selection, merges parent_id hierarchy across pages, handles stale_cursor with restart. Selecting a symbol POSTs trace with its qn, file filter and depth=1. Render center, payload.in/out items and edge direction/type in SVG plus accessible edge list; show ambiguity, incomplete/truncated, empty, missing index and failure states. Ignore responses after project/symbol changes. Tool console gets a slot or import from closing gate. No whole-index export.",
+        "steps": [],
+        "verify": "npm --prefix webui run build; unit-test pure tree/graph transforms using Node test files within owned components if needed (request ownership before adding files); phase 2 browser gate exercises live fixtures."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-013",
+      "title": "Build seven-tool console",
+      "files": [
+        "webui/src/components/ToolConsole.jsx",
+        "webui/src/tool-form.js",
+        "webui/tests/tool-form.test.js"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-008"
+      ],
+      "details": {
+        "goal": "Run all registered tools with usable dynamic forms and results.",
+        "contract": "Default export ToolConsole({project,onIndexed}); GET /tools; POST to projectPath(project.id, \"/tools/\"+name). Map JSON schema required/types/enums/arrays/bounds and defaults into labeled inputs. No repo override or register toggle. Confirm selected project before index, disable duplicate submissions, no automatic retry; after completed index invalidate tree using onIndexed. Render envelope summary, statuses, hints, payload (JSON fallback), and next cursor with original args. Keep tool errors distinct from transport errors; cancel/ignore stale project answers.",
+        "steps": [],
+        "verify": "npm --prefix webui test && npm --prefix webui run build; form unit tests cover defaults and arrays, cursor replay and excluded fields."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-014",
+      "title": "Wire Rust project API services",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/mod.rs",
+        "rust/crates/sangkar-cli/src/webui/service.rs",
+        "rust/crates/sangkar-cli/tests/webui_api.rs"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-005",
+        "TASK-006",
+        "TASK-010",
+        "TASK-011"
+      ],
+      "details": {
+        "goal": "Connect phase-0 routes to tested project, telemetry, tree and tool services.",
+        "contract": "Expose WebUiApi::new(startup: AppConfig) and a method taking verified method/path/body and returning the router response from phase 0. Resolve project before tree, telemetry or tool work. Keep API independent of server listener. Integration uses two registered temp Git repos with same basename and existing fixture helpers; rejects unknown/removed ID and validates project-specific responses. Feed transport response through the shared phase-0 contract.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test webui_api && cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui; run with default features."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    },
+    {
+      "id": "TASK-015",
+      "title": "Verify feature slices",
+      "files": [
+        "webui/src/main.jsx",
+        "webui/src/pages/Sangkar.jsx"
+      ],
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TASK-005",
+        "TASK-006",
+        "TASK-007",
+        "TASK-008",
+        "TASK-009",
+        "TASK-010",
+        "TASK-011",
+        "TASK-012",
+        "TASK-013",
+        "TASK-014"
+      ],
+      "details": {
+        "goal": "Wire the completed page exports and verify the stand-alone Rust API and WebUI build.",
+        "contract": "Registration only: replace shell placeholders with Telemetry and Sangkar exports, insert ToolConsole into Sangkar’s prepared slot; use keyed mounts by project, and use the page refresh hook after index. No feature logic in closing task.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test webui_api && npm --prefix webui test && npm --prefix webui run build; all exit 0."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:10:02Z"
+    }
+  ],
+  "updated_at": "2026-12-02T06:10:50Z"
+}

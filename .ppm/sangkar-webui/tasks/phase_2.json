@@ -1,0 +1,340 @@
+{
+  "phase": "phase_2",
+  "title": "Cutover dan rilis",
+  "tasks": [
+    {
+      "id": "TASK-016",
+      "title": "Embed Vite dist into native binary",
+      "files": [
+        "rust/crates/sangkar-cli/build.rs",
+        "rust/crates/sangkar-cli/src/webui/assets.rs",
+        "rust/crates/sangkar-cli/src/webui/mod.rs",
+        "rust/crates/sangkar-cli/Cargo.toml"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "Make a self-contained dashboard build from locked Vite output.",
+        "contract": "Add opt-in webui-assets feature. build.rs watches dist, rejects missing entry/assets when enabled and generates a deterministic compile-time URL manifest of index and bundled assets. Do not invoke npm from Cargo. Serve only exact asset names from the manifest with correct MIME; no arbitrary file paths. Default feature set compiles and signals assets unavailable; root returns 503 through transport. No Node needed at runtime.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::assets; tests cover unavailable assets and manifest/path guard."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:11:34Z"
+    },
+    {
+      "id": "TASK-017",
+      "title": "Serve loopback WebUI transport",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/server.rs",
+        "rust/crates/sangkar-cli/src/webui/mod.rs",
+        "rust/crates/sangkar-cli/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-016"
+      ],
+      "details": {
+        "goal": "Host static app and project API on one daemon-owned loopback listener.",
+        "contract": "Implement WebUiServer::new(startup: AppConfig) as sangkar_daemon::main::ReportServer: preserve real ephemeral address, close/drop listener deterministically. Use axum 0.8 on a dedicated Tokio runtime; do not add an internal crate edge. GET /healthz, GET/HEAD / and bundled assets, route /webui/api to WebUiApi. Accept only 127.0.0.1, ::1 and localhost (bind literal loopback); validate exact Host/port before handling, require same-origin JSON POST, cap body 64 KiB with read deadline, no CORS. Run blocking handlers off the accept loop with bounded concurrency and one index in flight; leave worker/publish lock authority unchanged. On shutdown stop accepting, drain any started operation before releasing daemon lock; tests isolate localhost:0.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::server; verify HTTP status and shutdown on real ephemeral listener, cross-origin Host/Origin checks, wrong content type, oversized body, and in-flight admission."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:11:34Z"
+    },
+    {
+      "id": "TASK-018",
+      "title": "Switch daemon to WebUI",
+      "files": [
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-daemon/src/cli.rs",
+        "rust/crates/sangkar-daemon/tests/integration.rs",
+        "rust/crates/sangkar-daemon/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-017"
+      ],
+      "details": {
+        "goal": "Run the WebUI in the existing daemon lifecycle instead of the legacy report adapter.",
+        "contract": "Inject CLI WebUiServer at daemon dispatch. Remove daemon TelemetryReport fallback and its crate edge; forwarded ReportServer seam remains optional for standalone tests. Preserve status.report URL/host/port, foreground/background flags and default port 7317. Replace adapter-specific daemon tests with seam lifecycle doubles and maintain lock/bind/close coverage. Keep standalone telemetry verb for the next task only.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-daemon --test integration && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::server; watcher untouched and port cleanup tests pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:11:34Z"
+    },
+    {
+      "id": "TASK-019",
+      "title": "Remove legacy telemetry CLI verb",
+      "files": [
+        "rust/crates/sangkar-cli/src/telemetry_cmd.rs",
+        "rust/crates/sangkar-cli/src/args.rs",
+        "rust/crates/sangkar-cli/src/dispatch.rs",
+        "rust/crates/sangkar-cli/src/lib.rs",
+        "rust/crates/sangkar-cli/tests/args_render.rs"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-018"
+      ],
+      "details": {
+        "goal": "Remove standalone legacy report export/server entrypoints.",
+        "contract": "Remove Verb::Telemetry, help and dispatch branch, telemetry_cmd module/file, and tests of removed flag grammar. Keep JSONL recording, daemon flags and index/tool arguments. Add retired-verb parser regression with standard unknown verb behavior.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test args_render; flag grammar unchanged except retired telemetry verb."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:11:34Z"
+    },
+    {
+      "id": "TASK-020",
+      "title": "Move telemetry clock out of HTTP",
+      "files": [
+        "rust/crates/sangkar-cli/src/mcp.rs",
+        "rust/crates/sangkar-telemetry/src/execution.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "details": {
+        "goal": "Keep telemetry timestamps independent of removed HTTP code.",
+        "contract": "Move iso_of and system_now to execution module (or single public iso_now there plus private iso formatter used by append). Preserve exact UTC millisecond precision and clock behavior. No change to recorder or MCP payloads.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test mcp_surface; recording regressions pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:11:34Z"
+    },
+    {
+      "id": "TASK-021",
+      "title": "Retain telemetry recording regressions",
+      "files": [
+        "rust/crates/sangkar-cli/tests/dispatch.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TASK-019"
+      ],
+      "details": {
+        "goal": "Replace removed HTML assertions with checks on preserved data and the retired command.",
+        "contract": "Keep workspace/CLI telemetry consent and completion assertions. Replace retired HTML report assertions by reading the same fixture JSONL through report::read_records, plus unknown telemetry verb regression that writes no HTML and opens no port. Preserve unrelated dispatch tests.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test dispatch; JSONL assertions still exercise completed calls and consent."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-022",
+      "title": "Remove obsolete HTML tests",
+      "files": [
+        "rust/crates/sangkar-telemetry/tests/html.rs",
+        "rust/crates/sangkar-telemetry/tests/serve.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TASK-019",
+        "TASK-020"
+      ],
+      "details": {
+        "goal": "Retire assertions specific to removed legacy HTML and keep their replacement coverage.",
+        "contract": "Remove only HTML rendering and legacy report-listener suites after replacement listener and daemon integration tests exist. Existing JSONL reader, capture and aggregate tests remain. Replacement checks cover malicious markup as inert data at browser boundary, loopback binding, real listener lifecycle and project scoping across transport, API and browser suites.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry -p sangkar-daemon -p sangkar-cli --lib; report and listener checks pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-023",
+      "title": "Delete legacy HTML renderer",
+      "files": [
+        "rust/crates/sangkar-telemetry/src/lib.rs",
+        "rust/crates/sangkar-telemetry/src/html*.rs",
+        "rust/crates/sangkar-telemetry/src/serve.rs",
+        "rust/crates/sangkar-telemetry/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-022"
+      ],
+      "details": {
+        "goal": "Leave telemetry crate responsible for capture and report data only.",
+        "contract": "Delete html.rs, html_multi.rs and serve.rs, remove module exports and tiny_http dependency, update lockfile. Preserve report fold, JSONL parsing/recording and clock behavior. No stale legacy module references; only their historical docs can remain.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry -p sangkar-boundary; capture/report and DAG checks pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-024",
+      "title": "Exercise bundled daemon in browser",
+      "files": [
+        "webui/playwright.config.js",
+        "webui/e2e/fixtures.js",
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-023"
+      ],
+      "details": {
+        "goal": "Prove all requested uses against bundled Rust daemon rather than mocks.",
+        "contract": "Playwright fixture provisions two temp repos with same basename, indexes fixture source and starts compiled daemon with per-fixture SANGKAR_HOME, watch off and port 0; reads its reported URL, kills daemon on teardown. Readable assertions cover routing/client network prefix, live append to project telemetry without reload, selector isolation, empty index, tree and graph, search/summary and confirmed index including cancel; descriptor list covers all seven. Escape/untrusted text rendering regression; no use of real registry. CHROME_BIN override or Playwright Chromium, optional existing SANGKAR_BIN path; default rust/target/debug/sangkar.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e; browser run uses Rust origin and shuts it down."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:13:34Z"
+    },
+    {
+      "id": "TASK-025",
+      "title": "Build dashboard in CI and release",
+      "files": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TASK-024",
+        "TASK-023"
+      ],
+      "details": {
+        "goal": "Ship assets in the existing native binary and enforce the end-to-end contract in CI.",
+        "contract": "Use Node 22.12+ only in builds, npm ci with lockfile, frontend test/build and Playwright Chromium for CI acceptance. Enable webui-assets in shipped Cargo build; keep glibc floor, locked Cargo, checksums, installer and single binary. Put workspace-relative working-directory overrides on npm steps. Do not trigger deployment from local validation.",
+        "steps": [],
+        "verify": "npm --prefix webui ci && npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets; review YAML working dirs, packaged feature, and CI browser setup."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-026",
+      "title": "Document dashboard migration",
+      "files": [
+        "README.md",
+        "docs/my-product/TELEMETRY.md",
+        "docs/my-product/WEBUI.md",
+        "docs/my-product/INDEXING-PIPELINE.md",
+        "docs/my-product/TECH-SPEC.md"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-023",
+        "TASK-021"
+      ],
+      "details": {
+        "goal": "Point users from retired telemetry commands to dashboard and describe real constraints.",
+        "contract": "Document daemon status URL, project selection, live polling, tree/graph and all seven tools; index confirmation, loopback only, release feature and preserved JSONL/consent. Replace active legacy HTML instructions, mark historical design as such, keep README heading structure. Document routes, data and errors as actually wired, plus no remote deployment.",
+        "steps": [],
+        "verify": "git diff --check; npm --prefix webui run build; compare active docs with Rust routes, daemon status and frontend settings."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-028",
+      "title": "Update maintainer build and test maps",
+      "files": [
+        "docs/maintainers.md",
+        "AGENTS.md",
+        ".agents/prompts/project-layout.md",
+        ".agents/prompts/run-build.md",
+        ".agents/prompts/test-map.md"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "pre_request": [
+        "TASK-025"
+      ],
+      "details": {
+        "goal": "Give maintainers runnable instructions for the relocated WebUI and bundled artifact.",
+        "contract": "Describe npm ci/build prerequisites, Rust-only default vs webui-assets, test commands, fixture isolation, module placement and release and rollback. Remove obsolete live module/test references; historical entries can remain.",
+        "steps": [],
+        "verify": "git diff --check; verify documented paths exist and commands match workflow and package scripts."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-029",
+      "title": "Update agent migration guidance",
+      "files": [
+        ".agents/prompts/gaps-n-future-works.md",
+        ".agents/skills/build-n-deploy/SKILL.md"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "pre_request": [
+        "TASK-025"
+      ],
+      "details": {
+        "goal": "Remove stale legacy command references from agent build and support guidance.",
+        "contract": "Edit only live references to removed modules/commands; update release build prerequisite and testing checklist. Keep historical migration records untouched.",
+        "steps": [],
+        "verify": "git diff --check; verify documented paths and release command against workflow."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    },
+    {
+      "id": "TASK-030",
+      "title": "Verify native and browser release gates",
+      "files": [],
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TASK-016",
+        "TASK-017",
+        "TASK-018",
+        "TASK-019",
+        "TASK-020",
+        "TASK-021",
+        "TASK-022",
+        "TASK-023",
+        "TASK-024",
+        "TASK-025",
+        "TASK-026",
+        "TASK-028",
+        "TASK-029"
+      ],
+      "details": {
+        "goal": "Confirm cutover works and regression gates remain green.",
+        "contract": "Run from repo root using Rust 1.100.0, Node 22.12+ and browser fixture. No code changes. Record bundled daemon URL from status, test evidence including rejected foreign origin and retired CLI verb, and fixture teardown. Do not publish releases.",
+        "steps": [],
+        "verify": "npm --prefix webui ci && npm --prefix webui test && npm --prefix webui run build && (cd rust && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo build --locked -p sangkar-cli --features webui-assets) && npm --prefix webui run test:e2e && git diff --check; all exit 0."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-02T06:12:39Z"
+    }
+  ],
+  "updated_at": "2026-12-02T06:13:34Z"
+}
