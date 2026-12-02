@@ -50,11 +50,12 @@ use crate::read::coverage::{
 };
 use crate::read::edges::{NeighbourEdge, inbound, outbound};
 use crate::read::files::{
-    LanguageCensus, all_files, census_by_language, file_by_path, tests_census,
+    LanguageCensus, all_files, census_by_language, file_by_path, paths_page, tests_census,
 };
 use crate::read::metrics::{NodeMetrics, metrics_for};
 use crate::read::nodes::{
-    NodeRow, find_by_name, find_by_qn, members, nodes_by_file, placeholders, query_failed,
+    NodeRow, file_symbols_page, find_by_name, find_by_qn, members, nodes_by_file, placeholders,
+    query_failed,
 };
 
 /// `test_gaps` is `tested_depth IS NULL OR tested_depth > 2` (`DATABASE.md` §3.4): a symbol with no
@@ -716,11 +717,120 @@ impl GraphReader for SqliteReader {
     }
 }
 
-impl SqliteReader {}
+impl SqliteReader {
+    /// Indexed files in path order, strictly after the stored path in `after` if present.
+    /// Pass the page size plus one as `limit` to detect another page.
+    pub fn paths_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<IndexedFileRow>, AppError> {
+        paths_page(&self.conn, after, limit_param(limit))
+    }
+
+    /// Nodes for `file_id` in ID order, strictly after the ID in `after` if present.
+    /// Pass the page size plus one as `limit` to detect another page.
+    pub fn file_symbols_page(
+        &self,
+        file_id: i64,
+        after: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<NodeRow>, AppError> {
+        file_symbols_page(&self.conn, file_id, after, limit_param(limit))
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{TEST_GAP_MAX_DEPTH, failure_count, meta_integer, read_meta_row};
+    use std::path::PathBuf;
+
+    use super::{SqliteReader, TEST_GAP_MAX_DEPTH, failure_count, meta_integer, read_meta_row};
+    use crate::db::open_reader;
+    use crate::migrate::migrate;
+    use crate::publish::stage_path;
+
+    struct PageFixture(PathBuf);
+
+    impl Drop for PageFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn page_fixture() -> (PageFixture, SqliteReader) {
+        let path = stage_path(&std::env::temp_dir().join("sangkar-page-fixture.db"))
+            .expect("unique fixture path");
+        let fixture = PageFixture(path);
+        let mut conn = rusqlite::Connection::open(&fixture.0).expect("open fixture writer");
+        migrate(&mut conn).expect("migrate fixture");
+        conn.execute_batch(
+            "INSERT INTO file (id, path, language, sha256, size, line_count, parse_status, indexed_generation) VALUES
+                 (1, 'src/z.rs', 'rust', 'hash', 20, 8, 'ok', 'fixture'),
+                 (2, 'src/a.rs', 'rust', 'hash', 20, 8, 'ok', 'fixture'),
+                 (3, 'src/m.rs', 'rust', 'hash', 20, 8, 'ok', 'fixture');
+             INSERT INTO not_indexed (path, reason) VALUES ('src/b.rs', 'ignored');
+             INSERT INTO node (id, file_id, kind, name, qn, start_line, end_line) VALUES
+                 (2, 2, 'function', 'late', 'src/a.rs::late', 7, 8),
+                 (3, 1, 'function', 'other', 'src/z.rs::other', 1, 1),
+                 (5, 2, 'function', 'early', 'src/a.rs::early', 1, 2),
+                 (9, 2, 'function', 'middle', 'src/a.rs::middle', 4, 5);",
+        )
+        .expect("seed fixture");
+        conn.close().expect("close fixture writer");
+        let reader = SqliteReader::new(open_reader(&fixture.0).expect("open fixture reader"));
+        (fixture, reader)
+    }
+
+    #[test]
+    fn paths_page_uses_an_exclusive_path_boundary() {
+        let (_fixture, reader) = page_fixture();
+        let first = reader
+            .paths_page(None, 2)
+            .expect("first page with lookahead");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].path, "src/a.rs");
+        assert_eq!(first[1].path, "src/m.rs");
+
+        let next = reader
+            .paths_page(Some(&first[0].path), 2)
+            .expect("next page");
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0], first[1]);
+        assert_eq!(next[1].path, "src/z.rs");
+        assert!(
+            reader
+                .paths_page(Some(&next[1].path), 2)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(reader.paths_page(None, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn file_symbols_page_uses_an_exclusive_id_boundary_and_stays_in_file() {
+        let (_fixture, reader) = page_fixture();
+        let first = reader
+            .file_symbols_page(2, None, 2)
+            .expect("first page with lookahead");
+        assert_eq!(first.len(), 2);
+        assert_eq!((first[0].id, first[1].id), (2, 5));
+        assert_eq!(first[0].path, "src/a.rs");
+
+        let next = reader
+            .file_symbols_page(2, Some(first[0].id), 2)
+            .expect("next page");
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0], first[1]);
+        assert_eq!(next[1].id, 9);
+        assert!(
+            reader
+                .file_symbols_page(2, Some(next[1].id), 2)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(reader.file_symbols_page(2, None, 0).unwrap().is_empty());
+        assert!(reader.file_symbols_page(3, None, 2).unwrap().is_empty());
+    }
 
     fn rows(pairs: &[(&str, &str)]) -> Vec<super::MetaSqlRow> {
         pairs

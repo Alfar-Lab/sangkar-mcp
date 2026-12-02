@@ -4,6 +4,10 @@ Plan state and the open work. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
 ## Current state and known gaps
 
+`Sangkar WebUI` phase 1 is complete (11/11): standalone project API and frontend pages are wired.
+The gate passed 1,075 Rust workspace tests (one ignored), 23 frontend tests and the Vite build.
+Listener cutover and end-to-end browser verification remain in phase 2.
+
 `tool-output-contract` is complete. The Phase 2 gate (`OUT-209`) passed: 1,035 workspace tests
 passed, one ignored, and 60 golden comparisons matched with none skipped. No release was cut.
 A separate isolated full index of the dirty cutover tree based on `47ab249` published `g-87925f`.

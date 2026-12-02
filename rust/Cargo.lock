@@ -709,6 +709,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_toon_format",
+ "sha2",
  "tokio",
 ]
 

@@ -112,6 +112,8 @@ rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that na
   rust/crates/sangkar-cli/src/index_gate.rs      whether an `index` run may start, and the question it asks
   rust/crates/sangkar-cli/src/store_lifecycle.rs what the handle opened, and when a newer generation landed
   rust/crates/sangkar-cli/src/telemetry_cmd.rs   `sangkar telemetry`: one file, or one listener
+  rust/crates/sangkar-cli/src/webui/              API router and standalone service; project registry,
+                                                 telemetry snapshots, index tree pages and tool calls
 
 rust/crates/sangkar-boundary/       the gate: test-only, dependency-free, reads the tree as text
   rust/crates/sangkar-boundary/src/lib.rs        DAG, rusqlite location, print macros, tool isolation, markers
@@ -124,6 +126,8 @@ rust/tests/vectors/                 the cursor vectors the kernel is pinned to a
 install.sh                          verified release install plus systemd user service by default
 scripts/test-install.sh             installer checks with a local release and simulated user manager
 scripts/parity/                     the TypeScript harness that captured the goldens — it cannot run now
+webui/                              Preact/Vite frontend: project picker, telemetry, index tree,
+                                    symbol graph and tool console; uses relative `/webui/api` paths
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
                                     so a tool's arguments, defaults or budget ceilings move here in the same commit
 .github/workflows/ci.yml            fmt, clippy and the whole workspace on 1.100.0, working-directory rust
@@ -135,6 +139,7 @@ docs/                               the record — read before changing behaviou
   docs/research/                    the two reference implementations read from their own source, and the
                                     49 recorded MCP payloads TOOL-OUTPUTS.md quotes
 .ppm/rust-migration/                the plan this tree was built under; `ppm plan_status` is the state
+.ppm/sangkar-webui/                 WebUI plan; `ppm plan_status --plan sangkar-webui` is the state
 ```
 
 **One tree, one gate.** The TypeScript implementation is gone — its source tree, its test tree, its CLI

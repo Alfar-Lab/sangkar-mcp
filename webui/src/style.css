@@ -1,0 +1,34 @@
+@import 'tailwindcss/index.css';
+
+@layer base {
+  body {
+    color-scheme: dark;
+    @apply min-h-screen bg-slate-950 text-slate-100 antialiased;
+  }
+
+  :where(a, button, input, select, textarea, summary):focus-visible {
+    @apply outline-2 outline-offset-2 outline-sky-300;
+  }
+}
+
+@layer components {
+  .dashboard-frame {
+    @apply mx-auto max-w-5xl px-4 sm:px-6;
+  }
+
+  .dashboard-surface {
+    @apply min-w-0 rounded-lg border border-slate-700 bg-slate-900;
+  }
+
+  .dashboard-control {
+    @apply min-h-11 rounded-md border border-slate-500 bg-slate-950 text-sm text-slate-100 disabled:text-slate-400;
+  }
+
+  .dashboard-tab {
+    @apply min-h-11 rounded-md border border-transparent text-slate-300 hover:bg-slate-800;
+  }
+
+  .dashboard-tab[aria-current='page'] {
+    @apply border-sky-400/50 bg-sky-400/10 font-semibold text-sky-200;
+  }
+}

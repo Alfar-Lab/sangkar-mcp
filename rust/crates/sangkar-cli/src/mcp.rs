@@ -497,7 +497,7 @@ fn mcp_answer(envelope: Envelope<Value>, tool: &str, output_json: bool) -> CallT
 
 /// What [`opened`] found: a graph to serve with the facts it contributes, or the reason there is
 /// none.
-enum Opened {
+pub(crate) enum Opened {
     Ready {
         facts: GraphFacts,
         stale_reason: Option<String>,
@@ -518,7 +518,7 @@ enum Opened {
 /// `root_mismatch` disclosure (the tree moved or was copied, and the generation is what the client
 /// asked for), while a graph whose recorded root is still there and is not this one is refused:
 /// serving a graph that belongs to another tree is the worst failure this design can produce.
-fn opened(config: &AppConfig) -> Opened {
+pub(crate) fn opened(config: &AppConfig) -> Opened {
     let db_path = config.data_dir.join(DATABASE_FILE);
     let store = match open_store(&config.data_dir) {
         Ok(store) => store,
