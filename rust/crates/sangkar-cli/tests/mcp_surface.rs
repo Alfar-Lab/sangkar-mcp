@@ -891,10 +891,15 @@ fn mcp_telemetry_uses_the_selected_projects_consent_and_records_only_argument_na
     )
     .expect("register the selected project");
     let surface = surface_of(&machine, &TOOLS);
-    let args = Map::from_iter([
+    let mut args = Map::from_iter([
         ("repo".to_owned(), Value::from("selected")),
         ("query".to_owned(), Value::from("private-mcp-symbol")),
+        ("undeclared".to_owned(), Value::from("private-extra-value")),
     ]);
+    let answer = surface.call("search", Some(&args));
+    assert_eq!(envelope_of(&answer)["status"], "bootstrapping");
+
+    args.remove("repo");
     let answer = surface.call("search", Some(&args));
     assert_eq!(envelope_of(&answer)["status"], "bootstrapping");
     assert!(!machine.data_dir.join("telemetry").exists());
@@ -907,17 +912,15 @@ fn mcp_telemetry_uses_the_selected_projects_consent_and_records_only_argument_na
     assert!(files.next().is_none());
     let entry: Value = serde_json::from_str(&raw).expect("one execution record");
     assert_eq!(entry["function"], "mcp.search");
-    assert!(entry["args"].as_array().is_some_and(|names| {
-        names.len() == 2
-            && names.contains(&Value::from("repo"))
-            && names.contains(&Value::from("query"))
-    }));
+    // Manifest order, without the undeclared field or the parser's defaulted budget.
+    assert_eq!(entry["args"], serde_json::json!(["query", "repo"]));
     assert_eq!(entry["status"], "bootstrapping");
     assert_eq!(entry["exit_code"], 1);
     assert_eq!(entry["error_code"], "bootstrapping");
     assert_eq!(entry["exit_message"], "Index not ready");
     assert!(!raw.contains("private-mcp-symbol"));
     assert!(!raw.contains("selected"));
+    assert!(!raw.contains("private-extra-value"));
 }
 
 #[test]

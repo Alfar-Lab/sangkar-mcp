@@ -1,0 +1,165 @@
+{
+  "phase": "phase_0",
+  "title": "Kontrak dan fondasi",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Define Rust WebUI routing contract",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/mod.rs",
+        "rust/crates/sangkar-cli/src/webui/api.rs",
+        "rust/crates/sangkar-cli/src/lib.rs",
+        "docs/my-product/WEBUI.md"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "Freeze the WebUI routes and JSON shapes before wiring services.",
+        "contract": "Implement pure HTTP-neutral router with test fake handler, production response constructors and typed routes: GET /webui/api/projects, /tools, /projects/:id/telemetry?since=7d, /projects/:id/tree?[file=...&]after=...; POST /projects/:id/tools/:tool accepting a JSON object. JSON shapes: {projects:[{id,name,root}]}; {tools:[{name,description,inputSchema}]}; {project_id,recording_enabled,report}; {project_id,generation,entries,next}; tool unchanged Envelope<Value>. Tree entries are {path,language} or {id,parent_id,name,qn,kind,line}. Project ID is lowercase SHA-256 of exact UTF-8 canonical registry root; tree page size fixed 100; after is opaque, bound to project, published generation, and file mode/path. Parse percent-encoded query values strictly; reject malformed/duplicate fields, unknown endpoints and wrong methods with stable JSON {error:{code,message}} (400/404/405 as applicable). Body cap 64 KiB; transport enforces same-origin check before body read. API errors use no-store; document not_indexed (409), stale_cursor (409), busy (503), invalid argument (400), and HTTP 200 for actual tool envelopes. Keep legacy daemon path untouched.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::api; tests check routes, invalid query/body, oversize, and method errors."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:26:01Z",
+          "detail": "Implemented and documented five HTTP-neutral Rust WebUI routes, strict query and JSON validation, the 64 KiB body cap, stable no-store errors, and project/generation/mode-bound tree cursors. Exact fixture-only cargo verification: 9 passed, 0 failed. No listener or legacy daemon changes."
+        },
+        {
+          "time": "2026-12-02T09:26:25Z",
+          "detail": "PASS | 9 router unit tests and strict workspace Clippy pass. Docs match paths, shapes, body cap, paging, and errors. Router is HTTP-neutral with no real service access; diff within 4 owned files."
+        }
+      ],
+      "updated_at": "2026-12-02T09:26:25Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Share registered tool invocation",
+      "files": [
+        "rust/crates/sangkar-cli/src/mcp.rs",
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs"
+      ],
+      "agent": "implement",
+      "size": "S",
+      "details": {
+        "goal": "Expose the existing selected-repo tool lifecycle to the UI while preserving MCP behavior.",
+        "contract": "Expose crate-internal invoke_for_repo(config: &AppConfig, tool: &RegisteredTool, parsed: ToolArgs, raw: &serde_json::Map<String, Value>, namespace: ToolNamespace, started: Instant) -> Envelope<Value>. ToolNamespace has Mcp/WebUi and yields mcp.<tool>/webui.<tool> for execution telemetry. Reuse existing graph/open/bootstrap/refusal/panic logic and append only manifest argument names with consent, never values. MCP selection, descriptors, rendering and error envelope remain unchanged.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test mcp_surface; existing fixture and selected-repo telemetry cases pass."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:22:47Z",
+          "detail": "Extracted crate-internal selected-repo invocation with MCP/Web UI telemetry namespaces. Extended fixture coverage for repo consent and manifest-only argument names. Formatting and diff checks passed. MCP suite blocked before tests by E0583: missing webui/api module in the shared tree."
+        },
+        {
+          "time": "2026-12-02T09:25:14Z",
+          "detail": "PASS | 26 MCP fixture tests after TASK-001 supplied api.rs; selected-repo consent and argument-name privacy verified. Shared tool lifecycle keeps original MCP output. Diff within 2 owned files."
+        }
+      ],
+      "updated_at": "2026-12-02T09:25:15Z"
+    },
+    {
+      "id": "TASK-003",
+      "title": "Scaffold Preact WebUI build",
+      "files": [
+        "webui/package.json",
+        "webui/package-lock.json",
+        "webui/index.html",
+        "webui/vite.config.js",
+        "webui/src/main.jsx"
+      ],
+      "agent": "implement",
+      "size": "M",
+      "details": {
+        "goal": "Get a pinned Preact/Tailwind/Lucide production build and a loopback dev proxy.",
+        "contract": "Use Preact JSX + Vite 7 + Tailwind CSS 4 via @tailwindcss/vite + lucide-preact; no router needed. Node >=22.12. Pin dependencies with npm lockfile; include @playwright/test and scripts build, dev, test (node --test) and test:e2e (playwright test). Bind Vite to loopback. Proxy /webui/api only to loopback SANGKAR_WEBUI_TARGET (default http://127.0.0.1:7317), no mock on this path. Restrict browser Host and outgoing POST Origin rewrite to requests whose incoming Origin exactly equals the Vite origin; never rewrite arbitrary or missing Origin into trusted. Production uses relative data requests and root static assets. No remote fonts/assets or Node runtime dependency. Minimal shell only.",
+        "steps": [],
+        "verify": "npm --prefix webui ci && npm --prefix webui run build; dist/index.html and hashed local JS/CSS exist; review proxy rewriting with origin mismatch."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:22:07Z",
+          "detail": "Scaffolded 5 WebUI files with pinned Preact, Vite, Tailwind, Lucide, and Playwright. Clean install/build passed with NODE_ENV unset; dist contains HTML plus hashed local JS/CSS. Passed 16 loopback fixture checks, including rejection before proxy for bad Host and missing or mismatched POST Origin."
+        },
+        {
+          "time": "2026-12-02T09:22:41Z",
+          "detail": "PASS | npm ci + build; local hashed JS/CSS confirmed. Independent loopback fixture confirmed correct forwarding and rejected missing, mismatched and backend Origin or wrong Host. Diff within 5 owned files."
+        }
+      ],
+      "updated_at": "2026-12-02T09:22:43Z"
+    },
+    {
+      "id": "TASK-004",
+      "title": "Verify shared foundations",
+      "files": [],
+      "agent": "verify",
+      "size": "S",
+      "pre_request": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003",
+        "TASK-027"
+      ],
+      "details": {
+        "goal": "Prove both stacks and unchanged MCP work before feature development.",
+        "contract": "Use default Cargo feature set and temporary fixtures only. No source writes. Confirm documented API matches router and frontend build never needs remote runtime resources.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::api && cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test mcp_surface && npm --prefix webui ci && npm --prefix webui run build; all exit 0."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:28:52Z",
+          "detail": "Default Cargo (Rust 1.100.0): webui::api 9/9 and mcp_surface 26/26 passed with fixtures. npm ci (NODE_ENV unset) and npm run build both exited 0. WEBUI.md matches the pure router contract. Built UI rendered in Chrome with nonlocal page requests blocked: 3 local HTML/JS/CSS responses, 0 remote requests, 0 page errors. No source edits."
+        },
+        {
+          "time": "2026-12-02T09:31:18Z",
+          "detail": "PASS | Final gate: 9 router, 26 MCP, and 8 boundary tests pass; clean npm ci/build, workspace fmt and strict Clippy pass. Browser check found zero remote requests or page errors. API docs match router. Gate did not change source."
+        }
+      ],
+      "updated_at": "2026-12-02T09:31:18Z"
+    },
+    {
+      "id": "TASK-027",
+      "title": "Reserve independent Rust module slots",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/mod.rs",
+        "rust/crates/sangkar-cli/src/webui/projects.rs",
+        "rust/crates/sangkar-cli/src/webui/telemetry.rs",
+        "rust/crates/sangkar-cli/src/webui/tree.rs",
+        "rust/crates/sangkar-cli/src/webui/tools.rs"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "Register Rust feature modules without forcing independently verifiable tasks to edit the same module root.",
+        "contract": "Register projects, telemetry, tree and tools as private submodules under webui. Use doc-comments only until each feature task fills its module; do not add stubs in production paths.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::api; existing router tests remain green."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:26:58Z",
+          "detail": "Registered private submodules projects, telemetry, tree, tools in rust/crates/sangkar-cli/src/webui/mod.rs. Created doc-comment-only files projects.rs, telemetry.rs, tree.rs, tools.rs under webui/. No stubs. Verify: cargo test -p sangkar-cli --lib webui::api on Rust 1.100.0 passed 9/9 (existing router tests green), no warnings. Not committed."
+        },
+        {
+          "time": "2026-12-02T09:27:11Z",
+          "detail": "PASS | All 9 router tests pass with four private doc-comment-only modules. No runtime stubs; only 5 owned files changed."
+        },
+        {
+          "time": "2026-12-02T09:29:50Z",
+          "detail": "Fixed webui/mod.rs module order (projects, telemetry, tools, tree); rustfmt 2024 passes for mod.rs and the four feature stubs. cargo fmt --all --check still fails only in webui/api.rs (import ordering lines 7 and 485, out of scope). Test webui::api: 9 passed, 0 failed. Not committed."
+        }
+      ],
+      "updated_at": "2026-12-02T09:29:50Z"
+    }
+  ],
+  "updated_at": "2026-12-02T09:31:18Z"
+}

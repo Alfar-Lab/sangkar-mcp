@@ -41,7 +41,7 @@
 //! # The panic boundary
 //!
 //! A handler is plain synchronous code, so a bug in one is a `panic!` and not a rejected future.
-//! [`Surface::call`] catches it with [`std::panic::catch_unwind`] and answers it as the same
+//! The shared invocation path catches it with [`std::panic::catch_unwind`] and answers it as the same
 //! `fail(...)` an error-returning handler gets, rather than letting the unwind reach `tokio::spawn`
 //! and take the session down mid-response. The default hook's backtrace is suppressed for the
 //! duration and restored by a drop guard, so an unwind out of the catcher cannot leave the process
@@ -83,7 +83,7 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, ServerInitializeError};
 use rmcp::transport::stdio;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::RwLock;
 
 use sangkar_core::config::{self, AppConfig};
@@ -100,7 +100,7 @@ use sangkar_tools::index::handler::run_without_graph;
 use sangkar_tools::registry::{RegisteredTool, TOOLS, index_args, payload_as_value};
 use sangkar_tools::status::manifest::STATUS_RETRY_AFTER_MS;
 
-use crate::args::parse_args;
+use crate::args::{ToolArgs, parse_args};
 use crate::dispatch::{context_of, input_table};
 use crate::render::{EXIT_FAILURE, exit_code_of, mcp_text};
 use crate::route::{GraphFacts, boundary_fail, boundary_spec, guard_root, is_error_status, route};
@@ -215,11 +215,9 @@ impl Surface {
         // The arguments are refused before a repository can be chosen, so the facts come from the
         // tree this process started on. Same wording as a handler that threw: the call never
         // reached a graph, and nothing here may claim it did.
-        let raw = match arguments {
-            Some(arguments) => Value::Object(arguments.clone()),
-            None => Value::Object(JsonObject::new()),
-        };
-        let parsed = match parse_args(tool.name, input_table(tool), &raw) {
+        let empty = JsonObject::new();
+        let raw = arguments.unwrap_or(&empty);
+        let parsed = match parse_args(tool.name, input_table(tool), &Value::Object(raw.clone())) {
             Ok(parsed) => parsed,
             Err(error) => {
                 log_failure(tool.name, &error);
@@ -257,126 +255,7 @@ impl Surface {
         };
 
         let config = self.repo_config(&repo_root);
-        let envelope = Self::answer_for_repo(&config, tool, parsed);
-        if config.telemetry.enabled {
-            let args = input_table(tool)
-                .iter()
-                .map(|(name, _)| *name)
-                .filter(|name| arguments.is_some_and(|raw| raw.contains_key(*name)))
-                .map(str::to_owned)
-                .collect();
-            sangkar_telemetry::execution::append(
-                &config.telemetry,
-                format!("mcp.{}", tool.name),
-                args,
-                envelope.status.as_str(),
-                exit_code_of(&envelope),
-                envelope.error.as_ref().map(|error| error.code),
-                started.elapsed(),
-            );
-        }
-        envelope
-    }
-
-    fn answer_for_repo(
-        config: &AppConfig,
-        tool: &RegisteredTool,
-        parsed: crate::args::ToolArgs,
-    ) -> Envelope<Value> {
-        let ready = match opened(config) {
-            Opened::Ready {
-                facts,
-                stale_reason,
-                store,
-            } => Ready {
-                facts,
-                stale_reason,
-                store,
-            },
-            Opened::Absent(_) if tool.name == "index" => {
-                return Self::index_without_graph(config, tool, &parsed);
-            }
-            Opened::Absent(reason) => {
-                return bootstrapping(BootstrappingSpec::new(
-                    boundary_spec(&GraphFacts::none(), tool.name, reason, "nothing has been indexed yet"),
-                    STATUS_RETRY_AFTER_MS,
-                )
-                .with_hint(
-                    "the watcher starts a run when the tree changes; call status to see whether one \
-                     is in flight",
-                ));
-            }
-            Opened::Refused { error, facts } => {
-                return boundary_fail(
-                    &facts,
-                    tool.name,
-                    error.clone(),
-                    error.message.clone(),
-                    "the graph was refused at startup",
-                );
-            }
-        };
-
-        // `repo` chose the store above; the handler gets the arguments that describe the question.
-        let mut args = parsed;
-        args.remove("repo");
-        let context = match context_of(config, Rc::clone(&ready.store), tool.name) {
-            Ok(context) => context,
-            Err(error) => {
-                return boundary_fail(
-                    &ready.facts,
-                    tool.name,
-                    error.clone(),
-                    error.message.clone(),
-                    "the call could not prepare to read the graph",
-                );
-            }
-        };
-
-        let answered = catch_panic(|| (tool.handle)(&context, &args));
-        let envelope = match answered {
-            Ok(envelope) => envelope,
-            // A handler that returns its errors reaches this point only by panicking; the panic is
-            // this boundary's `internal`, and the handler's own code cannot leak through it.
-            Err(panic) => {
-                let error = panic_error(&panic);
-                log_failure(tool.name, &error);
-                return boundary_fail(
-                    &ready.facts,
-                    tool.name,
-                    error,
-                    format!("{} could not answer", tool.name),
-                    "the call failed before the graph answered",
-                );
-            }
-        };
-        route(envelope, tool.name, ready.stale_reason.as_deref())
-    }
-
-    /// `index` on a tree with no published graph: the one tool that may run before the first publish.
-    /// Reached only from `Opened::Absent`, so a refused or corrupt database never spawns a worker.
-    fn index_without_graph(
-        config: &AppConfig,
-        tool: &RegisteredTool,
-        parsed: &crate::args::ToolArgs,
-    ) -> Envelope<Value> {
-        let log = Logger::new(tool.name);
-        let args = index_args(parsed);
-        let envelope = match catch_panic(|| run_without_graph(config, &log, index_clock, &args)) {
-            Ok((envelope, _code)) => payload_as_value(envelope),
-            Err(panic) => {
-                let error = panic_error(&panic);
-                log_failure(tool.name, &error);
-                return boundary_fail(
-                    &GraphFacts::none(),
-                    tool.name,
-                    error,
-                    format!("{} could not answer", tool.name),
-                    "the call failed before the graph answered",
-                );
-            }
-        };
-        route(envelope, tool.name, None)
+        invoke_for_repo(&config, tool, parsed, raw, ToolNamespace::Mcp, started)
     }
 
     /// The names a client may call, in `tools/list` order: what the unknown-tool hint lists.
@@ -413,6 +292,152 @@ impl Surface {
             Err(_) => GraphFacts::none(),
         }
     }
+}
+
+/// Separates execution telemetry by surface without changing the tool's envelope.
+pub(crate) enum ToolNamespace {
+    Mcp,
+    #[allow(dead_code, reason = "the Web UI caller is wired separately")]
+    WebUi,
+}
+
+impl ToolNamespace {
+    fn execution_name(self, tool: &str) -> String {
+        let prefix = match self {
+            Self::Mcp => "mcp",
+            Self::WebUi => "webui",
+        };
+        format!("{prefix}.{tool}")
+    }
+}
+
+/// Runs a validated call on the selected repository and records its outcome with that repo's
+/// consent. The raw map distinguishes supplied arguments from defaults; only declared names enter
+/// telemetry.
+pub(crate) fn invoke_for_repo(
+    config: &AppConfig,
+    tool: &RegisteredTool,
+    parsed: ToolArgs,
+    raw: &Map<String, Value>,
+    namespace: ToolNamespace,
+    started: Instant,
+) -> Envelope<Value> {
+    let envelope = answer_for_repo(config, tool, parsed);
+    if config.telemetry.enabled {
+        let args = input_table(tool)
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| raw.contains_key(*name))
+            .map(str::to_owned)
+            .collect();
+        sangkar_telemetry::execution::append(
+            &config.telemetry,
+            namespace.execution_name(tool.name),
+            args,
+            envelope.status.as_str(),
+            exit_code_of(&envelope),
+            envelope.error.as_ref().map(|error| error.code),
+            started.elapsed(),
+        );
+    }
+    envelope
+}
+
+fn answer_for_repo(config: &AppConfig, tool: &RegisteredTool, parsed: ToolArgs) -> Envelope<Value> {
+    let ready = match opened(config) {
+        Opened::Ready {
+            facts,
+            stale_reason,
+            store,
+        } => Ready {
+            facts,
+            stale_reason,
+            store,
+        },
+        Opened::Absent(_) if tool.name == "index" => {
+            return index_without_graph(config, tool, &parsed);
+        }
+        Opened::Absent(reason) => {
+            return bootstrapping(BootstrappingSpec::new(
+                boundary_spec(&GraphFacts::none(), tool.name, reason, "nothing has been indexed yet"),
+                STATUS_RETRY_AFTER_MS,
+            )
+            .with_hint(
+                "the watcher starts a run when the tree changes; call status to see whether one \
+                 is in flight",
+            ));
+        }
+        Opened::Refused { error, facts } => {
+            return boundary_fail(
+                &facts,
+                tool.name,
+                error.clone(),
+                error.message.clone(),
+                "the graph was refused at startup",
+            );
+        }
+    };
+
+    // `repo` already chose the store; the handler gets the arguments that describe the question.
+    let mut args = parsed;
+    args.remove("repo");
+    let context = match context_of(config, Rc::clone(&ready.store), tool.name) {
+        Ok(context) => context,
+        Err(error) => {
+            return boundary_fail(
+                &ready.facts,
+                tool.name,
+                error.clone(),
+                error.message.clone(),
+                "the call could not prepare to read the graph",
+            );
+        }
+    };
+
+    let answered = catch_panic(|| (tool.handle)(&context, &args));
+    let envelope = match answered {
+        Ok(envelope) => envelope,
+        // A handler that returns its errors reaches this point only by panicking; the panic is
+        // this boundary's `internal`, and the handler's own code cannot leak through it.
+        Err(panic) => {
+            let error = panic_error(&panic);
+            log_failure(tool.name, &error);
+            return boundary_fail(
+                &ready.facts,
+                tool.name,
+                error,
+                format!("{} could not answer", tool.name),
+                "the call failed before the graph answered",
+            );
+        }
+    };
+    route(envelope, tool.name, ready.stale_reason.as_deref())
+}
+
+/// `index` on a tree with no published graph: the one tool that may run before the first publish.
+/// Reached only from `Opened::Absent`, so a refused or corrupt database never spawns a worker.
+fn index_without_graph(
+    config: &AppConfig,
+    tool: &RegisteredTool,
+    parsed: &ToolArgs,
+) -> Envelope<Value> {
+    let log = Logger::new(tool.name);
+    let args = index_args(parsed);
+    let envelope = match catch_panic(|| run_without_graph(config, &log, index_clock, &args)) {
+        Ok((envelope, _code)) => payload_as_value(envelope),
+        Err(panic) => {
+            let error = panic_error(&panic);
+            log_failure(tool.name, &error);
+            return boundary_fail(
+                &GraphFacts::none(),
+                tool.name,
+                error,
+                format!("{} could not answer", tool.name),
+                "the call failed before the graph answered",
+            );
+        }
+    };
+    route(envelope, tool.name, None)
 }
 
 /// A graph that opened and passed the identity guard: what the handler and the route need.
