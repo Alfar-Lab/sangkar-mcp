@@ -2,7 +2,7 @@
 
 Which tests guard which change. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
-One implementation, one gate: `cargo test --workspace` runs 71 suites and 978 tests, 1 ignored (the log
+`cargo test --workspace` passed 1,075 tests at the WebUI phase 1 gate, with one ignored (the log
 subprocess in `rust/crates/sangkar-core/tests/kernel.rs`). Integration tests live in `rust/crates/*/tests/`;
 a unit test sits in the `#[cfg(test)]` module at the bottom of the module it covers, so a change to that
 module moves its own test with it. The oracle is the committed goldens under `rust/tests/golden/`:
@@ -68,6 +68,8 @@ payload that moves on purpose moves its golden in the same commit.
 | the store lifecycle: what the handle opened, the reopen after a publish, `schema_too_new` | `rust/crates/sangkar-cli/tests/store_refresh.rs` |
 | any tool's answer on the three fixtures — key order, values, array order, `next`, exit code and machine index publication | `rust/crates/sangkar-cli/tests/goldens.rs`, which replays all 60 goldens in `rust/tests/golden/` against the binary cargo just built |
 | the MCP handshake, the framing, an in-band error, stdout discipline | `rust/crates/sangkar-cli/tests/mcp_surface.rs`, over `rust/tests/vectors/mcp_session.ndjson` and `rust/tests/vectors/mcp_session_ts_only.json`; the server itself in `rust/crates/sangkar-cli/src/mcp.rs` |
+| WebUI project scoping, route validation, telemetry, tree paging and tool responses | `rust/crates/sangkar-cli/tests/webui_api.rs`; unit tests in `rust/crates/sangkar-cli/src/webui/` |
+| WebUI telemetry polling and schema-driven tool forms | `npm --prefix webui test`, covering `webui/tests/telemetry-poll.test.js` and `webui/tests/tool-form.test.js`; `npm --prefix webui run build` checks page wiring |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
 | the release installer and its systemd user service | `sh scripts/test-install.sh`, with a simulated user manager and a local release fixture |
 

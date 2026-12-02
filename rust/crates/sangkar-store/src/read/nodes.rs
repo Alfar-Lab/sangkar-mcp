@@ -14,10 +14,11 @@
 //!   `&'static str` and the arity is part of the query shape. A longer list reads the unfiltered
 //!   shape and is matched in memory, so no caller's list can add shapes to the cache.
 
-use rusqlite::{OptionalExtension, Row, params_from_iter};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 use sangkar_core::errors::AppError;
 
 use crate::db::Conn;
+use crate::read::coverage::collect;
 
 /// One node with the repo-relative path of the file that defines it.
 ///
@@ -86,6 +87,17 @@ const BY_FILE_SQL: &str = concat!(
     node_select!(),
     node_from!(),
     " WHERE n.file_id = ? ORDER BY n.start_line, n.qn"
+);
+
+// ponytail: the existing index covers file_id and rowid, but not ID order. Sort only keys
+// from this file before fetching full rows; a (file_id, id) index could remove that sort.
+const FILE_SYMBOLS_PAGE_KEY: &str = "reader.nodes.fileSymbolsPage";
+const FILE_SYMBOLS_PAGE_SQL: &str = concat!(
+    "SELECT ",
+    node_select!(),
+    " FROM (SELECT id FROM node INDEXED BY idx_node_file_line",
+    " WHERE file_id = ?1 AND (?2 IS NULL OR id > ?2) ORDER BY id LIMIT ?3) page",
+    " CROSS JOIN node n ON n.id = page.id JOIN file f ON f.id = n.file_id ORDER BY n.id"
 );
 
 const BY_NAME_PREFIX: &str = concat!("SELECT ", node_select!(), node_from!(), " WHERE n.name = ?");
@@ -217,6 +229,22 @@ pub fn members(conn: &Conn, parent_id: i64) -> Result<Vec<NodeRow>, AppError> {
         .map_err(|error| query_failed(MEMBERS_KEY, &error))?
         .collect::<rusqlite::Result<Vec<NodeRow>>>()
         .map_err(|error| query_failed(MEMBERS_KEY, &error))
+}
+
+pub(super) fn file_symbols_page(
+    conn: &Conn,
+    file_id: i64,
+    after: Option<i64>,
+    limit: i64,
+) -> Result<Vec<NodeRow>, AppError> {
+    collect(
+        conn.prepared(FILE_SYMBOLS_PAGE_KEY, |connection| {
+            connection.prepare_cached(FILE_SYMBOLS_PAGE_SQL)
+        })?,
+        params![file_id, after, limit],
+        FILE_SYMBOLS_PAGE_KEY,
+        node_from_row,
+    )
 }
 
 /// Every node a file defines, over `idx_node_file_line` (§6), in source order.

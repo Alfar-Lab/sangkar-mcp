@@ -10,9 +10,9 @@ All paths below are relative to `/webui/api`. Success and error responses are JS
 | GET | `/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
 | POST | `/projects/:id/tools/:tool` | Unchanged `Envelope<Value>`, regardless of envelope status |
 
-Object members in the table list keys, not literal JSON examples. Project IDs are 64 lowercase hexadecimal digits: SHA-256 of the exact UTF-8 canonical registry root (`root`), without extra normalization. Tool names are literal ASCII alphanumerics, `-`, or `_`. The POST body must be one JSON object (an empty object is valid); the router does not interpret tool arguments. The HTTP transport must enforce same-origin before reading the body and stop reading once the 64 KiB cap is exceeded. The pure router also checks the cap on buffered bodies.
+Object members in the table list keys, not literal JSON examples. Project IDs are 64 lowercase hexadecimal digits: SHA-256 of the exact UTF-8 canonical registry root (`root`), without extra normalization. Tool names are literal ASCII alphanumerics, `-`, or `_`. The POST body must be one JSON object (an empty object is valid). The project ID in the path selects the repository. Tool calls reject a `repo` argument, and the `index` adapter disables registration. The HTTP transport must enforce same-origin before reading the body and stop reading once the 64 KiB cap is exceeded. The pure router also checks the cap on buffered bodies.
 
-`since` is optional. It accepts existing telemetry window literals (`YYYY-MM-DD` or positive `Nd`, such as `7d`); omission passes no window filter. `recording_enabled` is a boolean, not an indication of whether historical records exist. `report` carries report JSON, not raw logs or argument values. No change to telemetry recording or existing report surfaces.
+`since` is optional and defaults to `7d`. It accepts existing telemetry window literals (`YYYY-MM-DD` or positive `Nd`). `recording_enabled` is a boolean, not an indication of whether historical records exist. `report` carries report JSON, not raw logs or argument values. Aggregates cover the window; execution and index-run details each retain at most the latest 200 rows.
 
 ## Tree pagination
 
@@ -30,6 +30,7 @@ Errors outside actual tool envelopes use `{"error":{"code":"...","message":"..."
 |---|---|---|
 | 400 | `invalid_argument` | Bad path argument, query, JSON object, or invalid cursor token |
 | 404 | `not_found` | Unknown endpoint or resource |
+| 404 | `project_not_found` | Project ID is not in the current registry |
 | 405 | `method_not_allowed` | Wrong method; `Allow` names the accepted method |
 | 409 | `not_indexed` | No published index available |
 | 409 | `stale_cursor` | Valid cursor for a different generation, project, or tree mode/path |

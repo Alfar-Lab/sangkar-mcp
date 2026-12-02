@@ -18,9 +18,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --locked --lib webui::projects; fixtures cover same basename, distinct IDs, removal and no startup data-dir leakage."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:50Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:41:25Z",
+          "detail": "Registered-project listing and lookup now read startup.registry_path per call, use exact UTF-8 SHA-256 IDs, and bind matches to per-tree storage. Fixtures cover sorted same-name roots, removal with 404 project_not_found, non-UTF-8 omission, and no fallback. Locked project tests: 3 passed; boundary tests: 8 passed."
+        },
+        {
+          "time": "2026-12-02T09:43:30Z",
+          "detail": "Orchestrator verified 3 locked project tests and clean diff. Exact UTF-8 registry roots produce distinct IDs, removals return project_not_found, and startup data paths do not leak."
+        }
+      ],
+      "updated_at": "2026-12-02T09:43:30Z"
     },
     {
       "id": "TASK-006",
@@ -36,9 +45,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::telemetry; covers empty/mixed formats, invalid window and capped rows with unchanged totals."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:38:57Z",
+          "detail": "Implemented project-scoped telemetry snapshots using the existing JSONL fold: 7d default, invalid windows return 400, history remains visible with recording off, latest 200 rows per detail table without changing aggregates. Locked tests passed: 13 WebUI (4 telemetry) and 8 boundary tests; owned-file rustfmt check passed."
+        },
+        {
+          "time": "2026-12-02T09:40:06Z",
+          "detail": "Orchestrator verified 4 telemetry tests and clean diff. Scoped directory, invalid windows, recording-off history, and capped details with full totals covered."
+        }
+      ],
+      "updated_at": "2026-12-02T09:40:06Z"
     },
     {
       "id": "TASK-007",
@@ -56,9 +74,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-store; fixture checks first/next/empty pages without overlap."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:41:09Z",
+          "detail": "Added bound SqliteReader pages for indexed paths and file symbols, with exclusive cursors and caller-supplied lookahead. Fixture tests cover first, next, and empty pages without overlap after lookahead. Locked store (101 tests) and boundary (8 tests) suites passed. No schema or GraphReader changes."
+        },
+        {
+          "time": "2026-12-02T09:41:47Z",
+          "detail": "Orchestrator verified all 101 store tests and clean diff. Bound queries keep file and symbol pages disjoint, indexed, and limited."
+        }
+      ],
+      "updated_at": "2026-12-02T09:41:47Z"
     },
     {
       "id": "TASK-008",
@@ -76,9 +103,18 @@
         "steps": [],
         "verify": "npm --prefix webui run build; shell builds with the project selector and shell-only placeholders."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:40:36Z",
+          "detail": "Dashboard shell and API helpers added. Vite build passed in a temporary output directory. Synthetic Chrome checks passed for hash navigation, keyboard focus, project refresh and selection, empty/error states, and 320px layout. API assertions passed for request paths, JSON, and HTTP errors. Pages remain placeholders."
+        },
+        {
+          "time": "2026-12-02T09:41:47Z",
+          "detail": "Orchestrator verified Vite production build and reviewed owned shell/API changes. Project selection keys view state by ID and fetch remains relative and same-origin."
+        }
+      ],
+      "updated_at": "2026-12-02T09:41:47Z"
     },
     {
       "id": "TASK-009",
@@ -99,9 +135,14 @@
         "steps": [],
         "verify": "npm --prefix webui test; assert polling schedule, cancellation and rejection recovery with injected timer. npm --prefix webui run build."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:53:04Z",
+          "detail": "Verified 12 telemetry timer tests within 23 passing Node tests, plus Vite build. Worker fixture browser verified window switches, stale snapshot retention, recovery, and 360px layout."
+        }
+      ],
+      "updated_at": "2026-12-02T09:53:04Z"
     },
     {
       "id": "TASK-010",
@@ -121,9 +162,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::tree; temporary store cases verify file/symbol page behavior, no graph, cursor scope and generation rollover."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T10:06:45Z",
+          "detail": "tree::page implemented in webui/tree.rs: core Cursor, hex JSON key segment with project/scope/generation claims, args_hash over tool+scope+segment, 400 for tampered shape/signature, 409 stale_cursor for claim mismatch, 404 missing file, 409 not_indexed. mcp.rs Opened/opened pub(crate) only. cargo test webui::tree: 8 passed. fmt --check and clippy -D warnings clean."
+        },
+        {
+          "time": "2026-12-02T10:07:06Z",
+          "detail": "Orchestrator ran tree suite: 8 passed. Checked exact 100 + lookahead, authentic stale versus malformed cursors, indexed-file not found, no graph, and parent links. MCP diff changes only visibility; git diff --check passed."
+        }
+      ],
+      "updated_at": "2026-12-02T10:07:06Z"
     },
     {
       "id": "TASK-011",
@@ -139,9 +189,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui::tools; cover 7 descriptors, unknown name, argument validation and rejected repo override."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:39:24Z",
+          "detail": "Added WebUI listing and shared invocation for all seven tools. Explicit repo overrides, unknown tools, and invalid declared arguments are rejected; index registration is disabled after validation. Six tool tests and eight boundary tests passed, covering envelope parity and consent-gated, names-only WebUI telemetry."
+        },
+        {
+          "time": "2026-12-02T09:40:06Z",
+          "detail": "Orchestrator verified 6 tool adapter tests and clean diff. All 7 descriptors, repo rejection, registration suppression, envelope parity, and names-only consented telemetry covered."
+        }
+      ],
+      "updated_at": "2026-12-02T09:40:06Z"
     },
     {
       "id": "TASK-012",
@@ -162,9 +221,14 @@
         "steps": [],
         "verify": "npm --prefix webui run build; unit-test pure tree/graph transforms using Node test files within owned components if needed (request ownership before adding files); phase 2 browser gate exercises live fixtures."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:58:15Z",
+          "detail": "Verified Vite build and independently bundled Sangkar, IndexTree, and SymbolGraph with esbuild. Worker checked tree hierarchy, trace arguments, and graph states using fixture assertions. Full live browser gate remains in phase_2."
+        }
+      ],
+      "updated_at": "2026-12-02T09:58:15Z"
     },
     {
       "id": "TASK-013",
@@ -185,9 +249,14 @@
         "steps": [],
         "verify": "npm --prefix webui test && npm --prefix webui run build; form unit tests cover defaults and arrays, cursor replay and excluded fields."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T09:53:04Z",
+          "detail": "Verified 11 form tests within 23 passing Node tests, plus Vite build. Worker fixture browser checked index confirmation, duplicate POST guard, cursor replay, and project-switch cancellation."
+        }
+      ],
+      "updated_at": "2026-12-02T09:53:04Z"
     },
     {
       "id": "TASK-014",
@@ -211,9 +280,14 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test webui_api && cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib webui; run with default features."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T10:15:40Z",
+          "detail": "Verified default-feature Rust API integration (4 passed) and WebUI unit suite (30 passed). Checked shared router, per-request registry resolution, typed adapters, and project_not_found handling. git diff --check passed."
+        }
+      ],
+      "updated_at": "2026-12-02T10:15:40Z"
     },
     {
       "id": "TASK-015",
@@ -242,10 +316,15 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test webui_api && npm --prefix webui test && npm --prefix webui run build; all exit 0."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:10:02Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T10:17:03Z",
+          "detail": "Verified keyed page mounts and ToolConsole index refresh wiring. Gate passed: Rust API 4 tests, Node 23 tests, Vite build. Workspace: 1075 passed, 1 ignored; rustfmt, Clippy -D warnings, and git diff --check passed."
+        }
+      ],
+      "updated_at": "2026-12-02T10:17:03Z"
     }
   ],
-  "updated_at": "2026-12-02T06:10:50Z"
+  "updated_at": "2026-12-02T10:17:03Z"
 }

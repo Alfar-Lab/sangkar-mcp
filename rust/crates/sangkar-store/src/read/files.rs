@@ -16,7 +16,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, Row};
+use rusqlite::{OptionalExtension, Row, params};
 use sangkar_core::envelope::{TestCensus, TestCensusEntry};
 use sangkar_core::errors::AppError;
 use sangkar_core::paths::normalize_rel;
@@ -27,6 +27,8 @@ use crate::read::coverage::{FILE_COLUMNS, IndexedFileRow, collect, read_indexed_
 /// The statement keys for [`Conn::prepared`], named after the TypeScript's.
 const KEY_BY_PATH: &str = "files.byPath";
 const KEY_ALL: &str = "files.all";
+const KEY_PAGE_FIRST: &str = "files.pageFirst";
+const KEY_PAGE_AFTER: &str = "files.pageAfter";
 const KEY_CENSUS_INDEXED: &str = "files.censusIndexed";
 const KEY_CENSUS_SKIPPED: &str = "files.censusSkipped";
 const KEY_TESTS_CENSUS: &str = "files.testsCensus";
@@ -128,6 +130,36 @@ pub fn all_files(conn: &Conn) -> Result<Vec<IndexedFileRow>, AppError> {
         KEY_ALL,
         read_indexed_file,
     )
+}
+
+pub(super) fn paths_page(
+    conn: &Conn,
+    after: Option<&str>,
+    limit: i64,
+) -> Result<Vec<IndexedFileRow>, AppError> {
+    // Separate shapes keep later pages a range seek on the unique path index.
+    match after {
+        Some(after) => collect(
+            conn.prepared(KEY_PAGE_AFTER, |connection| {
+                connection.prepare_cached(&format!(
+                    "SELECT {FILE_COLUMNS} FROM file f WHERE f.path > ? ORDER BY f.path LIMIT ?"
+                ))
+            })?,
+            params![after, limit],
+            KEY_PAGE_AFTER,
+            read_indexed_file,
+        ),
+        None => collect(
+            conn.prepared(KEY_PAGE_FIRST, |connection| {
+                connection.prepare_cached(&format!(
+                    "SELECT {FILE_COLUMNS} FROM file f ORDER BY f.path LIMIT ?"
+                ))
+            })?,
+            [limit],
+            KEY_PAGE_FIRST,
+            read_indexed_file,
+        ),
+    }
 }
 
 /// `{language, files, parsed, failed}` per language, with `not_indexed` folded in: every skipped
