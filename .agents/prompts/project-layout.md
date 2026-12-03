@@ -128,6 +128,13 @@ webui/                              Preact/Vite frontend: project picker, teleme
                                     symbol graph and tool console; uses relative `/webui/api` paths.
                                     `npm --prefix webui run build` writes `dist/`, which
                                     `rust/crates/sangkar-cli/build.rs` embeds under `webui-assets`
+webui/src/theme.css                 central semantic color tokens; consumed by shared and page styles
+webui/src/components/               reusable cross-page and app-shell components
+webui/src/lib/helper.ts             functions used by more than one page
+webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
+  <pagename>.jsx                    page entry; filename matches its directory
+  components/                      page-specific components
+  helper.ts                        functions used only by this page and its components
 webui/e2e/                          Playwright suite (`dashboard.spec.js`, `fixtures.js`): boots a debug
                                     `sangkar daemon run` on isolated temp homes
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
@@ -186,7 +193,7 @@ contract; `rust/crates/sangkar-cli/tests/goldens.rs` compares key sets, key orde
 
 **Add a telemetry field.** Update `rust/crates/sangkar-telemetry/src/execution.rs`, the Current Rust
 behavior section of `docs/my-product/TELEMETRY.md`, and the Executions panel in
-`webui/src/pages/Telemetry.jsx` together; the rendering lives in the frontend, and the Rust side only serves the JSON it reads. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
+`webui/src/pages/telemetry/telemetry.jsx` and its `components/` together; the rendering lives in the frontend, and the Rust side only serves the JSON it reads. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
 The legacy schemas remain in `rust/crates/sangkar-telemetry/src/record.rs` and §4 of the telemetry doc.
 Only render a metric panel when its source record kind is present. The Execution summary groups execution
 rows by tool, but those rows do not supply legacy metrics.

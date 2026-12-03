@@ -17,6 +17,37 @@ export function windowStartDate(days, now) {
   return new Date(now - days * 86_400_000).toISOString().slice(0, 10);
 }
 
+// Page-only formatters. Missing or non-finite values render as an em dash.
+export const number = value => (typeof value === 'number' && Number.isFinite(value)
+  ? value.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  : '—');
+
+export const percent = value => (typeof value === 'number' && Number.isFinite(value)
+  ? `${(value * 100).toFixed(1)}%`
+  : '—');
+
+export const text = value => {
+  if (value === null || value === undefined || value === '') return '—';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+};
+
+export const counts = map => {
+  const entries = Object.entries(map ?? {});
+  return entries.length ? entries.map(([key, count]) => `${key} ${count}`).join(', ') : '—';
+};
+
+export const clock = time => (time ? new Date(time).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
+
+export function statusMessage(state, windowId) {
+  const retry = 'Retrying every 5 seconds.';
+  if (state.status === 'loading' || state.status === 'idle') return 'Loading telemetry…';
+  if (state.status === 'ready') return `Updated ${clock(state.snapshotAt)}. Refreshes every 5 seconds.`;
+  if (state.status === 'stale') {
+    return `Showing snapshot from ${clock(state.snapshotAt)}. Latest refresh failed at ${clock(state.failedAt)}: ${state.error}. ${retry}`;
+  }
+  return `Could not load ${windowId} telemetry: ${state.error}. ${retry}`;
+}
+
 function isSnapshot(value) {
   const report = value?.report;
   return typeof value?.recording_enabled === 'boolean'

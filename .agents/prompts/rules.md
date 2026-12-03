@@ -74,6 +74,13 @@ Other invariants that break the product when violated:
   in `rust/rust-toolchain.toml` (1.100.0 with rustfmt and clippy) and named a second time in
   `.github/workflows/ci.yml`; the two must agree.
 
+## WebUI conventions
+
+- Define semantic color tokens centrally in `webui/src/theme.css`. Use those tokens in CSS and Tailwind utilities instead of hard-coded colors or independent palettes in pages and components.
+- Each page entry is `webui/src/pages/<pagename>/<pagename>.jsx`; keep the folder and filename in sync.
+- Put reusable components shared across pages or used by the app shell in `webui/src/components/`. Put components specific to one page in `webui/src/pages/<pagename>/components/`.
+- A helper belongs in `webui/src/lib/helper.ts` only when used by more than one page. Helpers used by only one page (including its components) belong in `webui/src/pages/<pagename>/helper.ts`.
+
 ## Keeping this guidance true
 
 The files this file points at are **part of the change, never a follow-up**. A commit that leaves one of them

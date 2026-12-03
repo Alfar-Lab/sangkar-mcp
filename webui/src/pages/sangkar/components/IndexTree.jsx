@@ -1,63 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, projectPath } from '../api.js';
+import { api, projectPath } from '../../../lib/helper.ts';
+import { basename, buildDirectoryTree, buildSymbolTree, mergeEntries } from '../helper.ts';
+import './panels.css';
 
 const RESTART = 'Index changed while loading. Restarted from the first page.';
 const FILES_EMPTY = Object.freeze({ status: 'loading', entries: [], next: null, generation: null, error: '', notice: '' });
 const OUTLINE_IDLE = Object.freeze({ status: 'idle', file: null, entries: [], generation: null, error: '', notice: '' });
-
-// Directory nodes from exact graph-relative paths. Input order is kept; directories and files stay separate.
-export function buildDirectoryTree(files) {
-  const root = { name: '', path: '', dirs: new Map(), files: [] };
-  for (const file of files) {
-    let node = root;
-    for (const part of file.path.split('/').slice(0, -1)) {
-      if (!node.dirs.has(part)) {
-        node.dirs.set(part, { name: part, path: node.path ? `${node.path}/${part}` : part, dirs: new Map(), files: [] });
-      }
-      node = node.dirs.get(part);
-    }
-    node.files.push(file);
-  }
-  return root;
-}
-
-// Nested symbols from parent_id across merged pages. A symbol whose parent is absent, or sits in a
-// parent cycle, is shown at top level instead of being dropped.
-export function buildSymbolTree(symbols) {
-  const byId = new Map(symbols.map(symbol => [symbol.id, symbol]));
-  const ordered = [...symbols].sort((a, b) => a.line - b.line || a.id - b.id);
-  const children = new Map();
-  const roots = [];
-  for (const symbol of ordered) {
-    const parent = symbol.parent_id;
-    if (parent !== null && parent !== symbol.id && byId.has(parent)) {
-      if (!children.has(parent)) children.set(parent, []);
-      children.get(parent).push(symbol);
-    } else {
-      roots.push(symbol);
-    }
-  }
-  const seen = new Set();
-  const build = symbol => {
-    seen.add(symbol.id);
-    const nested = [];
-    for (const child of children.get(symbol.id) ?? []) {
-      if (!seen.has(child.id)) nested.push(build(child));
-    }
-    return { symbol, children: nested };
-  };
-  const tree = roots.map(build);
-  for (const symbol of ordered) {
-    if (!seen.has(symbol.id)) tree.push(build(symbol));
-  }
-  return tree;
-}
-
-function mergeEntries(current, incoming, key) {
-  const merged = new Map(current.map(entry => [entry[key], entry]));
-  for (const entry of incoming) merged.set(entry[key], entry);
-  return [...merged.values()];
-}
 
 async function fetchTree(project, params, signal) {
   const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined)).toString();
@@ -69,18 +17,14 @@ async function fetchTree(project, params, signal) {
   return page;
 }
 
-function basename(path) {
-  return path.slice(path.lastIndexOf('/') + 1);
-}
-
 function FileNodes({ node, active, onOpen }) {
   return (
-    <ul class="grid gap-0.5">
+    <ul class="grid gap-px">
       {[...node.dirs.values()].map(dir => (
         <li key={dir.path}>
           <details open>
-            <summary class="cursor-pointer rounded px-2 py-1 text-sm wrap-anywhere hover:bg-slate-800">{dir.name}/</summary>
-            <div class="ml-3 border-l border-slate-700 pl-2">
+            <summary class="panel-row cursor-pointer list-none">{dir.name}/</summary>
+            <div class="panel-nest">
               <FileNodes node={dir} active={active} onOpen={onOpen} />
             </div>
           </details>
@@ -90,13 +34,13 @@ function FileNodes({ node, active, onOpen }) {
         <li key={file.path}>
           <button
             type="button"
-            class="w-full rounded px-2 py-1 text-left text-sm hover:bg-slate-800 aria-[current=true]:bg-sky-400/10 aria-[current=true]:text-sky-200"
+            class="panel-row"
             aria-current={active === file.path ? 'true' : undefined}
             aria-label={file.path}
             onClick={() => onOpen(file)}
           >
-            <span class="wrap-anywhere">{basename(file.path)}</span>
-            {file.language && <span class="ml-2 text-xs text-slate-400">{file.language}</span>}
+            <span>{basename(file.path)}</span>
+            {file.language && <span class="panel-kind ml-2 text-[11px]">{file.language}</span>}
           </button>
         </li>
       ))}
@@ -106,21 +50,21 @@ function FileNodes({ node, active, onOpen }) {
 
 function SymbolNodes({ nodes, selectedId, onSelect }) {
   return (
-    <ul class="grid gap-0.5">
+    <ul class="grid gap-px">
       {nodes.map(({ symbol, children }) => (
         <li key={symbol.id}>
           <button
             type="button"
-            class="w-full rounded px-2 py-1 text-left font-mono text-xs wrap-anywhere hover:bg-slate-800 aria-[current=true]:bg-sky-400/10 aria-[current=true]:text-sky-200"
+            class="panel-row panel-row-mono"
             aria-current={selectedId === symbol.id ? 'true' : undefined}
             title={symbol.qn}
             onClick={() => onSelect(symbol)}
           >
-            <span class="text-slate-400">{symbol.kind}</span> {symbol.name}
-            <span class="text-slate-400"> :{symbol.line}</span>
+            <span class="panel-kind">{symbol.kind}</span> {symbol.name}
+            <span class="panel-kind"> :{symbol.line}</span>
           </button>
           {children.length > 0 && (
-            <div class="ml-3 border-l border-slate-700 pl-2">
+            <div class="panel-nest">
               <SymbolNodes nodes={children} selectedId={selectedId} onSelect={onSelect} />
             </div>
           )}
@@ -130,10 +74,11 @@ function SymbolNodes({ nodes, selectedId, onSelect }) {
   );
 }
 
-export default function IndexTree({ project, revision, selected, onSelectSymbol }) {
+export default function IndexTree({ project, revision, selected, onSelectSymbol, onGeneration }) {
   const [files, setFiles] = useState(FILES_EMPTY);
   const [outline, setOutline] = useState(OUTLINE_IDLE);
   const [reloads, setReloads] = useState(0);
+  const [query, setQuery] = useState('');
   const pagingRef = useRef(null);
   const outlineRef = useRef(null);
 
@@ -144,6 +89,7 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol 
     pagingRef.current = controller;
     setFiles(FILES_EMPTY);
     setOutline(OUTLINE_IDLE);
+    onGeneration?.(null);
     loadFiles(undefined, controller.signal, '');
     return () => {
       controller.abort();
@@ -156,6 +102,7 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol 
     try {
       const page = await fetchTree(project, { after }, signal);
       if (signal.aborted) return;
+      onGeneration?.(page.generation);
       setFiles(prev => ({
         status: 'ready',
         entries: after === undefined ? page.entries : mergeEntries(prev.entries, page.entries, 'path'),
@@ -231,32 +178,50 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol 
 
   const selectedId = selected && outline.file === selected.file ? selected.id : null;
   const retry = () => setReloads(value => value + 1);
+  // Filter applies to the files loaded so far only; it never queries the daemon.
+  const needle = query.trim().toLowerCase();
+  const shownEntries = needle ? files.entries.filter(file => file.path.toLowerCase().includes(needle)) : files.entries;
 
   return (
-    <section aria-labelledby="index-tree-title" class="dashboard-surface grid min-w-0 content-start gap-4 p-4">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="index-tree-title" class="text-base font-semibold">Indexed files</h2>
-        {files.generation && <p class="font-mono text-xs text-slate-400">generation {files.generation}</p>}
+    <section aria-labelledby="index-tree-title" class="panel panel-explorer min-h-0 lg:h-full">
+      <div class="panel-head">
+        <h2 id="index-tree-title" class="panel-title">Explorer</h2>
+        {files.generation && <p class="panel-meta">generation {files.generation}</p>}
       </div>
 
-      {files.status === 'loading' && <p role="status" class="text-sm">Loading indexed files…</p>}
+      {files.status === 'loading' && <p role="status" class="panel-muted">Loading indexed files…</p>}
       {files.status === 'missing' && (
-        <div role="status" class="grid gap-2 text-sm">
+        <div role="status" class="grid gap-2 panel-muted">
           <p>No published index for this project. Index the repository, then refresh the tree.</p>
           <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Refresh tree</button>
         </div>
       )}
       {files.status === 'error' && (
-        <div role="alert" class="grid gap-2 text-sm text-rose-300">
+        <div role="alert" class="panel-alert panel-alert-danger">
           <p>Could not load indexed files: {files.error}</p>
           <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Retry</button>
         </div>
       )}
-      {files.status === 'ready' && files.entries.length === 0 && <p class="text-sm">No indexed files.</p>}
+      {files.status === 'ready' && files.entries.length === 0 && <p class="panel-muted">No indexed files.</p>}
       {files.entries.length > 0 && (
-        <div tabIndex={0} aria-label="Indexed files" class="max-h-96 overflow-auto pr-1">
-          <FileNodes node={buildDirectoryTree(files.entries)} active={outline.file} onOpen={openFile} />
-        </div>
+        <>
+          <label class="grid gap-1">
+            <span class="sr-only">Filter loaded files</span>
+            <input
+              type="search"
+              class="dashboard-control w-full px-2"
+              placeholder="Filter loaded files"
+              value={query}
+              onInput={event => setQuery(event.currentTarget.value)}
+            />
+          </label>
+          <p class="panel-meta">{shownEntries.length} of {files.entries.length} loaded files shown{files.next ? ', more available' : ''}.</p>
+          <div tabIndex={0} aria-label="Indexed files" class="panel-list panel-list-files">
+            {shownEntries.length > 0
+              ? <FileNodes node={buildDirectoryTree(shownEntries)} active={outline.file} onOpen={openFile} />
+              : <p class="panel-muted p-2">No loaded file matches this filter.</p>}
+          </div>
+        </>
       )}
       {files.next && (
         <button
@@ -268,23 +233,23 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol 
           {files.status === 'paging' ? 'Loading more files…' : 'Load more files'}
         </button>
       )}
-      {files.notice && <p role="status" class="text-sm text-amber-200">{files.notice}</p>}
+      {files.notice && <p role="status" class="panel-alert panel-alert-warning">{files.notice}</p>}
       {files.error && files.entries.length > 0 && (
-        <p role="alert" class="text-sm text-rose-300">Could not load more files: {files.error}</p>
+        <p role="alert" class="panel-alert panel-alert-danger">Could not load more files: {files.error}</p>
       )}
 
-      <div class="grid gap-3 border-t border-slate-700 pt-4">
-        <h3 class="text-sm font-semibold wrap-anywhere">
+      <div class="panel-section">
+        <h3 class="panel-label wrap-anywhere">
           {outline.file ? `Symbols in ${outline.file}` : 'Symbols'}
         </h3>
-        {outline.status === 'idle' && <p class="text-sm">Select a file to list its symbols.</p>}
+        {outline.status === 'idle' && <p class="panel-muted">Select a file to list its symbols.</p>}
         {outline.status === 'loading' && (
-          <p role="status" class="text-sm">Loading symbols… {outline.entries.length} loaded</p>
+          <p role="status" class="panel-muted">Loading symbols… {outline.entries.length} loaded</p>
         )}
-        {outline.status === 'error' && <p role="alert" class="text-sm text-rose-300">Could not load symbols: {outline.error}</p>}
-        {outline.status === 'ready' && outline.entries.length === 0 && <p class="text-sm">No symbols indexed in this file.</p>}
+        {outline.status === 'error' && <p role="alert" class="panel-alert panel-alert-danger">Could not load symbols: {outline.error}</p>}
+        {outline.status === 'ready' && outline.entries.length === 0 && <p class="panel-muted">No symbols indexed in this file.</p>}
         {outline.status === 'ready' && outline.entries.length > 0 && (
-          <div tabIndex={0} aria-label="Symbols" class="max-h-96 overflow-auto pr-1">
+          <div tabIndex={0} aria-label="Symbols" class="panel-list panel-list-symbols">
             <SymbolNodes
               nodes={buildSymbolTree(outline.entries)}
               selectedId={selectedId}
@@ -292,7 +257,7 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol 
             />
           </div>
         )}
-        {outline.notice && <p role="status" class="text-sm text-amber-200">{outline.notice}</p>}
+        {outline.notice && <p role="status" class="panel-alert panel-alert-warning">{outline.notice}</p>}
       </div>
     </section>
   );

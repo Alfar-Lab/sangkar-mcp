@@ -3,9 +3,10 @@ import { describe, it } from 'node:test';
 import {
   buildArguments,
   fieldsFromSchema,
+  groupTools,
   initialValues,
   replayArguments,
-} from '../src/tool-form.js';
+} from '../src/pages/sangkar/helper.ts';
 
 // Synthetic schema shaped like the Rust registry output (properties, required, enum, items, bounds).
 const schema = {
@@ -125,5 +126,17 @@ describe('cursor replay', () => {
   it('returns null when there is no continuation', () => {
     assert.equal(replayArguments({ query: 'q' }, null), null);
     assert.equal(replayArguments({ query: 'q' }, ''), null);
+  });
+});
+
+describe('groupTools', () => {
+  it('groups known tools and keeps unknown tools under Other', () => {
+    const groups = groupTools([{ name: 'index' }, { name: 'search' }, { name: 'impact' }, { name: 'future' }]);
+    assert.deepEqual(groups.map(({ label, tools }) => [label, tools.map(({ name }) => name)]), [
+      ['Query', ['search']],
+      ['Change impact', ['impact']],
+      ['Index', ['index']],
+      ['Other', ['future']],
+    ]);
   });
 });

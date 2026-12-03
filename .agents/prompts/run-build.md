@@ -49,7 +49,7 @@ with it. Delete the stale `.codegraph/` directory after the first index (`.gitig
 | `npm --prefix webui ci` | install dashboard dependencies from `webui/package-lock.json`; Node `>=22.12.0` |
 | `npm --prefix webui test` | the dashboard unit tests (`node --test`): 23 pass |
 | `npm --prefix webui run build` | Vite build into `webui/dist`, the directory `webui-assets` embeds |
-| `npm --prefix webui run test:e2e` | Playwright suite (11 specs); boots `rust/target/debug/sangkar`, so build it with `--features webui-assets` first; `SANGKAR_BIN` overrides the path, `CHROME_BIN` the browser |
+| `npm --prefix webui run test:e2e` | Playwright suite; boots `rust/target/debug/sangkar`, so build it with `--features webui-assets` first; `SANGKAR_BIN` overrides the path, `CHROME_BIN` the browser |
 | `cargo test --manifest-path rust/Cargo.toml -p sangkar-boundary` | the module-rule gate: 8 tests over the nine manifests and every source file |
 | `cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens` | the parity bar: 60 goldens replayed, 60 identical, none skipped |
 | `cargo check --manifest-path rust/Cargo.toml --workspace --all-targets` | type-check every crate and its tests without linking |
