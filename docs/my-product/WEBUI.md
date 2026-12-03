@@ -103,8 +103,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   1 day, 7 days (default) and 30 days, each a UTC calendar range starting at midnight. Errors show
   "Retrying every 5 seconds." (`webui/src/pages/telemetry/telemetry.jsx`). The page only reads the JSONL files
   (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
-- **Tree.** `IndexTree.jsx` loads pages of 100 entries and follows `next` as `after`. A `stale_cursor`
-  restarts the load without `after`. With no published index it shows "Refresh tree".
+- **Tree.** `IndexTree.jsx` follows `next` as `after` automatically until it has loaded all indexed
+  files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
+  With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
+  height evenly and scroll independently.
 - **Symbol graph.** `SymbolGraph.jsx` makes one `trace` call with `query` set to the exact qualified name,
   `path` set to the file, and `depth: 1`. The visual graph and structured list show incoming and outgoing
   relationships; selecting a neighbor navigates to it. `not_indexed` shows "No published index for this project".
