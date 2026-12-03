@@ -25,7 +25,13 @@ sangkar-tools = { path = "../sangkar-tools" }
 sangkar-index = { path = "../sangkar-index" }
 sangkar-telemetry = { path = "../sangkar-telemetry" }
 sangkar-daemon = { path = "../sangkar-daemon" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "process", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "net", "process", "signal", "sync", "time"] }
+# The WebUI transport: `http1` and `tokio` are what `axum::serve` needs over a Tokio listener. The
+# default features would add `tracing` and `form`/`query` helpers the router never uses.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# `Limited` caps the POST body and reports `LengthLimitError`, which tells an oversized body apart
+# from a stream that failed.
+http-body-util = "0.1"
 # `transport-io` is what `rmcp::transport::stdio()` is gated behind, and that tuple of handles is the
 # exact transport `rust/spikes/mcp/DECISION.md` measured: `server` alone would leave only the raw
 # async-read/write helpers, which have no reader to block on.
@@ -37,6 +43,11 @@ serde = "1.0"
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_toon_format = "0.2"
 sha2 = "0.11"
+
+# Opt-in: embeds `webui/dist` (built by `npm --prefix webui run build`) into the binary. Shipping
+# builds enable it; a plain Rust-only build compiles without any frontend output.
+[features]
+webui-assets = []
 
 [lints]
 workspace = true

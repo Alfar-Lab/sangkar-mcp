@@ -11,7 +11,7 @@
 //! The verb table is data ([`VERB_SPECS`]) rather than code because a verb refuses a flag that is
 //! not in its set: the set has to be something a test can enumerate. It covers every flag the
 //! TypeScript CLI accepts today — `worker --mode/--force`, `index` plus `--yes` and
-//! `--no-register`, `telemetry --out/--serve/--port/--host/--since`, `daemon`'s subcommands with
+//! `--no-register`, `daemon`'s subcommands with
 //! `--port`/`--host` on `run` only, and `repo`'s subcommands with `--watch`, `--watch-interval` and
 //! `--telemetry` on `config` — and every verb also takes the four globals, which
 //! [`split_globals`] removes before the table is consulted.
@@ -810,18 +810,16 @@ pub enum Verb {
     Mcp,
     Worker,
     Index,
-    Telemetry,
     Daemon,
     Repo,
 }
 
 impl Verb {
-    /// The six, in the order the usage guide lists them.
-    pub const ALL: [Self; 6] = [
+    /// The five, in the order the usage guide lists them.
+    pub const ALL: [Self; 5] = [
         Self::Mcp,
         Self::Worker,
         Self::Index,
-        Self::Telemetry,
         Self::Daemon,
         Self::Repo,
     ];
@@ -833,7 +831,6 @@ impl Verb {
             Self::Mcp => "mcp",
             Self::Worker => "worker",
             Self::Index => "index",
-            Self::Telemetry => "telemetry",
             Self::Daemon => "daemon",
             Self::Repo => "repo",
         }
@@ -891,7 +888,7 @@ pub struct VerbSpec {
 }
 
 /// The verb flag table: every flag the TypeScript CLI accepts today, as data.
-pub const VERB_SPECS: [VerbSpec; 6] = [
+pub const VERB_SPECS: [VerbSpec; 5] = [
     VerbSpec {
         verb: Verb::Mcp,
         flags: &[],
@@ -947,38 +944,6 @@ pub const VERB_SPECS: [VerbSpec; 6] = [
         ],
         subcommands: &[],
         usage: "usage: sangkar index [--mode full|fast] [--force] [--repo-root <path>] [--data-dir <path>] [--yes]\n  --yes          index the autodetected tree without asking (the answer a script gives)",
-    },
-    VerbSpec {
-        verb: Verb::Telemetry,
-        flags: &[
-            VerbFlag {
-                name: "out",
-                kind: FlagType::Text,
-                subcommands: &[],
-            },
-            VerbFlag {
-                name: "serve",
-                kind: FlagType::Switch,
-                subcommands: &[],
-            },
-            VerbFlag {
-                name: "port",
-                kind: FlagType::Integer,
-                subcommands: &[],
-            },
-            VerbFlag {
-                name: "host",
-                kind: FlagType::Text,
-                subcommands: &[],
-            },
-            VerbFlag {
-                name: "since",
-                kind: FlagType::Text,
-                subcommands: &[],
-            },
-        ],
-        subcommands: &[],
-        usage: "usage: sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since <YYYY-MM-DD|Nd>] [--repo-root <path>] [--data-dir <path>]\n  --serve        serve the report for every registered repository on loopback instead of writing one file\n  --port <n>     the port to bind (default: config.json's daemon.port, else 7317; 0 picks a free port)\n  --host <addr>  the address to bind (default: config.json's daemon.host, else 127.0.0.1; loopback only)",
     },
     VerbSpec {
         verb: Verb::Daemon,

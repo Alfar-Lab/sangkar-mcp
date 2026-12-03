@@ -61,7 +61,7 @@ sangkar daemon status
 
 `0.9.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
-installer's `--version` flag; the CLI itself has six verbs and no flag that prints a version.
+installer's `--version` flag; the CLI itself has five verbs and no flag that prints a version.
 
 **macOS and Windows** install `sangkar-mcp@0.6.0-beta.1` from the registry: the last TypeScript build,
 unmaintained, kept because those platforms have no native one. It needs Bun.
@@ -168,7 +168,7 @@ edited by hand afterwards:
 | `watch` | whether the daemon watches a registered tree that has no `watch` of its own; `false` reports it `skipped` |
 | `watch_interval` | that tree's poll period in milliseconds, clamped to 1000–300000 |
 | `telemetry` | whether to record usage when the selected repository has no `telemetry` setting |
-| `daemon.host` / `daemon.port` | what `sangkar daemon run` and `sangkar telemetry --serve` bind when the flag is absent, so `daemon start` and the foreground run agree; loopback only, `0` asks the kernel for a port |
+| `daemon.host` / `daemon.port` | what `sangkar daemon run` binds when the flag is absent, so `daemon start` and the foreground run agree; loopback only, `0` asks the kernel for a port |
 | `budgets.default_tokens` / `budgets.max_tokens` | the fallback per-call budget and the ceiling above which a call is refused `budget_too_large`; `default_tokens` is clamped to `max_tokens`, and `max_tokens` can only lower the hard 32000 ceiling |
 
 A repository's own `<repo>/.sangkar/config.json` overrides these three keys for that tree —
@@ -191,9 +191,10 @@ Three settings the process environment decides, so they outrank the file:
 Completed CLI tool calls, `sangkar index`, and MCP tool calls append one record to the selected
 repo's `<dataDir>/telemetry/YYYY-MM-DD.jsonl` when enabled. Only argument names are recorded, not
 values. New records include an exit code and a fixed exit message, not raw error text.
-`sangkar telemetry` writes `<dataDir>/telemetry/report.html`; the file and `--serve` show calls,
-outcomes, and median / maximum latency by tool, followed by individual executions. Older logs
-remain readable. No records are uploaded.
+The dashboard's Telemetry page shows calls, outcomes, and median / maximum latency by tool, followed by
+individual executions. Older logs remain readable. No records are uploaded. The old `sangkar telemetry`
+HTML report is retired; the dashboard is served by the daemon on loopback (see
+[docs/my-product/WEBUI.md](docs/my-product/WEBUI.md)).
 
 Maintainer detail — how a release is cut, what its GitHub Release carries, how the root `install.sh`
 installs it, and the check list to run before a tag — is in [docs/maintainers.md](docs/maintainers.md).
@@ -245,7 +246,7 @@ A tree is watched only once it is registered, and registration leaves the tree u
 sangkar repo add .            # register this tree in ${XDG_CONFIG_HOME:-$HOME/.config}/sangkar/sangkar.json
 # Only if no systemd service manages Sangkar:
 sangkar daemon start          # manual background daemon for this boot only
-sangkar telemetry --serve     # that server's page: every registered repo, on 127.0.0.1:7317
+sangkar daemon status --json  # report.url is the dashboard, http://127.0.0.1:7317 by default
 ```
 
 `sangkar repo list`, `repo remove <path>` and `repo config <path>` edit the same registry; `config`
@@ -318,8 +319,9 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
   accepted and ignored, never refused, on either side of the name (`--json status` and `repo add .
   --json` both run); a value flag with no value is still a usage error, exit 2, answered with that
   command's usage block. What each command does with them: a tool honours all four; `repo` changes
-  only `list`, so `--json repo list` and `repo list --json` are the same JSON document; `telemetry`
-  and `worker` honour the two path flags and ignore `--json`; `daemon` ignores all three.
+  only `list`, so `--json repo list` and `repo list --json` are the same JSON document; `worker`
+  honours the two path flags and ignores `--json`; `daemon` ignores the two path flags and honours
+  `--json` for `status` only.
   With no command name at all, `sangkar --repo-root <path>` is the MCP server, because `mcp` is the
   default — and `--repo-root` takes the token after it as its value, so `sangkar --repo-root status`
   serves the tree named `status` rather than reporting a status.

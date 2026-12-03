@@ -11,6 +11,9 @@ code-review-graph/
 node_modules/
 dist/
 /rust/target/
+# Playwright output from `npm --prefix webui run test:e2e`
+webui/test-results/
+webui/playwright-report/
 
 # The graph store; it carries its own .gitignore holding a single `*`
 .sangkar/

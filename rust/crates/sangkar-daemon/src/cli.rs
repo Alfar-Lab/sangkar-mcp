@@ -7,11 +7,9 @@
 //! flags `run` takes, and turns the answer into the bytes a caller's stdout receives plus an exit code
 //! (0 ok, 1 error or not running, 2 usage refusal).
 //!
-//! It also owns the one adapter the composition needs: [`crate::main::ReportServer`] states three
-//! calls — bind, the address, close — and `sangkar-telemetry`'s `serve` answers with its own handle,
-//! so [`TelemetryReport`] is where the two shapes meet. `run` always serves the same way
-//! `src/daemon/main.ts` does: the daemon's page is the page the registry describes, bound at the
-//! composition's third step and closed at its first shutdown step.
+//! `run` serves whatever [`crate::main::ReportServer`] the caller injects: the dispatcher passes the
+//! WebUI, bound at the composition's third step and closed at its first shutdown step. The daemon has
+//! no report of its own.
 //!
 //! `run` is the process `start` spawns, so it must never write anything to stdout: everything the
 //! running daemon says goes through [`sangkar_core::log`] on stderr — and `start` points the child's
@@ -30,20 +28,18 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sangkar_core::config::flag_value;
-use sangkar_core::errors::AppError;
 use sangkar_core::global_config::{read_global_config, repo_defaults_of};
 use sangkar_core::log;
 use sangkar_core::pidlock::read_pid_lock;
 use sangkar_core::repo_config::read_repo_config;
-use sangkar_telemetry::serve::{self, ServeError, ServeOptions};
 use serde_json::Value;
 
 use crate::lifecycle::{self, DaemonOptions};
 use crate::main::{BindAddress, ForegroundOptions, ReportServer, run_daemon_foreground};
-use crate::types::{DaemonStatus, ReportAddress};
+use crate::types::DaemonStatus;
 
 /// The code a caller returns when the daemon or the filesystem refused: not running, a live daemon
 /// already holding the lock, a start that never wrote its pid file.
@@ -81,10 +77,8 @@ pub struct DaemonInvocation<'a> {
     pub command: Vec<OsString>,
     /// The index worker command line, program first: `AppConfig::worker_cmd`.
     pub worker_cmd: Vec<OsString>,
-    /// The report server `run` binds. `None` takes this crate's own — [`TelemetryReport`], which is
-    /// `sangkar-telemetry`'s `serve` over [`Self::home`], the page a real daemon serves — and `Some`
-    /// substitutes one, which is how a test watches a bind without opening a socket. Every other
-    /// subcommand ignores it.
+    /// The report server `run` binds. `Some` is the dispatcher's WebUI, or a test double that watches a
+    /// bind without opening a socket; `None` serves no report. Every other subcommand ignores it.
     pub report: Option<Box<dyn ReportServer>>,
     /// Where the answers go. `status` is the only subcommand that writes here.
     pub stdout: &'a mut dyn Write,
@@ -181,16 +175,11 @@ fn run(
         host,
         port: port.unwrap_or(daemon.port),
     };
-    // A caller that named a server substitutes it; otherwise `run` serves, exactly as the TypeScript
-    // does. The adapter is built over `home` and nowhere else, so the page lists the registry the lock
-    // beside it protects.
-    let report: Box<dyn ReportServer> =
-        report.unwrap_or_else(|| Box::new(TelemetryReport::new(home.to_path_buf())));
     let options = ForegroundOptions {
         home: home.to_path_buf(),
         worker_cmd,
         interval_ms: None,
-        report: Some(report),
+        report,
         bind,
         watchers: None,
         on_tick: None,
@@ -199,75 +188,6 @@ fn run(
     // Nothing is written to stdout here: the daemon's own lines are log lines on stderr, and the
     // process ends with the code the loop answered.
     run_daemon_foreground(options)
-}
-
-/// The report server `run` binds: `sangkar-telemetry`'s `serve` over this home, which is the same
-/// page `telemetry --serve` renders — one loopback listener over the machine registry, recomputed per
-/// request.
-///
-/// The adapter exists because the composition states three calls and `serve` answers with its own
-/// handle; this is the only place the two shapes meet. `home` is the home the daemon holds the lock
-/// in, never a second resolution of it: the registry the page lists and the pid file the lock protects
-/// have to describe one machine.
-///
-/// `serve` owns the policy this adapter must not repeat: loopback-only hosts, `port: 0` asking the
-/// kernel, and the wait in `close` that makes a closed port refuse before this returns.
-pub struct TelemetryReport {
-    home: PathBuf,
-    /// The bound server, once [`ReportServer::start`] answered. It closes on `Drop`, so a start that
-    /// succeeds and a `close` a caller never makes still leave no socket behind.
-    server: Option<serve::ReportServer>,
-}
-
-impl TelemetryReport {
-    /// The report over `home`, bound when the composition reaches its third step.
-    #[must_use]
-    pub fn new(home: impl Into<PathBuf>) -> Self {
-        Self {
-            home: home.into(),
-            server: None,
-        }
-    }
-}
-
-impl ReportServer for TelemetryReport {
-    fn start(&mut self, host: &str, port: u16) -> Result<ReportAddress, AppError> {
-        // Everything `daemon run` does not name keeps `serve`'s own default: no window (`--since`
-        // belongs to `telemetry --serve`) and the system clock.
-        let options = ServeOptions {
-            host: Some(host),
-            port: Some(port),
-            ..ServeOptions::new(&self.home)
-        };
-        let server = serve::start(options).map_err(|error| report_refusal(&error))?;
-        // Read before the handle moves into the field: `port: 0` is only an address once the kernel
-        // answered, and `serve` has already read that answer back.
-        let address = ReportAddress {
-            url: server.url().to_owned(),
-            host: server.host().to_owned(),
-            port: server.port(),
-        };
-        self.server = Some(server);
-        Ok(address)
-    }
-
-    fn close(&mut self) {
-        // Safe after a refused start: there is nothing to close, and the shutdown runs either way.
-        if let Some(mut server) = self.server.take() {
-            server.close();
-        }
-    }
-}
-
-/// A refused bind as the composition's [`AppError`].
-///
-/// `internal` is the closed union's honest answer here: none of the twelve codes names a socket the
-/// machine refused or a host outside the loopback allow-list, and inventing one would be a contract
-/// change. The message is `serve`'s own, because the half an operator acts on — the host, the port and
-/// the operating system's reason — is exactly what it already spells. The composition logs it and
-/// answers exit 1, the same code the TypeScript's `serveReport` rejection reaches `main.ts` with.
-fn report_refusal(error: &ServeError) -> AppError {
-    AppError::internal(error.to_string())
 }
 
 /// A detached start: the child's pid is read back from the pid file it wrote, not from the spawn.

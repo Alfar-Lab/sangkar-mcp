@@ -2,7 +2,7 @@
 name: build-n-deploy
 description: "Cut a sangkar-mcp release from version choice to deployment: pick the SemVer bump under the house standard, set the version in rust/Cargo.toml, refresh rust/Cargo.lock with cargo, sync README.md with what shipped, run the preflight, commit, tag v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION], push, and let the release workflow attach the tarball and SHA256SUMS to the GitHub Release. Use when asked to release, deploy, bump a version, cut a tag, sync or refresh the README before a release, write release notes, deploy to GitHub, or verify an installed sangkar-mcp release."
 license: MIT
-compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml), git, a `gh` CLI logged in to Alfar-Lab/sangkar-mcp, and the tools the release image carries — strip, objdump, tar, sha256sum. No registry login and no OTP: nothing here publishes.
+compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml), Node 22 with npm (`webui/package.json` engines `>=22.12.0`) to build the dashboard the binary embeds, git, a `gh` CLI logged in to Alfar-Lab/sangkar-mcp, and the tools the release image carries — strip, objdump, tar, sha256sum. No registry login and no OTP: nothing here publishes.
 ---
 
 # build-n-deploy
@@ -116,7 +116,7 @@ git diff --stat "$LAST"..HEAD -- rust install.sh .github/workflows/release.yml
 | `rust/crates/sangkar-daemon/**`, `rust/crates/sangkar-cli/src/repo.rs` | `README.md` §MCP & Skill — the registry and daemon block |
 | config resolution in `rust/crates/sangkar-core/**`, a `SANGKAR_*` variable, `--data-dir` | `README.md` §Environment, §Where the data lives |
 | `rust/crates/sangkar-store/**`, its `migrations/`, a table or an index | `README.md` §Where the data lives; `docs/maintainers.md` §Distribution |
-| `rust/crates/sangkar-telemetry/**` | `README.md` §MCP & Skill (the report verb), §Environment (`SANGKAR_TELEMETRY`) |
+| `rust/crates/sangkar-telemetry/**` | `README.md` §Environment (`SANGKAR_TELEMETRY`, the dashboard's Telemetry page) |
 | `rust/Cargo.toml`'s version, `install.sh`, `.github/workflows/release.yml` | `README.md` §Install — the number it names, the flags, the refusal line; `docs/maintainers.md` §Distribution, §The installer |
 | anything in this release at all | `README.md` §Install — the version it names |
 
@@ -126,7 +126,8 @@ git diff --stat "$LAST"..HEAD -- rust install.sh .github/workflows/release.yml
 grep -n '0\.[0-9]\+\.[0-9]\+' README.md      # every version string must name an installable release
 grep -n 'beta\|latest' README.md             # each is this release, an earlier one, or the legacy pointer
 grep -n 'seven \|eleven \|58 \|903 ' README.md   # counts written in prose
-(cd rust && cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu)
+npm --prefix webui ci && npm --prefix webui run build
+(cd rust && cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu)
 ./rust/target/x86_64-unknown-linux-gnu/release/sangkar --help         # against the CLI blocks
 ./rust/target/x86_64-unknown-linux-gnu/release/sangkar daemon --help   # and each verb the README shows
 (cd rust && cargo test -p sangkar-cli --test goldens -- --nocapture 2>&1 | grep compared)
@@ -163,6 +164,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 (cd rust && cargo clippy --workspace --all-targets -- -D warnings)
 (cd rust && cargo test --workspace)                    # 978 passed, 0 failed, 1 ignored
 (cd rust && cargo test -p sangkar-cli --test goldens)  # 57 compared (57 identical)
+npm --prefix webui ci
+npm --prefix webui test                                # dashboard tests, as ci.yml
+npm --prefix webui run build                           # writes webui/dist, embedded by webui-assets
+npm --prefix webui exec -- playwright install --with-deps chromium   # once per machine
+(cd rust && cargo build --locked -p sangkar-cli --features webui-assets)   # the debug binary the e2e boots
+npm --prefix webui run test:e2e                        # 11 Playwright specs; ci.yml runs them, release.yml does not
 ```
 
 The golden suite is the release's real gate: `rust/tests/golden/**` and `rust/tests/vectors/**` hold the
@@ -172,7 +179,8 @@ against the binary cargo just built. A count below 57, or one difference, is a r
 Add when the change touches packaging — this is the asset shape step 8 attaches, proved on this machine:
 
 ```sh
-(cd rust && cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu)
+npm --prefix webui ci && npm --prefix webui run build
+(cd rust && cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu)
 V=0.7.0-beta.2            # the version under test
 dist="$(mktemp -d)"
 tar -czf "$dist/sangkar-$V-x86_64-unknown-linux-gnu.tar.gz" \
@@ -182,6 +190,9 @@ tar -tzf "$dist/sangkar-$V-x86_64-unknown-linux-gnu.tar.gz"   # one line, exactl
 cat "$dist/SHA256SUMS"                                        # <sha256>  sangkar-$V-…tar.gz
 sh -n install.sh                                              # the installer parses
 ```
+
+The dashboard is built first and embedded under `webui-assets`: `build.rs` panics when `webui/dist` is
+missing, and a binary built without the feature answers `/` with 503.
 
 The tarball carries one member, `sangkar`, at the archive root: no directory entry, no `README.md`, no
 `agent/`. `SHA256SUMS` holds the bare filename and is written from inside the directory that holds the
@@ -224,10 +235,12 @@ Non-empty output means the number is taken — stop and go back to step 2. Never
 
 ## 8. Publish the GitHub Release
 
-Pushing the tag is the release: `.github/workflows/release.yml` builds
-`cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu` inside `rust/` on
-`ubuntu-22.04`, strips the output, asserts it is an ELF x86-64 file whose highest `GLIBC_*` symbol version
-is at most the 2.35 in its `GLIBC_FLOOR`, and attaches exactly two assets:
+Pushing the tag is the release: `.github/workflows/release.yml` sets up Node 22, runs
+`npm --prefix webui ci` and `npm --prefix webui run build`, then builds
+`cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu`
+inside `rust/` on `ubuntu-22.04`, strips the output, asserts it is an ELF x86-64 file whose highest
+`GLIBC_*` symbol version is at most the 2.35 in its `GLIBC_FLOOR`, and attaches exactly two assets. The
+job runs no tests; `ci.yml` runs the dashboard suites:
 
 - `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` — one `sangkar` at the archive root, nothing else;
 - `SHA256SUMS` — one line, `<sha256>  sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, written from

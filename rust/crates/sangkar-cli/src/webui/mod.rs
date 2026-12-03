@@ -1,7 +1,9 @@
 //! WebUI API contract and service wiring. No listener: a transport calls [`WebUiApi::handle`].
 
 pub mod api;
+pub mod assets;
 mod projects;
+pub mod server;
 mod service;
 mod telemetry;
 mod tools;

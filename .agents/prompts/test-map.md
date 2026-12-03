@@ -2,7 +2,7 @@
 
 Which tests guard which change. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
-`cargo test --workspace` passed 1,075 tests at the WebUI phase 1 gate, with one ignored (the log
+`cargo test --locked --workspace` measured on the current workspace: 1,054 passed, 0 failed, one ignored (the log
 subprocess in `rust/crates/sangkar-core/tests/kernel.rs`). Integration tests live in `rust/crates/*/tests/`;
 a unit test sits in the `#[cfg(test)]` module at the bottom of the module it covers, so a change to that
 module moves its own test with it. The oracle is the committed goldens under `rust/tests/golden/`:
@@ -54,15 +54,14 @@ payload that moves on purpose moves its golden in the same commit.
 | the recorder: its flush triggers, the per-session `seq`, the consent gate | `rust/crates/sangkar-telemetry/tests/recorder.rs` |
 | execution telemetry: config precedence, immediate CLI/MCP append, and argument-name privacy | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-cli/tests/dispatch.rs`; `rust/crates/sangkar-cli/tests/mcp_surface.rs` |
 | the report's arithmetic: mixed execution/v1 JSONL, time windows, counts, percentiles, ratios, torn lines | `rust/crates/sangkar-telemetry/tests/report.rs` |
-| the report page — panel order, escaping, self-containment — and the machine-wide page | `rust/crates/sangkar-telemetry/tests/html.rs`; `rust/crates/sangkar-telemetry/src/html_multi.rs` |
-| the report server: its three routes, the re-render per request, the `--since` refusal | `rust/crates/sangkar-telemetry/tests/serve.rs` |
-| the `telemetry` verb's arguments and exits | `rust/crates/sangkar-cli/src/telemetry_cmd.rs` |
+| the dashboard page: panel order, live append, project selector isolation, escaping of hostile telemetry text | `webui/e2e/dashboard.spec.js` (11 specs, including the hostile-markup escape regression) |
+| the WebUI loopback transport: the listener, the admission gate, the static dashboard and `/webui/api` routes | `rust/crates/sangkar-cli/src/webui/server.rs` lib tests; the loopback double in `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the daemon's pid lock, start, stop, status against real processes | `rust/crates/sangkar-daemon/tests/lifecycle.rs` |
 | one reconcile pass: missing, unwatched, retuned, forgotten | `rust/crates/sangkar-daemon/src/reconcile.rs`; the registry walk end to end in `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the daemon's composition order, and the four `daemon` CLI answers | `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the `status` object an operator reads, and its nullability | `rust/crates/sangkar-daemon/src/types.rs` |
 | the argument parser, and both renderings of one envelope | `rust/crates/sangkar-cli/tests/args_render.rs` (TOON decoded back to the same value, one-line JSON under `--json`, `exit_code_of`) |
-| the process entry point: six verbs, else a tool name; the streams and the exit code | `rust/crates/sangkar-cli/tests/dispatch.rs`; the post-conditions in `rust/crates/sangkar-cli/src/route.rs` |
+| the process entry point: five verbs, else a tool name; the streams and the exit code | `rust/crates/sangkar-cli/tests/dispatch.rs`; the post-conditions in `rust/crates/sangkar-cli/src/route.rs` |
 | the `repo` verb: add, remove, list, config | `rust/crates/sangkar-cli/tests/repo_cmd.rs` |
 | the index gate: its five facts, the question, the refusal, `--yes` | `rust/crates/sangkar-cli/tests/index_gate.rs` |
 | the store lifecycle: what the handle opened, the reopen after a publish, `schema_too_new` | `rust/crates/sangkar-cli/tests/store_refresh.rs` |

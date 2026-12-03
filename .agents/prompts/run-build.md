@@ -44,11 +44,16 @@ with it. Delete the stale `.codegraph/` directory after the first index (`.gitig
 |---|---|
 | `cargo fmt --manifest-path rust/Cargo.toml --all --check` | rustfmt over the workspace; `cargo fmt --all` writes |
 | `cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings` | the lint gate: warnings denied, `[workspace.lints]` applied |
-| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 1,035 passed, 1 ignored, 71 suites |
+| `cargo test --manifest-path rust/Cargo.toml --workspace` | the whole workspace: 1,054 passed, 0 failed, 1 ignored (measured on the current workspace with `cargo test --locked --workspace`) |
+| `cargo build --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets` | the debug binary with the dashboard embedded; `build.rs` panics if `webui/dist` is missing, so run the npm build first |
+| `npm --prefix webui ci` | install dashboard dependencies from `webui/package-lock.json`; Node `>=22.12.0` |
+| `npm --prefix webui test` | the dashboard unit tests (`node --test`): 23 pass |
+| `npm --prefix webui run build` | Vite build into `webui/dist`, the directory `webui-assets` embeds |
+| `npm --prefix webui run test:e2e` | Playwright suite (11 specs); boots `rust/target/debug/sangkar`, so build it with `--features webui-assets` first; `SANGKAR_BIN` overrides the path, `CHROME_BIN` the browser |
 | `cargo test --manifest-path rust/Cargo.toml -p sangkar-boundary` | the module-rule gate: 8 tests over the nine manifests and every source file |
 | `cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test goldens` | the parity bar: 60 goldens replayed, 60 identical, none skipped |
 | `cargo check --manifest-path rust/Cargo.toml --workspace --all-targets` | type-check every crate and its tests without linking |
-| `cargo build --release --locked --manifest-path rust/Cargo.toml -p sangkar-cli --target x86_64-unknown-linux-gnu`, then `strip rust/target/x86_64-unknown-linux-gnu/release/sangkar` | the release build the workflow runs, in the same order: one target, `--locked`, then strip |
+| `npm --prefix webui ci`, then `npm --prefix webui run build`, then `cargo build --release --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu`, then `strip rust/target/x86_64-unknown-linux-gnu/release/sangkar` | the release build the workflow runs, in the same order: dashboard first, one target, `--locked`, the feature (without it `/` answers 503), then strip |
 | local asset-shape check: `tar -czf`, `( cd dist && sha256sum … > SHA256SUMS )`, then `tar -tzf` | what the release tarball carries: one member, `sangkar`, at the archive root |
 | `sh -n install.sh` | parse-check the installer the canonical URL serves; CI runs the same check |
 

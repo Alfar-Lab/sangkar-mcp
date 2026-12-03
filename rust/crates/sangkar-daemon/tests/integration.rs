@@ -4,8 +4,8 @@
 //! Ported from `tests/daemon-integration.test.ts`, `tests/daemon-main.test.ts` and
 //! `tests/cli-daemon.test.ts`, restricted to what this crate owns: `sangkar-index`'s watch loop drives
 //! the fake worker command, the reconciler follows `<home>/sangkar.json`, and `status --json` prints
-//! what the loop recorded. The report server is a seam (`TASK-054` owns the listener), so the
-//! composition case passes a stub and asserts the order instead of a socket.
+//! what the loop recorded. The report server is a seam, so the composition cases pass doubles: the
+//! order case asserts the sequence without a socket, and the bind cases bind a real loopback port.
 //!
 //! Safety: no daemon outlives a case. The loop runs on a thread this test started and is stopped
 //! through its `Notify` seam — or by its guard's `Drop` when an assertion fails — every watcher joins
@@ -19,7 +19,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use sangkar_core::errors::AppError;
 use sangkar_core::pidlock::{acquire_pid_lock, read_pid_lock, release_pid_lock};
 use sangkar_core::registry::{REGISTRY_VERSION, Registry, write_registry};
-use sangkar_daemon::cli::{DaemonInvocation, TelemetryReport, run_daemon_cli};
+use sangkar_daemon::cli::{DaemonInvocation, run_daemon_cli};
 use sangkar_daemon::main::{BindAddress, ForegroundOptions, ReportServer, run_daemon_foreground};
 use sangkar_daemon::reconcile::ReconcileReport;
 use sangkar_daemon::types::ReportAddress;
@@ -570,12 +570,83 @@ fn the_cli_answers_the_four_subcommands_with_their_lines_and_codes() {
 }
 
 // -------------------------------------------------------------------------------------------
-// The report server `run` binds: `serve` behind the composition's seam.
+// The report server `run` binds: a loopback double behind the composition's seam.
 // -------------------------------------------------------------------------------------------
-/// The adapter `run` builds, bound through the composition: a request answers the page this home's
-/// registry describes, and the port refuses once the shutdown closed it.
+/// The page the loopback double answers every request with.
+const DOUBLE_BODY: &str = "<h1>double</h1>";
+
+/// A report server that binds a real loopback socket and answers every request with [`DOUBLE_BODY`]
+/// until `close`. It is what the bind cases exercise: a kernel-chosen port, a listener a client can
+/// reach, and a close that leaves nothing accepting.
+struct LoopbackReport {
+    stop: Arc<AtomicBool>,
+    acceptor: Option<JoinHandle<()>>,
+}
+
+impl LoopbackReport {
+    fn new() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            acceptor: None,
+        }
+    }
+}
+
+impl ReportServer for LoopbackReport {
+    fn start(&mut self, host: &str, port: u16) -> Result<ReportAddress, AppError> {
+        let listener = TcpListener::bind((host, port))
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        let stop = Arc::clone(&self.stop);
+        self.acceptor = Some(thread::spawn(move || accept_until(&listener, &stop)));
+        Ok(ReportAddress {
+            url: format!("http://{address}"),
+            host: address.ip().to_string(),
+            port: address.port(),
+        })
+    }
+
+    fn close(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(acceptor) = self.acceptor.take() {
+            let _ = acceptor.join();
+        }
+    }
+}
+
+/// Answers each accepted connection with the double's page, polling so `close` can end the loop. The
+/// listener drops when this returns, which is what frees the port.
+fn accept_until(listener: &TcpListener, stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{DOUBLE_BODY}",
+                    DOUBLE_BODY.len()
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// The double `run` binds: a request answers its page, and the port refuses once the shutdown closed
+/// it.
 #[test]
-fn a_run_serves_the_report_and_the_port_refuses_after_the_stop() {
+fn a_run_binds_its_report_and_the_port_refuses_after_the_stop() {
     let home = TempHome::new("serving");
     let alpha = home.repo("alpha", Some(FAST_CONFIG));
     home.registry(std::slice::from_ref(&alpha));
@@ -584,7 +655,7 @@ fn a_run_serves_the_report_and_the_port_refuses_after_the_stop() {
         home: home.path().to_path_buf(),
         worker_cmd: home.fake_worker(),
         interval_ms: Some(20),
-        report: Some(Box::new(TelemetryReport::new(home.path()))),
+        report: Some(Box::new(LoopbackReport::new())),
         // `--port 0`: the kernel answers, so the case cannot collide with a real daemon or with the
         // other cases in this file.
         bind: BindAddress {
@@ -624,7 +695,7 @@ fn a_run_serves_the_report_and_the_port_refuses_after_the_stop() {
         "the lock is held while the report is served"
     );
 
-    // One read of the page: a status line, the content type, and this home's registry in the body.
+    // One read of the page: the status line, the content type and the double's body.
     let answer = http_get(&url);
     assert!(
         answer.status_line.starts_with("HTTP/1.1 200"),
@@ -636,16 +707,9 @@ fn a_run_serves_the_report_and_the_port_refuses_after_the_stop() {
         "the report is an HTML page, not {:?}",
         answer.content_type
     );
-    assert!(
-        answer
-            .body
-            .contains("<title>sangkar telemetry report</title>"),
-        "the body is the report document: {:?}",
-        &answer.body[..answer.body.len().min(200)]
-    );
-    assert!(
-        answer.body.contains(&alpha),
-        "one section per registered root, so the page is this home's: {alpha}"
+    assert_eq!(
+        answer.body, DOUBLE_BODY,
+        "the body is the page the server answered"
     );
 
     assert_eq!(run.finish(), 0, "the stop seam ends the loop cleanly");
@@ -667,8 +731,8 @@ fn a_run_serves_the_report_and_the_port_refuses_after_the_stop() {
     );
 }
 
-/// A port this test already holds: `run` exits 1, leaves no pid file and reaches no pass, so nothing
-/// was watched and the home is usable by the next start.
+/// A port this test already holds: the double's bind is refused, so `run` exits 1, leaves no pid file
+/// and reaches no pass, so nothing was watched and the home is usable by the next start.
 #[test]
 fn a_run_whose_port_is_taken_fails_and_watches_nothing() {
     let home = TempHome::new("port-taken");
@@ -691,7 +755,7 @@ fn a_run_whose_port_is_taken_fails_and_watches_nothing() {
         home: home.path().to_path_buf(),
         worker_cmd: home.fake_worker(),
         interval_ms: Some(20),
-        report: Some(Box::new(TelemetryReport::new(home.path()))),
+        report: Some(Box::new(LoopbackReport::new())),
         bind: BindAddress {
             host: "127.0.0.1".to_owned(),
             port,

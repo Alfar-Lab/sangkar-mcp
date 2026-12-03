@@ -55,3 +55,44 @@ jobs:
 
       - name: Tests
         run: cargo test --workspace
+
+      # The dashboard is built and tested with the same Node the engines field names. Every npm step
+      # below runs from the repo root with `--prefix webui`, because the job default is `rust/`.
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install dashboard dependencies
+        working-directory: .
+        run: npm --prefix webui ci
+
+      - name: Dashboard tests
+        working-directory: .
+        run: npm --prefix webui test
+
+      # Writes `webui/dist`, which `rust/crates/sangkar-cli/build.rs` embeds under `webui-assets`.
+      - name: Dashboard build
+        working-directory: .
+        run: npm --prefix webui run build
+
+      # The e2e suite drives Playwright's own Chromium. Exporting CHROME_BIN makes playwright.config.js
+      # use that binary, not the `chrome` channel a runner with Google Chrome installed would pick.
+      - name: Playwright Chromium
+        working-directory: .
+        run: |
+          npm --prefix webui exec -- playwright install --with-deps chromium
+          chrome_bin="$(node -p "require('./webui/node_modules/playwright-core').chromium.executablePath()")"
+          test -x "$chrome_bin" || { echo "chromium not found at $chrome_bin" >&2; exit 1; }
+          echo "CHROME_BIN=$chrome_bin" >> "$GITHUB_ENV"
+
+      # Debug build, because SANGKAR_BIN defaults to rust/target/debug/sangkar. The e2e fixture boots
+      # `sangkar daemon run`, so the binary must carry the embedded dashboard.
+      - name: Build sangkar with dashboard assets
+        run: cargo build --locked -p sangkar-cli --features webui-assets
+
+      - name: Dashboard e2e
+        working-directory: .
+        run: npm --prefix webui run test:e2e

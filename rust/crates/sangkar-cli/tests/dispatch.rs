@@ -18,17 +18,19 @@
 
 use std::fs;
 use std::io::Cursor;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_cli::dispatch::{Invocation, USAGE, dispatch};
-use sangkar_core::errors::AppError;
+use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::instructions::TOOL_NAMES;
 use sangkar_store::migrate::migrate;
 use sangkar_store::migrations::schema_version;
 use sangkar_store::publish::{begin_write, with_stage};
+use sangkar_telemetry::report::read_records;
 use sangkar_tools::registry::TOOLS;
 use serde_json::Value;
 
@@ -168,7 +170,7 @@ fn envelope_of(run: &Run) -> Value {
 }
 
 #[test]
-fn cli_telemetry_uses_project_settings_then_global_and_reports_completed_calls() {
+fn cli_recording_uses_project_settings_then_global_and_writes_one_record() {
     let machine = Machine::new("cli-telemetry");
     let tree = machine.tree("project");
     let data = tree.join(".sangkar");
@@ -221,13 +223,122 @@ fn cli_telemetry_uses_project_settings_then_global_and_reports_completed_calls()
     assert!(entry["duration_ms"].is_u64());
     assert!(!entry.to_string().contains("private-symbol"));
 
-    let report = machine.run_in(&tree, &["telemetry"]);
-    assert_eq!(report.code, 0, "{}", report.stderr);
-    assert!(report.stdout.contains("(1 records, 0 unparsed lines)"));
-    let html = fs::read_to_string(logs.join("report.html")).expect("read the report");
-    assert!(html.contains("cli.search"));
-    assert!(html.contains("Index not ready"));
-    assert!(!html.contains("private-symbol"));
+    // The retired report is replaced by the reader it used: the same daily file, read back through
+    // `report::read_records`, still shows the completed call and its consent.
+    let read = read_records(&logs, None);
+    assert_eq!(read.files, 1);
+    assert_eq!(read.unparsed, 0, "the line is a complete execution record");
+    assert!(read.records.is_empty(), "no legacy call record was written");
+    assert_eq!(read.data.totals.execution_records, 1);
+    assert_eq!(read.data.totals.records, 1);
+    assert_eq!(read.executions.len(), 1);
+    let execution = &read.executions[0];
+    assert_eq!(execution.function, "cli.search");
+    assert_eq!(execution.args, ["query"]);
+    assert_eq!(execution.status, "bootstrapping");
+    assert_eq!(execution.exit_code, Some(1));
+    assert_eq!(execution.error_code, Some(ErrorCode::BOOTSTRAPPING));
+    assert_eq!(execution.exit_message.as_deref(), Some("Index not ready"));
+    assert!(
+        !serde_json::to_string(&read.executions)
+            .expect("serialise the executions")
+            .contains("private-symbol")
+    );
+}
+
+/// Every `.html` file under `dir`, at any depth.
+fn html_files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("read the directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "html") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_retired_telemetry_verb_is_an_unknown_name_and_writes_no_html_or_port() {
+    let machine = Machine::new("retired-telemetry");
+    let tree = machine.tree("project");
+    let data = tree.join(".sangkar");
+    let logs = data.join("telemetry");
+    fs::create_dir_all(&data).expect("create the local data dir");
+    fs::write(
+        data.join("config.json"),
+        r#"{"watch":true,"watch_interval":2000,"telemetry":true}"#,
+    )
+    .expect("enable telemetry for this project");
+
+    // One real daily file for the retired verb to have been able to report on.
+    let search = machine.run_in(
+        &tree,
+        &[
+            "search",
+            "--query",
+            "private-symbol",
+            "--json",
+            "--repo-root",
+            tree.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(search.code, 1);
+    assert_eq!(fs::read_dir(&logs).expect("open logs").count(), 1);
+
+    // The report port is the one the settings file names; reserve a free one and release it, so a
+    // listener left behind by the verb would be the only thing answering there.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("reserve a port")
+        .local_addr()
+        .expect("the reserved address")
+        .port();
+    fs::write(
+        machine.home().join("config.json"),
+        format!(
+            r#"{{"watch":true,"watch_interval":2000,"telemetry":true,"daemon":{{"host":"127.0.0.1","port":{port}}},"budgets":{{"default_tokens":1200,"max_tokens":32000}}}}"#
+        ),
+    )
+    .expect("name the report port");
+
+    let plain = machine.run_in(&tree, &["telemetry"]);
+    let serve = machine.run_in(
+        &tree,
+        &["telemetry", "--serve", "--port", &port.to_string()],
+    );
+    for run in [&plain, &serve] {
+        assert_eq!(
+            run.code, 2,
+            "a retired verb is an unknown name: {}",
+            run.stderr
+        );
+        assert!(run.stdout.is_empty(), "a usage refusal writes no stdout");
+        assert_eq!(
+            run.stderr,
+            format!("sangkar: unknown tool \"telemetry\"\n{USAGE}"),
+            "the reason, then the whole surface, and no other byte"
+        );
+    }
+
+    assert!(
+        html_files_under(machine.home()).is_empty(),
+        "no HTML was written anywhere on the machine: {:?}",
+        html_files_under(machine.home())
+    );
+    assert_eq!(
+        fs::read_dir(&logs).expect("open logs").count(),
+        1,
+        "the telemetry directory still holds only the search's daily file"
+    );
+    assert!(
+        TcpStream::connect(("127.0.0.1", port)).is_err(),
+        "nothing listens on the report port {port}"
+    );
 }
 
 #[test]
@@ -310,20 +421,6 @@ fn every_reserved_name_reaches_its_own_module() {
         Path::new(&worker_data).join("graph.db").is_file(),
         "the run published a graph: {}",
         worker.stderr
-    );
-
-    // `telemetry` is a real module since TASK-054: a home with no telemetry directory still answers,
-    // on stdout, with the line naming the (empty) report it wrote.
-    let telemetry = machine.run_in(machine.home(), &["telemetry"]);
-    assert_eq!(
-        telemetry.code, 0,
-        "`telemetry` writes a report: {}",
-        telemetry.stderr
-    );
-    assert!(
-        telemetry.stdout.starts_with("wrote "),
-        "`telemetry` answers one line: {:?}",
-        telemetry.stdout
     );
 
     // `daemon` is a real module since TASK-067, and the arm hands it the home this machine names.

@@ -87,9 +87,9 @@ one that is re-read every tick. The registry beside it, `sangkar.json`, is §2.
 }
 ```
 
-`daemon.host` and `daemon.port` are what `daemon run` and `telemetry --serve` bind when `--host` /
+`daemon.host` and `daemon.port` are what `daemon run` binds when `--host` /
 `--port` are absent, so `daemon start` — which passes neither — agrees with the foreground run. The
-loopback policy is `telemetry/serve.ts`'s: a non-loopback host is refused before the socket binds. A
+loopback policy is `webui/server.rs`'s: a non-loopback host is refused before the socket binds. A
 port must be an integer in 0..65535, where `0` asks the kernel for one. `budgets.default_tokens` is the
 fallback for a call that sends none and is clamped to `max_tokens`, which is the ceiling above which a
 call is refused `budget_too_large`. The file can lower that ceiling, never raise it: `budget.ts`'s

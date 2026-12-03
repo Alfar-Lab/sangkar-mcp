@@ -15,7 +15,7 @@ gate as part of `cargo test --workspace`, so a violation is a red build.
 | `shared-isolation` | `core`, `store`, `domain` and `telemetry` never reach up: no tools, no indexer, no daemon, no CLI. | `sangkar-boundary`: their DAG rows name no such crate, and the both-directions check fails if one is added |
 | `rusqlite-location` | SQLite lives behind one crate. `rusqlite` is a dependency of `sangkar-store` and of nothing else, and it is a runtime dependency there. | `sangkar-boundary::check_rusqlite`, which also refuses a missing declaration: the store must declare it in `[dependencies]` |
 | `root-privileges` | One composition root. `sangkar-cli` is the only crate that names `tools`, `index` and `daemon` together, and the only crate with a binary. | `sangkar-boundary`: the DAG row for `sangkar-cli` (every crate but `boundary`) and the remaining rows, which deny `tools` to every crate but the CLI |
-| `daemon-privileges` | The background process serves; it does not answer. `sangkar-daemon` declares `core`, `store`, `index` and `telemetry`, never `tools`. | `sangkar-boundary`: the DAG row for `sangkar-daemon`, checked in both directions |
+| `daemon-privileges` | The background process serves; it does not answer. `sangkar-daemon` declares `core`, `store` and `index`, never `tools`. | `sangkar-boundary`: the DAG row for `sangkar-daemon`, checked in both directions |
 
 The teeth are in `rust/crates/sangkar-boundary/src/lib.rs` and
 `rust/crates/sangkar-boundary/tests/dag.rs`: the crate is test-only and dependency-free, it reads the nine

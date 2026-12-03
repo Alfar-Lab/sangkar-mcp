@@ -11,7 +11,7 @@ release tarball `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which `inst
 root downloads and verifies against the release's `SHA256SUMS`.
 
 The crate DAG, exactly as the gate asserts it: `core ← store ← domain ← tools`; `index` over
-`core`+`store`+`domain`; `telemetry` over `core` only; `daemon` over `core`+`store`+`index`+`telemetry`,
+`core`+`store`+`domain`; `telemetry` over `core` only; `daemon` over `core`+`store`+`index`,
 never `tools`; `cli` the only crate that names `index`, `tools` and `daemon` together, and the only crate
 with a binary.
 
@@ -83,16 +83,13 @@ rust/crates/sangkar-index/          the writer — runs in a spawned process, ne
   rust/crates/sangkar-index/src/worker.rs        the index process: lock, routing, publish, exit codes
   rust/crates/sangkar-index/src/watch.rs         debounced polling that decides *when* a run is due
 
-rust/crates/sangkar-telemetry/      usage records and the offline report; depends on core and nothing else
+rust/crates/sangkar-telemetry/      execution, for_repo, identity, record, report, sink, telemetry; depends on core and nothing else
   rust/crates/sangkar-telemetry/src/execution.rs compact execution schema and immediate append
   rust/crates/sangkar-telemetry/src/record.rs    the legacy v1 record shapes
   rust/crates/sangkar-telemetry/src/identity.rs  the install id and the daily session id
   rust/crates/sangkar-telemetry/src/sink.rs      where a serialised line goes (JSONL file, or nowhere)
   rust/crates/sangkar-telemetry/src/telemetry.rs legacy buffered recorder
   rust/crates/sangkar-telemetry/src/report.rs    reader + fold: a directory of JSONL into one aggregate
-  rust/crates/sangkar-telemetry/src/html.rs      the report page, self-contained, no network
-  rust/crates/sangkar-telemetry/src/html_multi.rs the machine-wide page, one section per repository
-  rust/crates/sangkar-telemetry/src/serve.rs     the loopback listener that re-renders it per request
   rust/crates/sangkar-telemetry/src/for_repo.rs  legacy recorder's per-tree consent gate
 
 rust/crates/sangkar-daemon/         the background process; never depends on tools
@@ -103,7 +100,7 @@ rust/crates/sangkar-daemon/         the background process; never depends on too
   rust/crates/sangkar-daemon/src/cli.rs          the `daemon` verb: run | start | stop | status
 
 rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that names tools + index + daemon
-  rust/crates/sangkar-cli/src/dispatch.rs        the process entry point: six verbs, else a tool name
+  rust/crates/sangkar-cli/src/dispatch.rs        the process entry point: five verbs, else a tool name
   rust/crates/sangkar-cli/src/args.rs            the parser, driven by the manifests' field descriptors
   rust/crates/sangkar-cli/src/render.rs          compact wire projection, TOON/JSON encoding, exit codes
   rust/crates/sangkar-cli/src/route.rs           the post-conditions every envelope passes, and its spec
@@ -111,9 +108,10 @@ rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that na
   rust/crates/sangkar-cli/src/repo.rs            the `repo` verb: add, remove, list, config
   rust/crates/sangkar-cli/src/index_gate.rs      whether an `index` run may start, and the question it asks
   rust/crates/sangkar-cli/src/store_lifecycle.rs what the handle opened, and when a newer generation landed
-  rust/crates/sangkar-cli/src/telemetry_cmd.rs   `sangkar telemetry`: one file, or one listener
-  rust/crates/sangkar-cli/src/webui/              API router and standalone service; project registry,
+  rust/crates/sangkar-cli/src/webui/mod.rs        API router and standalone service; project registry,
                                                  telemetry snapshots, index tree pages and tool calls
+  rust/crates/sangkar-cli/src/webui/server.rs     the loopback HTTP transport: static dashboard and /webui/api, one origin
+  rust/crates/sangkar-cli/src/webui/assets.rs     serves the build.rs manifest; unavailable (503) without webui-assets
 
 rust/crates/sangkar-boundary/       the gate: test-only, dependency-free, reads the tree as text
   rust/crates/sangkar-boundary/src/lib.rs        DAG, rusqlite location, print macros, tool isolation, markers
@@ -127,10 +125,15 @@ install.sh                          verified release install plus systemd user s
 scripts/test-install.sh             installer checks with a local release and simulated user manager
 scripts/parity/                     the TypeScript harness that captured the goldens — it cannot run now
 webui/                              Preact/Vite frontend: project picker, telemetry, index tree,
-                                    symbol graph and tool console; uses relative `/webui/api` paths
+                                    symbol graph and tool console; uses relative `/webui/api` paths.
+                                    `npm --prefix webui run build` writes `dist/`, which
+                                    `rust/crates/sangkar-cli/build.rs` embeds under `webui-assets`
+webui/e2e/                          Playwright suite (`dashboard.spec.js`, `fixtures.js`): boots a debug
+                                    `sangkar daemon run` on isolated temp homes
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
                                     so a tool's arguments, defaults or budget ceilings move here in the same commit
-.github/workflows/ci.yml            fmt, clippy and the whole workspace on 1.100.0, working-directory rust
+.github/workflows/ci.yml            fmt, clippy and the whole workspace on 1.100.0, working-directory rust; then the
+                                    dashboard chain (npm ci/test/build, Playwright, `webui-assets` build) from the repo root
 docs/                               the record — read before changing behaviour
   docs/my-product/                  DESIGN.md (objectives, absence semantics, acceptance), TOOLS-SPEC.md,
                                     DATABASE.md, TECH-SPEC.md, TELEMETRY.md, INDEXING-PIPELINE.md, and
@@ -183,7 +186,7 @@ contract; `rust/crates/sangkar-cli/tests/goldens.rs` compares key sets, key orde
 
 **Add a telemetry field.** Update `rust/crates/sangkar-telemetry/src/execution.rs`, the Current Rust
 behavior section of `docs/my-product/TELEMETRY.md`, and the Executions panel in
-`rust/crates/sangkar-telemetry/src/html.rs` together. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
+`webui/src/pages/Telemetry.jsx` together; the rendering lives in the frontend, and the Rust side only serves the JSON it reads. Cover old rows in `rust/crates/sangkar-telemetry/tests/report.rs`.
 The legacy schemas remain in `rust/crates/sangkar-telemetry/src/record.rs` and §4 of the telemetry doc.
 Only render a metric panel when its source record kind is present. The Execution summary groups execution
 rows by tool, but those rows do not supply legacy metrics.

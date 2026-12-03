@@ -3,8 +3,8 @@
 use super::api::ApiError;
 use sangkar_core::config::AppConfig;
 use sangkar_telemetry::{
+    execution::system_now,
     report::{parse_since, read_records},
-    serve::system_now,
 };
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ mod tests {
     use super::snapshot;
     use crate::webui::api::{ApiError, Response};
     use sangkar_core::config::{AppConfig, load_config};
-    use sangkar_telemetry::serve::system_now;
+    use sangkar_telemetry::execution::system_now;
     use serde_json::{Value, json};
     use std::{fs, path::PathBuf, time::Duration};
 

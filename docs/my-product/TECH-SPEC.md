@@ -13,7 +13,7 @@ grammar payload and indexing needs no `node_modules`. Strict module isolation ho
 granularity — one crate per layer, one directory per tool (§3).
 
 **Status:** implemented. The binary answers the seven tools over stdio and over the CLI, runs the
-indexer, the daemon and the telemetry report, and is the artifact the release tarball carries and
+indexer, the daemon and its WebUI dashboard (`WEBUI.md`), and is the artifact the release tarball carries and
 `install.sh` installs. §1 records the probes the design was decided on; the port and its crate map are
 `RUST-MIGRATION.md`.
 
@@ -234,7 +234,7 @@ shared layer that knows what `trace` means.
 | `domain/coverage.ts` | `assemble(scope) -> {coverage, unresolved, relation}` | produces `eq` vs `gte` — the absence contract (`DESIGN.md` §6) |
 | `domain/risk.ts` | `score(changed, impacted) -> {score, band, drivers[]}` | one formula, so `summary` and `impact` cannot disagree |
 | `domain/diff.ts` | `changedSince(base) -> {files, removed}` | git + hash comparison (`DATABASE.md` §7) |
-| `telemetry/` | record types + the three builders, `jsonlSink`/`nullSink`, `createTelemetry`/`nullTelemetry`, `readRecords` + `aggregate`, `renderHtml`, `runTelemetry` | usage records, the JSONL sink, the aggregator and the HTML report — imports `#shared/*` only, so the root and the indexer can both write through it (`TELEMETRY.md`) |
+| `telemetry/` | record types + the three builders, `jsonl_sink`/`null_sink`, `create`, `read_records` + `aggregate` (Rust: `rust/crates/sangkar-telemetry/src/{record,sink,telemetry,report}.rs`); `renderHtml`/`runTelemetry` are retired | usage records, the JSONL sink, the aggregator — imports `#shared/*` only, so the root and the indexer can both write through it (`TELEMETRY.md`) |
 
 ### 5.2 What `shared` deliberately does **not** export
 
@@ -437,7 +437,7 @@ flowchart LR
     D -->|"one watcher per registered repo"| C["sangkar worker<br/>one child per index run"]
     C -->|"stage -> seal -> rename"| DB
     C -->|"write.lock"| L[("repo/.sangkar/write.lock")]
-    D -->|"loopback only"| P["report page:<br/>every registered repo"]
+    D -->|"loopback only"| P["WebUI dashboard:<br/>every registered repo"]
 ```
 
 The daemon is a sidecar, not a server: it speaks no MCP, opens no graph, and holds only the pid file,
@@ -570,8 +570,8 @@ Usage telemetry is the second write path, and it is local-only: records go to
 `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, never to stdout and never to the network, and the whole path is
 gated by the selected repository's `telemetry` setting, with the global config as fallback and
 `SANGKAR_TELEMETRY=off` overriding both. A completed operation appends one record without a buffer;
-write errors do not change the answer. `sangkar telemetry` answers with one human line about the
-report, never with an envelope. See [TELEMETRY.md](TELEMETRY.md) for schemas and privacy rules.
+write errors do not change the answer. The retired `sangkar telemetry` verb answered with one human line;
+the dashboard's Telemetry page (`WEBUI.md`) now reads the same files. See [TELEMETRY.md](TELEMETRY.md) for schemas and privacy rules.
 
 ---
 
@@ -705,7 +705,7 @@ build: nothing is released for them and `install.sh` refuses them by name. The t
 and stated as facts rather than as intentions. Liveness is decided by reading `/proc/<pid>` —
 `rust/crates/sangkar-core/src/pidlock.rs` for `daemon.pid`, `rust/crates/sangkar-store/src/lock.rs` for
 `write.lock` — so on macOS a running owner reads as stale and its lock is reclaimed underneath it.
-And `rust/crates/sangkar-daemon/src/lifecycle.rs` and `rust/crates/sangkar-cli/src/telemetry_cmd.rs`
+And `rust/crates/sangkar-daemon/src/lifecycle.rs` and `rust/crates/sangkar-cli/src/mcp.rs`
 use `tokio::signal::unix` and `std::os::unix::process::CommandExt` unconditionally, so the workspace
 does not compile for a Windows target at all.
 
@@ -723,7 +723,7 @@ blockers above:
 3. that job in `.github/workflows/release.yml`, plus a `SHA256SUMS` line for the new tarball;
 4. the two blockers above, cleared in code: `/proc/<pid>` liveness in `pidlock.rs` and `lock.rs`, and
    the unconditional `tokio::signal::unix` / `CommandExt` use in `lifecycle.rs` and
-   `telemetry_cmd.rs`.
+   `mcp.rs` (`telemetry_cmd.rs` is deleted).
 
 ## 16. Spikes, in order
 
