@@ -220,6 +220,18 @@ export function zoomAt(view, width, height, px, py, zoom) {
   return { zoom, cx: view.cx + dx / view.zoom - dx / zoom, cy: view.cy + dy / view.zoom - dy / zoom };
 }
 
+// One frame of a camera glide: the centre moves linearly, the zoom geometrically, so a large zoom
+// ratio feels even instead of racing at the end. `progress` is 0..1 and eased with a cubic ease-out.
+export function glideCamera(from, to, progress) {
+  const t = progress <= 0 ? 0 : progress >= 1 ? 1 : progress;
+  const eased = 1 - (1 - t) ** 3;
+  return {
+    zoom: from.zoom * (to.zoom / from.zoom) ** eased,
+    cx: from.cx + (to.cx - from.cx) * eased,
+    cy: from.cy + (to.cy - from.cy) * eased,
+  };
+}
+
 // Camera centred on a node at a readable zoom: the fit zoom times `factor`, capped by the max zoom.
 export function focusCamera(node, fit, factor = GRAPH_FOCUS_ZOOM) {
   return { zoom: Math.min(fit.zoom * factor, fit.zoom * GRAPH_MAX_ZOOM), cx: node.x, cy: node.y };

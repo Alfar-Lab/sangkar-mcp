@@ -139,6 +139,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   looking broken.
   Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
   neighbour, recentres the graph on that node at eight times the fit zoom — including the symbol already focused.
+  A recentre glides the camera over 320 ms (eased, zoom interpolated geometrically) instead of jumping, so the
+  move stays traceable; a drag or a wheel notch takes the camera over immediately, and `prefers-reduced-motion`
+  lands it in one frame.
 - **One-hop detail.** `RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
   the exact qualified name, file path, and `depth: 1`. It sits at the bottom of the right column, under the
   workbench, and holds a static half of that column's height (a 30 rem block once the columns stack); the
