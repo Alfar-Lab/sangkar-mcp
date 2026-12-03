@@ -309,6 +309,38 @@ test('graph: a click on a node opens its file and marks the same symbol in the S
   await expect(page.locator('.panel-explorer button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
 });
 
+test('graph: a view of structure-only nodes says why it has no lines', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  // Files and modules have no call edges, so a close view of them is dots with no lines; the canvas
+  // says so instead of looking broken.
+  await mockGraph(page, a, {
+    stats: { total_nodes: 2, total_edges: 0, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION },
+    viewport: route => route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [], truncated: false, edges_truncated: false } }),
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+
+  await expect(overview.getByText('2 nodes · 0 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('No call edges in this view: the overview draws calls, and files and modules are structure only.', { exact: true })).toBeVisible();
+});
+
+test('tree: a graph selection opens its file once and the Explorer stays on the file browsed next', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const canvas = page.getByRole('region', { name: 'Project graph' }).getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await expect(page.locator('#index-symbols-title')).toHaveText('Symbols in src/main.rs');
+
+  // Following the selection must not pin the pane: a different file stays open and lists its own symbols.
+  await page.locator('button[aria-label="src/extra.rs"]').click();
+  await expect(page.locator('#index-symbols-title')).toHaveText('Symbols in src/extra.rs');
+  await expect(page.locator('button[title="src/extra.rs::spare"]')).toBeVisible();
+});
+
 test('graph: the wheel zooms in around the pointer so the viewport request narrows', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);

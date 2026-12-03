@@ -61,7 +61,7 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
 | GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` (legacy) |
 | GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `weight` |
-| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol (with `x`, `y`, `degree` when it is in the layout) and weighted incoming/outgoing calls with symbol metadata |
+| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and weighted incoming/outgoing calls with symbol metadata; each carries `x`, `y`, `degree` when it is in the layout, so a 1-hop line reaches a node outside the viewport |
 | GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
 | POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
 
@@ -123,15 +123,18 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
   height evenly and scroll independently. A selection made outside the Tree (a graph node click or a
-  neighbour) opens that symbol's file and marks the row, scrolling it into view.
+  neighbour) opens that symbol's file once and marks the row, scrolling it into view; the pane is not
+  pinned there, so browsing to another file afterwards stays on that file.
 - **Project graph.** `ProjectGraph.jsx` fits its camera to `/graph/stats`, renders server-computed
   coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
   pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
-  claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. Clicking a node
-  selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a neighbour,
-  recentres the graph on that node at eight times the fit zoom.
+  claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. The
+  canvas draws `calls` only — structure (`contains`, `inherits`, `imports`) lives in the tree and the one-hop
+  panel — so a close view of files and modules is dots without lines and says so instead of looking broken.
+  Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
+  neighbour, recentres the graph on that node at eight times the fit zoom — including the symbol already focused.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
   exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
   outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.
