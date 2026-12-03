@@ -2,7 +2,7 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import {
-  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphLabel, placeLabel,
+  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel,
   graphSymbol, hitNode, hopSegments, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
 } from '../helper.ts';
 
@@ -20,6 +20,8 @@ const STRUCTURE_ALPHA = 0.22;
 const STRUCTURE_DASH = [2, 3];
 const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
 const DRAG_THRESHOLD = 4;
+// Long enough to read as a move, short enough not to lag behind a click.
+const FOCUS_GLIDE_MS = 320;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
 // Reading order, so Arrow keys walk nodes predictably.
@@ -29,6 +31,8 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   const canvasRef = useRef(null);
   const drag = useRef(null);
   const frame = useRef(0);
+  // The running focus animation, so a new target or a drag can take the camera over mid-flight.
+  const motion = useRef(0);
   const pendingCamera = useRef(null);
   const neighbourRequest = useRef(null);
   // The id this canvas itself selected; a selection echo must not recentre the camera under the pointer.
@@ -67,6 +71,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame.current);
+      cancelAnimationFrame(motion.current);
       neighbourRequest.current?.abort();
     };
   }, []);
@@ -88,6 +93,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
       const next = clamp(view.zoom * Math.exp(-delta * WHEEL_ZOOM_RATE), fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM);
       if (next === view.zoom) return;
+      cancelAnimationFrame(motion.current);
       setCamera(zoomAt(view, width, height, event.clientX - left, event.clientY - top, next));
     };
   });
@@ -214,12 +220,30 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     setCamera({ zoom: next, cx: view.cx, cy: view.cy });
   }
 
+  // A focus change glides the camera instead of jumping, so the eye can follow where the node went.
+  function animateTo(target, duration = FOCUS_GLIDE_MS) {
+    cancelAnimationFrame(motion.current);
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || !duration) {
+      setCamera(target);
+      return;
+    }
+    const from = view;
+    const started = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - started) / duration);
+      setCamera(glideCamera(from, target, t));
+      if (t < 1) motion.current = requestAnimationFrame(step);
+    };
+    motion.current = requestAnimationFrame(step);
+  }
+
   // Centres on a node at a readable zoom, falling back to the viewport copy when the payload has no layout.
   function focusOn(node) {
     const target = Number.isFinite(node?.x) && Number.isFinite(node?.y) ? node : nodes.find(candidate => candidate.id === node?.id);
     if (!target) return;
     const next = focusCamera(target, fit);
-    setCamera({
+    animateTo({
       zoom: clamp(Math.max(view.zoom, next.zoom), fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM),
       cx: target.x,
       cy: target.y,
@@ -312,6 +336,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         onBlur={() => setActive(null)}
         onPointerDown={event => {
           if (event.button !== 0) return;
+          cancelAnimationFrame(motion.current);
           drag.current = { x: event.clientX, y: event.clientY, view, moved: false };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
