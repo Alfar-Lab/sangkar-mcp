@@ -2,11 +2,10 @@
 
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use sangkar_core::{config::TelemetryConfig, errors::ErrorCode, log};
 use serde::{Deserialize, Serialize};
 
-use crate::serve::iso_of;
 use crate::sink::{TelemetrySink, jsonl_sink};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +18,22 @@ pub struct ExecutionRecord {
     pub error_code: Option<ErrorCode>,
     pub exit_message: Option<String>,
     pub duration_ms: u64,
+}
+
+/// The system clock, as the one reading a telemetry timestamp or a report page carries.
+#[must_use]
+pub fn system_now() -> DateTime<Utc> {
+    DateTime::<Utc>::from(SystemTime::now())
+}
+
+/// The current clock reading in the telemetry timestamp form: UTC, millisecond precision, trailing `Z`.
+#[must_use]
+pub fn iso_now() -> String {
+    iso_of(system_now())
+}
+
+fn iso_of(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// A telemetry failure must not change the result or write into the MCP stream.

@@ -27,6 +27,7 @@ use sangkar_cli::args::{
     parse_args, parse_cli_args, parse_cli_args_and_names, parse_verb, parse_verb_args,
     positional_field_of, resolve_command, split_globals, usage_of, verb_spec,
 };
+use sangkar_cli::dispatch::{Invocation, USAGE, dispatch};
 use sangkar_cli::render::{
     EXIT_FAILURE, EXIT_USAGE, exit_code_of, mcp_text, render_json, render_output, render_toon,
 };
@@ -395,7 +396,7 @@ fn the_value_flags_are_the_two_the_cli_knows() {
 
 #[test]
 fn a_verbs_own_flag_is_not_a_global() {
-    // `sangkar telemetry --out` names a report path and nothing else, so promoting it to the global
+    // A verb's own flag (a report path, say) names nothing on a tool, so promoting it to the global
     // set would make every tool accept it. The short list is the assertion.
     assert_eq!(GLOBAL_VALUE_FLAGS, ["repo-root", "data-dir"]);
     let refusal = usage_error_of(|| {
@@ -1033,10 +1034,6 @@ fn the_verb_table_covers_every_flag_the_typescript_cli_accepts() {
     assert!(names(Verb::Mcp).is_empty(), "mcp takes only the globals");
     assert_eq!(names(Verb::Worker), ["mode", "force"]);
     assert_eq!(names(Verb::Index), ["mode", "force", "yes", "no-register"]);
-    assert_eq!(
-        names(Verb::Telemetry),
-        ["out", "serve", "port", "host", "since"]
-    );
     assert_eq!(names(Verb::Daemon), ["port", "host"]);
     assert_eq!(names(Verb::Repo), ["watch", "watch-interval", "telemetry"]);
     assert_eq!(
@@ -1071,10 +1068,6 @@ fn the_verb_usage_blocks_are_the_typescript_text() {
     assert_eq!(
         verb_spec(Verb::Index).usage,
         "usage: sangkar index [--mode full|fast] [--force] [--repo-root <path>] [--data-dir <path>] [--yes]\n  --yes          index the autodetected tree without asking (the answer a script gives)"
-    );
-    assert_eq!(
-        verb_spec(Verb::Telemetry).usage,
-        "usage: sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since <YYYY-MM-DD|Nd>] [--repo-root <path>] [--data-dir <path>]\n  --serve        serve the report for every registered repository on loopback instead of writing one file\n  --port <n>     the port to bind (default: config.json's daemon.port, else 7317; 0 picks a free port)\n  --host <addr>  the address to bind (default: config.json's daemon.host, else 127.0.0.1; loopback only)"
     );
     assert_eq!(
         verb_spec(Verb::Daemon).usage,
@@ -1113,32 +1106,6 @@ fn yes_on_index_is_accepted_and_refused_on_worker() {
     let refusal = usage_error_of(|| parse_verb_args(Verb::Worker, &argv(&["--yes"])).map(|_| ()));
     assert_eq!(refusal.message, "unknown option \"--yes\"");
     assert_eq!(refusal.usage, verb_spec(Verb::Worker).usage);
-}
-
-#[test]
-fn every_telemetry_flag_parses_in_its_declared_type() {
-    let args = parse_verb_args(
-        Verb::Telemetry,
-        &argv(&[
-            "--out",
-            "report.html",
-            "--serve",
-            "--port",
-            "7317",
-            "--host",
-            "127.0.0.1",
-            "--since",
-            "7d",
-        ]),
-    )
-    .expect("telemetry flags");
-    assert_eq!(args.text("out"), Some("report.html"));
-    assert!(args.switch("serve"));
-    assert_eq!(args.integer("port"), Some(7317));
-    assert_eq!(args.text("host"), Some("127.0.0.1"));
-    assert_eq!(args.text("since"), Some("7d"));
-    // The port is an integer, not the text `flagValue` would hand over.
-    assert_eq!(args.value("port"), Some(&ArgValue::Integer(7317)));
 }
 
 #[test]
@@ -1235,12 +1202,13 @@ fn a_switch_negation_sets_a_verb_flag_false() {
 
 #[test]
 fn a_verb_refuses_a_malformed_value_in_its_declared_type() {
+    let refusal = usage_error_of(|| {
+        parse_verb_args(Verb::Repo, &argv(&["config", "--watch-interval", "soon"])).map(|_| ())
+    });
+    assert_eq!(refusal.message, "--watch-interval must be an integer");
     let refusal =
-        usage_error_of(|| parse_verb_args(Verb::Telemetry, &argv(&["--port", "soon"])).map(|_| ()));
-    assert_eq!(refusal.message, "--port must be an integer");
-    let refusal =
-        usage_error_of(|| parse_verb_args(Verb::Telemetry, &argv(&["--out"])).map(|_| ()));
-    assert_eq!(refusal.message, "--out needs a value");
+        usage_error_of(|| parse_verb_args(Verb::Daemon, &argv(&["run", "--host"])).map(|_| ()));
+    assert_eq!(refusal.message, "--host needs a value");
     let refusal =
         usage_error_of(|| parse_verb_args(Verb::Worker, &argv(&["--mode", "partial"])).map(|_| ()));
     assert_eq!(refusal.message, "--mode must be one of: full, fast");
@@ -1249,15 +1217,22 @@ fn a_verb_refuses_a_malformed_value_in_its_declared_type() {
 #[test]
 fn every_verb_accepts_the_four_globals_on_either_side() {
     let invocation = parse_verb(
-        Verb::Telemetry,
-        &argv(&["--json", "--repo-root", "/r", "--out", "x", "--data-dir=/d"]),
+        Verb::Index,
+        &argv(&[
+            "--json",
+            "--repo-root",
+            "/r",
+            "--mode",
+            "fast",
+            "--data-dir=/d",
+        ]),
     )
     .expect("globals on both sides of the verb's own flags");
     assert!(invocation.globals.json);
-    assert_eq!(invocation.args.text("out"), Some("x"));
+    assert_eq!(invocation.args.text("mode"), Some("fast"));
     assert_eq!(
         invocation.globals.rest,
-        ["--out", "x"],
+        ["--mode", "fast"],
         "the verb's own tokens are what the globals were removed from"
     );
 
@@ -1283,6 +1258,67 @@ fn a_dangling_global_on_a_verb_line_carries_the_verbs_own_block() {
         refusal.usage,
         verb_spec(Verb::Repo).usage,
         "the refusal points at the verb the user typed, not at the tool surface"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// the retired `telemetry` verb: an unknown name, exactly as any other
+// ---------------------------------------------------------------------------------------------
+
+/// One dispatch of `argv` on a throwaway home, answering the code and the two streams.
+fn dispatched(label: &str, argv: &[&str]) -> (i32, String, String) {
+    let home = std::env::temp_dir().join(format!(
+        "sangkar-args-render-{label}-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&home).expect("create the throwaway home");
+    let home_text = home.display().to_string();
+    let env = |name: &str| (name == "SANGKAR_HOME").then(|| home_text.clone());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = dispatch(&mut Invocation {
+        argv: argv.iter().map(|token| (*token).to_owned()).collect(),
+        env: &env,
+        cwd: home.clone(),
+        tty: false,
+        stdin: &mut std::io::Cursor::new(Vec::new()),
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    });
+    fs::remove_dir_all(&home).expect("remove the throwaway home");
+    (
+        code,
+        String::from_utf8(stdout).expect("stdout is UTF-8"),
+        String::from_utf8(stderr).expect("stderr is UTF-8"),
+    )
+}
+
+#[test]
+fn the_retired_telemetry_verb_refuses_exactly_like_an_unknown_name() {
+    assert_eq!(Verb::from_name("telemetry"), None, "no longer a verb");
+    assert_eq!(
+        resolve_command(&argv(&["telemetry", "--out", "x"]))
+            .name
+            .as_deref(),
+        Some("telemetry"),
+        "the first non-global token names the command, as for any tool"
+    );
+    let (code, stdout, stderr) = dispatched("retired", &["telemetry", "--out", "x"]);
+    let (bogus_code, bogus_stdout, bogus_stderr) = dispatched("bogus", &["bogus", "--out", "x"]);
+    assert_eq!(code, 2, "exit usage, as an unknown name exits");
+    assert!(stdout.is_empty(), "a usage refusal writes no stdout");
+    assert_eq!(
+        stderr,
+        format!("sangkar: unknown tool \"telemetry\"\n{USAGE}")
+    );
+    assert_eq!(
+        (bogus_code, bogus_stdout.as_str()),
+        (code, stdout.as_str()),
+        "the same code and empty stdout as a name nobody ever shipped"
+    );
+    assert_eq!(
+        stderr.replace("\"telemetry\"", "\"bogus\""),
+        bogus_stderr,
+        "the same message shape: only the name differs"
     );
 }
 

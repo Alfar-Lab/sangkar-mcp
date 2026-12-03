@@ -11,7 +11,6 @@ autobins = false
 sangkar-core = { path = "../sangkar-core" }
 sangkar-store = { path = "../sangkar-store" }
 sangkar-index = { path = "../sangkar-index" }
-sangkar-telemetry = { path = "../sangkar-telemetry" }
 # The loop's two termination signals and its interval: `signal::unix` is the only async surface the
 # lifecycle owns, and it is the same call `sangkar-cli/src/mcp.rs` installs its handlers with. `rt`
 # comes with `rt-multi-thread`, `select!` with `macros`, and `Notify` with `sync`; `process` and `io`

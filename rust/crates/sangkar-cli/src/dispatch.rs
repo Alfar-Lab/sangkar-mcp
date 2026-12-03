@@ -1,4 +1,4 @@
-//! The process entry point: six reserved verbs, every other first token a tool name, and the
+//! The process entry point: five reserved verbs, every other first token a tool name, and the
 //! composition root the tool path runs through.
 //!
 //! Ported from `bin/sangkar.ts` and the composition half of `src/index.ts`. The two rules that shape
@@ -12,16 +12,15 @@
 //!   finds it, and the verbs receive the whole line minus that token, globals still in it, so
 //!   `sangkar --json status` and `sangkar status --json` name the same command.
 //!
-//! # The six verbs
+//! # The five verbs
 //!
-//! `mcp`, `worker`, `index`, `telemetry`, `daemon`, `repo` are reserved; anything else is a tool
+//! `mcp`, `worker`, `index`, `daemon`, `repo` are reserved; anything else is a tool
 //! name, and a name that is neither is a usage refusal. `index` is both on purpose: the verb is the
 //! bootstrap (a fresh tree has no store for a tool call to answer from) and the tool is what a
 //! client calls, with identical arguments.
 //!
 //! Every verb has a module behind it, and every arm reaches it: `mcp` serves the stdio session in
-//! [`crate::mcp`], `worker` is the run `index` spawns, `telemetry` writes or serves the report in
-//! [`crate::telemetry_cmd`], and `daemon` is the one arm that crosses a crate boundary — the four
+//! [`crate::mcp`], `worker` is the run `index` spawns, and `daemon` is the one arm that crosses a crate boundary — the four
 //! subcommands are [`sangkar_daemon::cli`]'s, handed the line, the home and the two command lines
 //! this process resolved.
 //!
@@ -108,7 +107,6 @@ verbs
   mcp     MCP server on stdio (default): the tool surface a client talks to
   worker  index worker process, spawned by the server
   index   index the repository; also a tool, with identical arguments
-  telemetry  write a self-contained HTML report of the recorded usage (local only; recording is on by default)
   daemon  run, start, stop or inspect the daemon that watches the registered repositories
   repo    add, remove, list or configure the repositories this installation serves
 
@@ -129,7 +127,6 @@ global flags (either side of the name: the name is the first token that is not o
 examples
   sangkar trace 'handleRequest' --depth 1
   sangkar mcp --repo-root /path/to/repo
-  sangkar telemetry --since 7d
   sangkar repo add .
   sangkar daemon status
 
@@ -230,11 +227,11 @@ fn line_without_name(argv: &[String], rest: &[String], named: bool) -> Vec<Strin
     line
 }
 
-/// The six verbs, each reached by its own name.
+/// The five verbs, each reached by its own name.
 ///
 /// `repo` is the machine registry and one tree's settings, a verb with no graph to load; `index` is
 /// the gate plus the run; `mcp` is the stdio session; `worker` is the run itself, the process
-/// `index` spawns; `telemetry` writes or serves the report ([`crate::telemetry_cmd`]); `daemon`
+/// `index` spawns; `daemon`
 /// hands the whole line to [`sangkar_daemon::cli`], which owns the four subcommands.
 fn run_verb(run: &mut Invocation<'_>, verb: Verb, verb_argv: &[String]) -> i32 {
     match verb {
@@ -242,11 +239,6 @@ fn run_verb(run: &mut Invocation<'_>, verb: Verb, verb_argv: &[String]) -> i32 {
         Verb::Index => run_index(run, verb_argv),
         Verb::Mcp => run_mcp(run, verb_argv),
         Verb::Worker => run_worker_verb(run, verb_argv),
-        // Named in full rather than imported: this is the one arm that reaches the module, and a
-        // `use` above would suggest the rest of the dispatch reads it too.
-        Verb::Telemetry => crate::telemetry_cmd::run_telemetry(
-            verb_argv, run.env, &run.cwd, run.stdout, run.stderr,
-        ),
         // The four subcommands, the pid file and the report server all belong to that crate; this
         // arm supplies what only this process can resolve — the configuration and the streams.
         Verb::Daemon => run_daemon(run, verb_argv),
@@ -342,9 +334,11 @@ fn run_daemon(run: &mut Invocation<'_>, verb_argv: &[String]) -> i32 {
         home: &config.home,
         command,
         worker_cmd: config.worker_cmd.clone(),
-        // `None` is the daemon's own report server: the same page `telemetry --serve` renders, over
-        // this home's registry. A substitute would be a test's, and no test reaches this arm.
-        report: None,
+        // The WebUI, bound by `run` at the composition's third step. It reads the registry per call and
+        // resolves each project's own `.sangkar` from it, so the startup `--data-dir` is not its storage.
+        report: Some(Box::new(crate::webui::server::WebUiServer::new(
+            config.clone(),
+        ))),
         stdout: &mut *run.stdout,
         stderr: &mut *run.stderr,
     })

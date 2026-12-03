@@ -44,12 +44,7 @@ pub const DAG: [(&str, &[&str]); 9] = [
     ("sangkar-telemetry", &["sangkar-core"]),
     (
         "sangkar-daemon",
-        &[
-            "sangkar-core",
-            "sangkar-store",
-            "sangkar-index",
-            "sangkar-telemetry",
-        ],
+        &["sangkar-core", "sangkar-store", "sangkar-index"],
     ),
     (
         "sangkar-cli",

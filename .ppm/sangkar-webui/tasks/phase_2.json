@@ -19,9 +19,18 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::assets; tests cover unavailable assets and manifest/path guard."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:11:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T10:54:52Z",
+          "detail": "Opt-in webui-assets feature: build.rs embeds webui/dist into sorted URL manifest, rejects missing index/assets and unresolved refs; assets.rs serves exact URLs only, Unavailable when feature off. Verify: npm build ok; feature build ok; webui::assets 3/3 pass default and feature; clippy -D warnings clean; boundary 8/8 pass. Root 503 not wired: no HTTP listener yet."
+        },
+        {
+          "time": "2026-12-02T10:55:33Z",
+          "detail": "Orchestrator verified: default build 3/3 assets tests pass; --features webui-assets build ok, 3/3 pass incl. bundled_manifest_serves_index_and_its_assets. Diff only build.rs, assets.rs, mod.rs +1, Cargo.toml +5. Root 503 wiring deferred to TASK-017 (no HTTP listener exists yet)."
+        }
+      ],
+      "updated_at": "2026-12-02T10:55:45Z"
     },
     {
       "id": "TASK-017",
@@ -43,9 +52,14 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::server; verify HTTP status and shutdown on real ephemeral listener, cross-origin Host/Origin checks, wrong content type, oversized body, and in-flight admission."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:11:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T11:20:16Z",
+          "detail": "server.rs (643 lines) implements ReportServer on axum 0.8 over a std listener: loopback-only bind, exact Host/Origin checks, JSON POST, 64 KiB cap + 10s read deadline, Semaphore(4)+index(1), drain-on-close. Orchestrator ran: webui::server 10/10 pass, boundary 8/8, clippy -D warnings clean. Lock +172 (axum 0.8.9)."
+        }
+      ],
+      "updated_at": "2026-12-02T11:20:19Z"
     },
     {
       "id": "TASK-018",
@@ -55,6 +69,7 @@
         "rust/crates/sangkar-daemon/src/cli.rs",
         "rust/crates/sangkar-daemon/tests/integration.rs",
         "rust/crates/sangkar-daemon/Cargo.toml",
+        "rust/crates/sangkar-boundary/src/lib.rs",
         "rust/Cargo.lock"
       ],
       "agent": "implement",
@@ -68,9 +83,22 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-daemon --test integration && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::server; watcher untouched and port cleanup tests pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:11:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T11:37:03Z",
+          "detail": "WebUiServer injected at daemon dispatch; TelemetryReport and sangkar-telemetry edge removed from sangkar-daemon. Integration 6/6 pass (bind, close, port refuses after stop, port-taken, lock order); webui::server 10/10; clippy -D warnings clean. BLOCKED: sangkar-boundary dag tests fail 2/8: sangkar-boundary/src/lib.rs DAG still requires sangkar-daemon -> sangkar-telemetry. File not in Files list."
+        },
+        {
+          "time": "2026-12-02T11:41:57Z",
+          "detail": "WebUiServer injected at daemon dispatch; sangkar-telemetry edge removed from daemon (Cargo.toml + sangkar-boundary DAG row). Verify: boundary 8/8 pass; integration 6/6 pass; webui::server 10/10 pass; clippy -D warnings (cli, daemon, boundary) clean."
+        },
+        {
+          "time": "2026-12-02T11:42:24Z",
+          "detail": "Orchestrator verified: dispatch.rs injects WebUiServer; daemon TelemetryReport, its ReportServer impl and sangkar-telemetry edge removed (Cargo.toml + DAG row). boundary 8/8, daemon integration 6/6 (lock order, bind, port 7317 path, port-taken, status.report), webui::server 10/10, clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-02T11:42:26Z"
     },
     {
       "id": "TASK-019",
@@ -80,7 +108,8 @@
         "rust/crates/sangkar-cli/src/args.rs",
         "rust/crates/sangkar-cli/src/dispatch.rs",
         "rust/crates/sangkar-cli/src/lib.rs",
-        "rust/crates/sangkar-cli/tests/args_render.rs"
+        "rust/crates/sangkar-cli/tests/args_render.rs",
+        "rust/crates/sangkar-cli/tests/dispatch.rs"
       ],
       "agent": "implement",
       "size": "M",
@@ -93,9 +122,22 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test args_render; flag grammar unchanged except retired telemetry verb."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:11:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T11:53:27Z",
+          "detail": "Telemetry verb removed (telemetry_cmd.rs deleted; args.rs, dispatch.rs, lib.rs, args_render.rs). args_render: 71 passed incl new the_retired_telemetry_verb_refuses_exactly_like_an_unknown_name. boundary dag 8 passed. clippy -D warnings clean. Out of scope: tests/dispatch.rs:224,317 run telemetry, 2 FAIL."
+        },
+        {
+          "time": "2026-12-02T11:57:55Z",
+          "detail": "Fixed tests/dispatch.rs: removed telemetry export tail and telemetry block; renamed test to cli_recording_uses_project_settings_then_global_and_writes_one_record. dispatch 13 passed; args_render 71 passed; boundary dag 8 passed; clippy -D warnings exit 0."
+        },
+        {
+          "time": "2026-12-02T11:58:16Z",
+          "detail": "Orchestrator verified: Verb::Telemetry, VERB_SPECS row, dispatch arm, telemetry_cmd.rs all removed; dispatch 13/13, args_render 71/71 incl the_retired_telemetry_verb_refuses_exactly_like_an_unknown_name (exit 2, same message as bogus). Doc refs to the verb left for TASK-026 (TELEMETRY.md, README, TECH-SPEC.md)."
+        }
+      ],
+      "updated_at": "2026-12-02T11:58:19Z"
     },
     {
       "id": "TASK-020",
@@ -112,9 +154,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test mcp_surface; recording regressions pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:11:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T10:56:17Z",
+          "detail": "Added execution::iso_now() (UTC ms RFC3339 Z, same expr as serve::iso_of) in sangkar-telemetry/src/execution.rs; mcp.rs index_clock uses it. serve.rs iso_of/system_now kept for other callers. Verify: telemetry tests 0 fail (html 17, record_sink 24, recorder 9, report 19, serve 11, lib 26 total ok); mcp_surface 26 passed 0 failed; rustfmt --check clean."
+        },
+        {
+          "time": "2026-12-02T10:57:20Z",
+          "detail": "Orchestrator verified diff: +12/-3 across mcp.rs (index_clock -> telemetry::execution::iso_now()) and execution.rs (pub iso_now + private iso_of, same to_rfc3339_opts(SecondsFormat::Millis,true)). sangkar-telemetry 0 failures (17/24/9/19/11); mcp_surface 26 passed."
+        }
+      ],
+      "updated_at": "2026-12-02T10:57:24Z"
     },
     {
       "id": "TASK-021",
@@ -133,9 +184,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test dispatch; JSONL assertions still exercise completed calls and consent."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T12:04:44Z",
+          "detail": "Edited only rust/crates/sangkar-cli/tests/dispatch.rs. Retired HTML asserts replaced by report::read_records JSONL check of cli.search execution record (consent+completion kept). Added retired-telemetry test: exit 2, unknown-tool stderr, no HTML, no port. cargo test -p sangkar-cli --test dispatch 14 passed; clippy -D warnings clean; rustfmt clean."
+        },
+        {
+          "time": "2026-12-02T12:05:02Z",
+          "detail": "Orchestrator verified: dispatch 14/14 pass. JSONL assertions now read via report::read_records (1 file, 0 unparsed, cli.search record with consent + completion fields, private-symbol absent). New the_retired_telemetry_verb_is_an_unknown_name_and_writes_no_html_or_port: exit 2, no .html, no listener reachable. clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-02T12:05:05Z"
     },
     {
       "id": "TASK-022",
@@ -156,17 +216,30 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry -p sangkar-daemon -p sangkar-cli --lib; report and listener checks pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T12:06:47Z",
+          "detail": "Deleted tests/serve.rs (listener, lifecycle, loopback, since covered by webui/server.rs 10/10 and daemon integration 6/6). Cut tests/html.rs to 4 escaping tests: no browser or webui test proves hostile markup inert, kept for TASK-024/026. Verify --lib: cli 52, daemon 12 ok. Boundary dag 8 ok. Clippy clean. Telemetry html 4, record_sink 24, recorder 9, report 19 ok."
+        },
+        {
+          "time": "2026-12-02T12:07:07Z",
+          "detail": "Orchestrator verified: tests/serve.rs deleted (covered by webui::server 10/10 + daemon integration 6/6 + webui_api scoping); tests/html.rs cut to 4 escaping tests. Telemetry suites green (html 4, record_sink 24, recorder 9, report 19). GAP: malicious-markup-as-inert-data has no browser/WebUI test yet -> TASK-024."
+        }
+      ],
+      "updated_at": "2026-12-02T12:07:10Z"
     },
     {
       "id": "TASK-023",
       "title": "Delete legacy HTML renderer",
       "files": [
         "rust/crates/sangkar-telemetry/src/lib.rs",
-        "rust/crates/sangkar-telemetry/src/html*.rs",
+        "rust/crates/sangkar-telemetry/src/html.rs",
+        "rust/crates/sangkar-telemetry/src/html_multi.rs",
         "rust/crates/sangkar-telemetry/src/serve.rs",
+        "rust/crates/sangkar-telemetry/src/execution.rs",
+        "rust/crates/sangkar-telemetry/tests/html.rs",
+        "rust/crates/sangkar-cli/src/webui/telemetry.rs",
         "rust/crates/sangkar-telemetry/Cargo.toml",
         "rust/Cargo.lock"
       ],
@@ -181,9 +254,18 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-telemetry -p sangkar-boundary; capture/report and DAG checks pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-02T12:13:32Z",
+          "detail": "Deleted telemetry html.rs, html_multi.rs, serve.rs, tests/html.rs; dropped lib.rs exports and tiny_http dep; lock drops tiny_http/ascii/chunked_transfer. execution::system_now added, iso_now uses it; webui/telemetry.rs repointed. Verify telemetry+boundary green (dag 8, record_sink 24, recorder 9, report 19); webui::telemetry 4 pass; clippy -D warnings clean."
+        },
+        {
+          "time": "2026-12-03T03:34:03Z",
+          "detail": "Orchestrator verified: html.rs, html_multi.rs, serve.rs, tests/html.rs deleted; lib exports and tiny_http dep gone (lock drops tiny_http/ascii/chunked_transfer); execution::system_now -> DateTime<Utc> (callers need it), iso_now unchanged form; webui/telemetry.rs repointed. telemetry record_sink 24/recorder 9/report 19, boundary dag 8/8, webui::telemetry 4/4, clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-03T03:34:05Z"
     },
     {
       "id": "TASK-024",
@@ -191,7 +273,8 @@
       "files": [
         "webui/playwright.config.js",
         "webui/e2e/fixtures.js",
-        "webui/e2e/dashboard.spec.js"
+        "webui/e2e/dashboard.spec.js",
+        ".gitignore"
       ],
       "agent": "implement",
       "size": "M",
@@ -204,9 +287,18 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e; browser run uses Rust origin and shuts it down."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:13:34Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T03:57:41Z",
+          "detail": "Added playwright.config.js, e2e/fixtures.js (2 same-basename repos + empty repo, real CLI, daemon run --port 0, URL via daemon status, HOME guard, teardown SIGINT + port refused), e2e/dashboard.spec.js. test:e2e 11 passed 0 failed, Chrome channel. Build and cargo webui-assets pass. Teardown: port refused, no leftover daemon. Gap: webui/test-results not gitignored."
+        },
+        {
+          "time": "2026-12-03T03:58:24Z",
+          "detail": ".gitignore: added webui/test-results/ and webui/playwright-report/ (after /rust/target/). Removed leftover webui/test-results. git status no longer lists test-results; git diff --check clean. No other files touched."
+        }
+      ],
+      "updated_at": "2026-12-03T03:58:30Z"
     },
     {
       "id": "TASK-025",
@@ -227,9 +319,14 @@
         "steps": [],
         "verify": "npm --prefix webui ci && npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets; review YAML working dirs, packaged feature, and CI browser setup."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T04:00:29Z",
+          "detail": "ci.yml: 1 job kept; after Tests added setup-node 22 + npm cache, npm ci, npm test, npm build, playwright chromium + CHROME_BIN to GITHUB_ENV, cargo build --locked --features webui-assets, e2e. Rust steps untouched. release.yml: setup-node 22, npm ci, npm build before cargo; --features webui-assets on release line only. Local: ci, test 23 pass, build, feature build OK; e2e 11 passed; YAML parses."
+        }
+      ],
+      "updated_at": "2026-12-03T04:00:58Z"
     },
     {
       "id": "TASK-026",
@@ -253,9 +350,14 @@
         "steps": [],
         "verify": "git diff --check; npm --prefix webui run build; compare active docs with Rust routes, daemon status and frontend settings."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T03:45:18Z",
+          "detail": "Docs updated: WEBUI.md rewritten as authoritative dashboard doc (routes, Host/Origin, 64 KiB, 503 no bundle, errors, 7 tools, 5s poll, tree/graph, index confirm). TELEMETRY.md, TECH-SPEC.md, INDEXING-PIPELINE.md, README.md: telemetry verb/HTML marked retired, daemon status --json -> report.url. git diff --check clean; npm --prefix webui run build exit 0. Out-of-scope stale refs reported."
+        }
+      ],
+      "updated_at": "2026-12-03T03:46:34Z"
     },
     {
       "id": "TASK-028",
@@ -265,7 +367,8 @@
         "AGENTS.md",
         ".agents/prompts/project-layout.md",
         ".agents/prompts/run-build.md",
-        ".agents/prompts/test-map.md"
+        ".agents/prompts/test-map.md",
+        ".agents/prompts/rules.md"
       ],
       "agent": "implement",
       "size": "M",
@@ -278,9 +381,18 @@
         "steps": [],
         "verify": "git diff --check; verify documented paths exist and commands match workflow and package scripts."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T04:14:10Z",
+          "detail": "Edited 5 files: maintainers.md (npm+webui-assets release, 503 note, ci.yml chain, 1054), project-layout.md (telemetry row, dropped html/serve/telemetry_cmd, webui e2e, five verbs), test-map.md (1054, e2e/server.rs/integration.rs targets), run-build.md (commands, 1054, release line), AGENTS.md (webui row, webui-assets split). git diff --check clean; npm test 23 pass; stale-ref grep clean."
+        },
+        {
+          "time": "2026-12-03T04:15:08Z",
+          "detail": "DAG correction: daemon declares core, store, index only (Cargo.toml and boundary lib.rs agree). Dropped the stale telemetry edge from rules.md daemon-privileges row and project-layout.md DAG sentence. No other daemon-telemetry claim found in the five files plus rules.md."
+        }
+      ],
+      "updated_at": "2026-12-03T04:15:58Z"
     },
     {
       "id": "TASK-029",
@@ -300,9 +412,18 @@
         "steps": [],
         "verify": "git diff --check; verify documented paths and release command against workflow."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T04:06:03Z",
+          "detail": "Edited 2 files only. SKILL.md: Node 22 prereq, webui build + --features webui-assets in release and preflight builds, 503 note, release.yml steps, removed telemetry verb ref, checklist adds ci.yml dashboard steps. gaps md: deleted telemetry_cmd.rs ref, browser e2e line now 11-spec Playwright in ci.yml. Historical measurements untouched. git diff --check clean."
+        },
+        {
+          "time": "2026-12-03T04:21:04Z",
+          "detail": "Phase-state correction: gaps-n-future-works.md:9 now states WebUI phase 2 complete (14/14), daemon-hosted dashboard, telemetry verb retired, 11-spec Playwright in ci.yml incl. escape regression. Scanned lines 7-24: no other live pending statement for WebUI phase 2; test-count and OUT-209/tool-output-contract records left as history. Only that file touched."
+        }
+      ],
+      "updated_at": "2026-12-03T04:21:04Z"
     },
     {
       "id": "TASK-030",
@@ -331,10 +452,15 @@
         "steps": [],
         "verify": "npm --prefix webui ci && npm --prefix webui test && npm --prefix webui run build && (cd rust && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo build --locked -p sangkar-cli --features webui-assets) && npm --prefix webui run test:e2e && git diff --check; all exit 0."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-02T06:12:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-03T04:20:26Z",
+          "detail": "Verify PASS. fmt --check 0 (earlier fail formatting-only, fixed by cargo fmt --all); clippy 0; cargo test 1054 pass/0 fail/1 ignored; webui-assets build 0; webui test 23/23; build 0; e2e 11/11 incl escape test; git diff --check 0. Live: url http://127.0.0.1:36617/; / 200 text/html; /healthz 200; foreign origin 400 invalid_argument, no telemetry; telemetry verb exit 2, empty stdout; teardown clean."
+        }
+      ],
+      "updated_at": "2026-12-03T04:20:42Z"
     }
   ],
-  "updated_at": "2026-12-02T06:13:34Z"
+  "updated_at": "2026-12-03T04:21:04Z"
 }

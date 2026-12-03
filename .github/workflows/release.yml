@@ -49,6 +49,23 @@ jobs:
         with:
           workspaces: rust -> target
 
+      # `build.rs` embeds `webui/dist` under `webui-assets` and panics if it is missing, so the
+      # dashboard is built first. Node 22 meets the `>=22.12.0` engines floor in `webui/package.json`.
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install dashboard dependencies
+        working-directory: .
+        run: npm --prefix webui ci
+
+      - name: Build dashboard
+        working-directory: .
+        run: npm --prefix webui run build
+
       - name: Read the version from Cargo.toml
         id: version
         run: |
@@ -79,7 +96,7 @@ jobs:
         # `--locked`: a stale `rust/Cargo.lock` fails here instead of being rewritten behind the
         # release's back. This is the only build of the binary; every asset below reuses its output.
         working-directory: rust
-        run: cargo build --release --locked -p sangkar-cli --target "$TARGET"
+        run: cargo build --release --locked -p sangkar-cli --features webui-assets --target "$TARGET"
 
       - name: Strip the binary
         # `strip` mutates `rust/target/$TARGET/release/sangkar` in place, and that path is cargo's

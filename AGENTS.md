@@ -14,7 +14,7 @@ It is one native binary: the Cargo workspace under `rust/`, whose `sangkar-cli` 
 and whose `main.rs` is the entry point. It ships as a release tarball — one `sangkar` at the archive root —
 and `install.sh` at the repository root downloads that tarball, verifies its sha256 against the release's
 `SHA256SUMS`, and installs the binary. The server, the indexer, the daemon and the report are that binary,
-with no interpreter in the path. One target exists: Linux x86_64 with glibc 2.35 or newer, and `install.sh`
+with no interpreter in the path. The `webui-assets` feature splits the build: the default is Rust-only and answers 503 on `/`, while the release build embeds `webui/dist` so the dashboard is served by the binary. One target exists: Linux x86_64 with glibc 2.35 or newer, and `install.sh`
 refuses every other one in a single line.
 
 A call answers from one repository: `repo` selects among the registered ones, and a call that names
@@ -30,6 +30,7 @@ argument.
 | [`.agents/prompts/run-build.md`](.agents/prompts/run-build.md) | How to build and run the binary on this machine, the command table, and the definition of done. |
 | [`.agents/prompts/test-map.md`](.agents/prompts/test-map.md) | The map from "what you changed" to "the tests that will tell you". |
 | [`.agents/prompts/gaps-n-future-works.md`](.agents/prompts/gaps-n-future-works.md) | Plan state, the four measured gaps the suite does **not** catch (test/class/method kinds, binding recall, a nested `target/` the ignore rules cannot see), and the work left after them. |
+| [`webui/`](webui/) | The dashboard: Preact/Vite source in `src/`, unit tests in `tests/`, Playwright suite in `e2e/`. `npm --prefix webui run build` writes `dist/`, which `rust/crates/sangkar-cli/build.rs` embeds under the `webui-assets` feature. |
 | [`rust/`](rust/) | The implementation — a nine-crate Cargo workspace (`core`, `store`, `domain`, `tools`, `index`, `telemetry`, `daemon`, `cli`, `boundary`), and the only tree that ships. [`RUST-MIGRATION.md`](docs/my-product/RUST-MIGRATION.md) records how the port was cut over (plan: `.ppm/rust-migration/`). |
 | [`docs/`](docs/) | The design record — read before changing behaviour. |
 

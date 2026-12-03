@@ -6,7 +6,7 @@ Plan state and the open work. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
 `Sangkar WebUI` phase 1 is complete (11/11): standalone project API and frontend pages are wired.
 The gate passed 1,075 Rust workspace tests (one ignored), 23 frontend tests and the Vite build.
-Listener cutover and end-to-end browser verification remain in phase 2.
+`Sangkar WebUI` phase 2 is complete (14/14): the daemon hosts the dashboard on loopback and `sangkar telemetry` is retired. End-to-end browser verification is the 11-spec Playwright suite in `webui/e2e/dashboard.spec.js`, run by `ci.yml` (including the hostile-markup escape regression).
 
 `tool-output-contract` is complete. The Phase 2 gate (`OUT-209`) passed: 1,035 workspace tests
 passed, one ignored, and 60 golden comparisons matched with none skipped. No release was cut.
@@ -119,8 +119,7 @@ The four gaps above are the product work. Two items sit outside them:
    is three pieces of packaging — a row in that gate, a release asset, and a job in
    `.github/workflows/release.yml` — plus two code blockers: `rust/crates/sangkar-core/src/pidlock.rs` and
    `rust/crates/sangkar-store/src/lock.rs` decide liveness by `/proc/<pid>` existence, so on macOS every
-   live lock reads as stale; and `rust/crates/sangkar-daemon/src/lifecycle.rs` and
-   `rust/crates/sangkar-cli/src/telemetry_cmd.rs` import `tokio::signal::unix` and
+   live lock reads as stale; and `rust/crates/sangkar-daemon/src/lifecycle.rs` imports `tokio::signal::unix` and
    `std::os::unix::process::CommandExt` unconditionally, so a Windows target does not compile. macOS,
    Windows and pre-2.35 glibc install the last TypeScript build instead, `sangkar-mcp@0.6.0-beta.1`, which
    is on the npm registry and unmaintained.

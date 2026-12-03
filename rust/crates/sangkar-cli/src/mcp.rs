@@ -581,7 +581,7 @@ fn facts_of(reader: &dyn GraphReader) -> GraphFacts {
 
 /// The clock a graphless `index` answer is stamped with: the same UTC millisecond form the warm handlers read.
 fn index_clock() -> String {
-    sangkar_telemetry::serve::iso_of(sangkar_telemetry::serve::system_now())
+    sangkar_telemetry::execution::iso_now()
 }
 
 /// The error a panic becomes: `internal`, with the panic payload's message when it is a string and a

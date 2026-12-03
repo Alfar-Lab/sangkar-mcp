@@ -25,16 +25,16 @@ available, otherwise `null`. `exit_message` is a fixed summary of the error code
 raw error text, queries, paths, or argument values. `duration_ms` is elapsed wall-clock time measured
 with a monotonic clock.
 
-Both `sangkar telemetry` and `--serve` show an **Execution summary** above the detail panels.
+The dashboard Telemetry page (`GET /webui/api/projects/:id/telemetry`, see [WEBUI.md](WEBUI.md)) shows an **Execution summary** above its detail panels. The retired `sangkar telemetry` HTML report and `--serve` page did the same.
 It groups execution records in the selected window by tool and lists call counts, outcome counts,
 and median / maximum duration in milliseconds. `other` counts statuses such as `bootstrapping`
 and `ambiguous`, without treating them as errors. Tools are sorted by call count, most first,
 then by name. The **Executions** panel displays the original fields. Older execution rows
 with `exit_code: null` or missing `error_code` and `exit_message` still read and display missing values
 as a dash. Execution rows count toward total records, not legacy calls, index runs, or sessions.
-The HTML omits legacy metric panels when their source record kind is missing. In particular,
+The retired HTML report omitted legacy metric panels when their source record kind was missing. In particular,
 truncation, total relations, and coverage are shown only for legacy call records; an execution-only
-window shows no metrics for them. `--since` applies to both formats. See §6 for file and server commands.
+window shows no metrics for them. The dashboard's `since` query (default `7d`) applies the same window. The `sangkar telemetry` command is removed; see §6 (historical).
 
 ## Legacy reference
 
@@ -43,22 +43,19 @@ panels retained in Rust. They do not describe how new execution records are writ
 
 ---
 
-## 1. What it is
+## 1. What it is (historical TypeScript design)
 
 Local-only usage telemetry. Three JSON-Lines record kinds are appended to
 `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, one line per record, and `sangkar telemetry` folds the daily
-files into a single self-contained HTML file — or, with `--serve`, answers with the same kind of page
-for every registered repository (§6.1).
+files, which the daemon's dashboard API folds per request. The retired `sangkar telemetry` HTML report and `--serve` page are historical (§6).
 
 Nothing is uploaded, and nothing leaves the machine. The sink has no uploader: `sink.ts` imports
 `node:fs` and `node:path` only, and `TelemetrySink` is the seam a future uploader would implement —
-until one exists, "local only" is a property of the code rather than of a promise. One listener does
-live in this directory, and it is the report server: `serve.ts` is `Bun.serve` on loopback and
-nothing else (§6.1), serving a page built the way `--out` builds its file — `html-multi.ts` reuses
-`html.ts`'s stylesheet and panels and adds no external font, script, image or stylesheet, so the
-machine-wide report is exactly as self-contained as the single-repo one. Nothing here opens an
-outbound connection: a report of every repository on the machine is a document that stays on the
-machine, whether it is read from a file or from a socket.
+until one exists, "local only" is a property of the code rather than of a promise. The one listener is
+now the daemon's WebUI (`rust/crates/sangkar-cli/src/webui/server.rs`), loopback only, serving the
+dashboard and the read API described in [WEBUI.md](WEBUI.md). The Bun-era `serve.ts` and the HTML
+report it served (`html.ts`, `html-multi.ts`) are historical. Nothing here opens an outbound connection:
+the dashboard reads the JSONL files and the registry on the same machine and sends nothing out.
 
 | Piece | File | Owns |
 |---|---|---|
@@ -68,10 +65,10 @@ machine, whether it is read from a file or from a socket.
 | per-repo decision | `for-repo.ts` | whether a repository records, and into which directory |
 | destination | `sink.ts` | one append per daily file |
 | read and fold | `report.ts` | skip rules, aggregation, ratios |
-| render | `html.ts` | the document, inline CSS/JS/JSON |
-| render every repository | `html-multi.ts` | one section per source directory, plus the machine total |
-| serve | `serve.ts` | the loopback-only listener, its three routes, the default port |
-| verb | `cli.ts` | flags, exit codes, the one stdout line |
+| render (historical) | `html.ts` | the retired document, inline CSS/JS/JSON |
+| render every repository (historical) | `html-multi.ts` | the retired per-source-directory sections, plus the machine total |
+| serve (historical) | `serve.ts` | the retired Bun listener; now `webui/server.rs` |
+| verb (retired) | `cli.ts` | the retired `telemetry` verb; removed |
 
 ---
 
@@ -209,7 +206,7 @@ for exactly that reason.
 | `generation_age_ms` | number \| null | `ts` minus `envelope.read_status.indexed_at`; `null` when either does not parse |
 | `result_counts` | map | top-level payload keys whose value is an array, mapped to its length; no value is copied |
 | `server_version` | string | `SERVER_VERSION` in `src/index.ts` |
-| `bun_version` | string | `Bun.version` |
+| `bun_version` | string | rustc version, from `runtime_version` (`rust/crates/sangkar-core/src/runtime.rs:28-29`); the key kept its name when Bun was replaced |
 | `os` | string | `process.platform` |
 | `arch` | string | `process.arch` |
 | `graph_schema_version` | number | `schemaVersion()`, the count of migration files the store was built from |
@@ -254,7 +251,7 @@ worker's `finally` after the lock is released — a non-zero exit means nothing 
 | `session_id` | string | §3 |
 | `session_mode` | `"mcp" \| "cli" \| "worker"` | the mode `main` resolved |
 | `server_version` | string | `SERVER_VERSION` |
-| `bun_version` | string | `Bun.version` |
+| `bun_version` | string | rustc version, from `runtime_version` (`rust/crates/sangkar-core/src/runtime.rs:28-29`); the key kept its name when Bun was replaced |
 | `os` | string | `process.platform` |
 | `arch` | string | `process.arch` |
 | `is_first_run` | boolean | `true` when this process created today's `install_id.json` |
@@ -295,9 +292,9 @@ with `status: "error"` is a refusal that never reached a handler.
 A record holds numbers, closed-union identifiers and timestamps. It never holds source text, symbol
 names, qualified names, file paths, `search.query`, `impact.paths`, cursor strings, error message
 text, a repository remote URL, git identity, a hostname or the value of an environment variable.
-Records keep carrying none of those on the served page either: what `sangkar telemetry --serve` names
+Records keep carrying none of those. What the retired `sangkar telemetry --serve` page named
 is the **directory each section's records were read from**, because the operator asked for that
-attribution, and the server binds loopback only (§6.1).
+attribution, and the listener binds loopback only (`rust/crates/sangkar-cli/src/webui/server.rs:53-57`).
 
 The reason is not that the file is local. A local-only file is still a file that gets pasted into an
 issue, attached to a bug report or synced with a dotfiles repository, and a symbol name or a path is
@@ -329,7 +326,10 @@ Two enforcement points keep the rule from being a matter of discipline:
 
 ---
 
-## 6. The verb and its flags
+## 6. The verb and its flags (historical: retired)
+
+> Retired. `sangkar telemetry` is removed: `rust/crates/sangkar-cli/src/dispatch.rs` reserves five verbs and `telemetry_cmd.rs` is deleted. For the report, run `sangkar daemon run` (or `sangkar daemon start`), then `sangkar daemon status --json` and open `report.url`. The rules below describe the retired verb as design history.
+
 
 ```
 sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since <YYYY-MM-DD|Nd>] [--repo-root <path>] [--data-dir <path>]
@@ -360,7 +360,7 @@ The verb reads the telemetry directory and nothing else — no graph, no store, 
 answers on a tree that was never indexed; `--serve` additionally reads the registry, which is a file.
 It opens no outbound connection; the only socket it owns is the loopback listener below.
 
-### 6.1 `sangkar telemetry --serve [--port] [--host]`
+### 6.1 `sangkar telemetry --serve [--port] [--host]` (retired)
 
 `--serve` answers over HTTP instead of writing a file. The two answers are exclusive: `--serve` with
 `--out` is a usage error, because a caller that named both has not decided which one it wants.
@@ -395,7 +395,7 @@ the reason the page looks empty.
 
 ---
 
-## 7. What the report shows
+## 7. What the report shows (historical)
 
 Panels in the order `html.ts` renders them:
 
@@ -435,13 +435,13 @@ differ only where the directory did — which is what lets a report be diffed ag
 - **No retention and no pruning.** Daily `.jsonl` files are appended to and never rewritten, rotated
   or deleted. Growth is the operator's to manage; a silent delete in a telemetry path is a surprise
   nobody asked for.
-- **No auto-open of the browser.** The verb prints the path and exits, or with `--serve` announces the
-  URL and waits to be stopped; opening a window is not a side effect a report generator should have.
+- **No auto-open of the browser.** The retired verb printed the path and exited, or with `--serve` announced the
+  URL and waited to be stopped; opening a window is not a side effect a report generator should have.
 - **No sampling.** Every call is recorded. A sampled denominator would make the `eq` ratio and every
   percentile a claim about a different population than the one in the file.
 
-One concurrency fact belongs here because it is the reason a flush is shaped the way it is: the server
-and the worker it spawns hold separate recorders over the same daily file, and each flush hands its
+One concurrency fact belongs here because it is the reason a flush is shaped the way it is (historical, TypeScript design): the retired `--serve` server
+and the worker it spawned held separate recorders over the same daily file, and each flush handed its
 whole group of lines to one `appendFileSync`. `O_APPEND` lands that buffer entire, so interleaving
 happens between lines and never inside one — the files stay line-atomic without a lock, and a torn
 final line is the only corruption a reader has to survive. The buffer is capped at 32 records and

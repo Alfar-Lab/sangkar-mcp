@@ -15,8 +15,9 @@ The procedure is `.agents/skills/build-n-deploy/SKILL.md`: the SemVer standard, 
 re-deriving it here.
 
 The tag is `v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION]` — `v0.7.0-beta.2`, or `v0.7.0` once the suffix
-is dropped. `.github/workflows/release.yml` triggers on any `v*` tag: it builds the binary, strips it,
-asserts the glibc floor, and attaches exactly two assets to the GitHub Release —
+is dropped. `.github/workflows/release.yml` triggers on any `v*` tag: it builds the dashboard (`npm --prefix
+webui ci`, `npm --prefix webui run build`), then the binary with `--features webui-assets` (without it `/`
+answers 503), strips it, asserts the glibc floor, and attaches exactly two assets to the GitHub Release —
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` and `SHA256SUMS`. A `workflow_dispatch` run builds
 and uploads the same two assets without creating a Release, so a release can be rehearsed.
 
@@ -29,10 +30,12 @@ One GitHub Release per tag, holding two assets:
 2. **`SHA256SUMS`** — one line, `<sha256>  sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, written
    from inside the directory holding that tarball, so the name in the file matches the asset name.
 
-**The workflow does the whole build.** `.github/workflows/release.yml` runs `cargo build --release
---locked -p sangkar-cli --target x86_64-unknown-linux-gnu` on `ubuntu-22.04`, strips the result,
-asserts the glibc floor, archives it, and computes the checksum. There is no packaging script in the
-repository.
+**The workflow does the whole build.** `.github/workflows/release.yml` runs `npm --prefix webui ci` and
+`npm --prefix webui run build` on Node 22, then `cargo build --release --locked -p sangkar-cli
+--features webui-assets --target x86_64-unknown-linux-gnu` on `ubuntu-22.04`. The feature embeds
+`webui/dist` in the binary; without it `/` answers 503, so a release built without it ships no dashboard.
+It then strips the result, asserts the glibc floor, archives it, and computes the checksum. There is no
+packaging script in the repository.
 
 **The glibc floor is 2.35.** The workflow builds on `ubuntu-22.04`, and the linker may not use a
 symbol version newer than that image's libc. The workflow asserts it: it reads the highest
@@ -80,8 +83,16 @@ the installer warns and the service starts at login. Other service setup failure
 and leave the verified binary usable. Uninstall removes only a matching installer-managed
 unit and binary; lingering is account-wide and may be needed by other services, so it is not disabled.
 
-CI runs `sh -n install.sh` and `sh scripts/test-install.sh`. The latter uses a local release fixture and
-simulated systemd commands, with no network or changes to the host's user manager.
+CI (`.github/workflows/ci.yml`, one `linux` job, default working-directory `rust`) runs `sh -n install.sh`
+and `sh scripts/test-install.sh` first. The latter uses a local release fixture and simulated systemd
+commands, with no network or changes to the host's user manager. Then the Rust chain: toolchain 1.100.0,
+cache, `cargo fmt --check --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test
+--workspace`. Then the dashboard, every npm step with `working-directory: .` and `--prefix webui`: Node 22
+(npm cache keyed on `webui/package-lock.json`), `npm --prefix webui ci`, `npm --prefix webui test`,
+`npm --prefix webui run build`, Playwright Chromium install (`playwright install --with-deps chromium`)
+with `CHROME_BIN` exported to `$GITHUB_ENV`, `cargo build --locked -p sangkar-cli --features webui-assets`,
+and `npm --prefix webui run test:e2e`. The debug feature build is needed because the e2e fixture boots
+`rust/target/debug/sangkar daemon run`, which must carry the embedded dashboard.
 
 ## npm is retired
 
@@ -133,7 +144,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd rust
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                     # 978 passed, 0 failed, 1 ignored
+cargo test --workspace                     # measured on the current workspace (cargo test --locked --workspace): 1054 passed, 0 failed, 1 ignored
 cargo test -p sangkar-cli --test goldens   # 57 compared (57 identical)
 ```
 
@@ -147,8 +158,11 @@ Asset shape, when a change touches packaging — the installer and the workflow 
 ```sh
 sh -n install.sh                        # the script parses; CI runs this too
 sh scripts/test-install.sh              # fixture-based release and user service checks
+npm --prefix webui ci                   # dashboard dependencies, from the repository root
+npm --prefix webui run build            # writes webui/dist, which build.rs embeds under webui-assets
 cd rust
-cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu
+# without --features webui-assets, / answers 503
+cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu
 mkdir -p ../dist && cp target/x86_64-unknown-linux-gnu/release/sangkar ../dist/sangkar
 strip ../dist/sangkar
 cd ../dist

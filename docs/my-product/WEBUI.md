@@ -1,39 +1,127 @@
-# Rust WebUI API contract
+# Sangkar WebUI
 
-All paths below are relative to `/webui/api`. Success and error responses are JSON (`Content-Type: application/json`, `Cache-Control: no-store`). This contract does not start a listener or change legacy daemon routes.
+The dashboard is served by the daemon. `sangkar daemon run` binds one loopback listener that answers
+the static dashboard, `/healthz`, and the JSON API under `/webui/api/`. The telemetry verb and its
+HTML report are gone; the dashboard's Telemetry page replaces them.
 
-| Method | Path | HTTP 200 response |
+## Running it
+
+```sh
+npm --prefix webui run build                              # Vite output into webui/dist
+(cd rust && cargo build -p sangkar-cli --features webui-assets)   # bundle dist/ into the binary
+sangkar daemon start                                       # or: sangkar daemon run
+sangkar daemon status --json                               # report.url is the dashboard URL
+```
+
+`webui-assets` is opt-in (`rust/crates/sangkar-cli/Cargo.toml:49-50`; `rust/crates/sangkar-cli/build.rs:1-4`).
+Cargo never runs npm. Without the feature, `/` answers `503` with `WebUI assets are not bundled in this build. Build with --features webui-assets.`,
+and `/healthz` and the API still work. Plain `sangkar daemon status` prints `running, pid N` and one line per registered repo, with no URL; the URL
+comes from `--json` (`report.url`, `rust/crates/sangkar-daemon/src/types.rs:63-68`) or the `daemon.ready`
+log line (`rust/crates/sangkar-daemon/src/main.rs:196-200`).
+
+The default address is `http://127.0.0.1:7317` (`rust/crates/sangkar-core/src/global_config.rs:36`), read
+from `daemon.host` / `daemon.port` in `<home>/config.json`. `--host` and `--port` on `daemon run` override
+it; `--port 0` asks the kernel for a free port, and `report.url` shows the port actually bound.
+
+## Network rules
+
+- **Loopback only.** `--host` accepts `127.0.0.1`, `localhost` (bound as IPv4 loopback) and `::1`.
+  Any other host is refused before the socket binds (`rust/crates/sangkar-cli/src/webui/server.rs:53-57,104-110`).
+- **No remote deployment.** There is no TLS, no authentication and no CORS. The checks below stop
+  DNS rebinding and cross-site writes; they are not an access-control layer for other machines.
+- **Host check.** The `Host` header must equal the bound authority exactly (`127.0.0.1:7317`, or
+  `[::1]:7317` for IPv6). This runs before routing on every request, static and API alike. Otherwise `400 invalid_argument`
+  (`server.rs:213-217`).
+- **Origin and type check on POST.** The `Origin` header must be `http://<authority>` and the body
+  must be `application/json`; otherwise `400 invalid_argument` (`server.rs:254-256`).
+- **Body cap.** A declared `Content-Length` above 64 KiB (65,536 bytes) gets `413 body_too_large`
+  before the body is read (`server.rs:258`). Reading also has a 10 s deadline.
+- **Admission.** Four API operations run at once (`MAX_IN_FLIGHT`). One index run at a time. Past either
+  bound the request gets `503 busy`; nothing queues.
+
+## Routes
+
+Static routes (`rust/crates/sangkar-cli/src/webui/server.rs:228-246`):
+
+| Method | Path | Response |
 |---|---|---|
-| GET | `/projects` | `{"projects":[{"id","name","root"}]}` |
-| GET | `/tools` | `{"tools":[{"name","description","inputSchema"}]}` |
-| GET | `/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
-| GET | `/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
-| POST | `/projects/:id/tools/:tool` | Unchanged `Envelope<Value>`, regardless of envelope status |
+| GET, HEAD | `/` and dashboard asset paths | `200` with the bundled asset; `no-cache`. HEAD has an empty body. `503` text/plain without the bundle |
+| GET, HEAD | `/healthz` | `200` `text/plain` `ok`, `Cache-Control: no-store`. Works without the bundle |
+| any other method | any static path | `405`, `Allow: GET, HEAD` |
+| GET, HEAD | unknown path | `404` `not_found` |
 
-Object members in the table list keys, not literal JSON examples. Project IDs are 64 lowercase hexadecimal digits: SHA-256 of the exact UTF-8 canonical registry root (`root`), without extra normalization. Tool names are literal ASCII alphanumerics, `-`, or `_`. The POST body must be one JSON object (an empty object is valid). The project ID in the path selects the repository. Tool calls reject a `repo` argument, and the `index` adapter disables registration. The HTTP transport must enforce same-origin before reading the body and stop reading once the 64 KiB cap is exceeded. The pure router also checks the cap on buffered bodies.
+API routes (`rust/crates/sangkar-cli/src/webui/api.rs:14,345-380`), all under `/webui/api`. Success and error bodies are JSON
+with `Cache-Control: no-store`:
 
-`since` is optional and defaults to `7d`. It accepts existing telemetry window literals (`YYYY-MM-DD` or positive `Nd`). `recording_enabled` is a boolean, not an indication of whether historical records exist. `report` carries report JSON, not raw logs or argument values. Aggregates cover the window; execution and index-run details each retain at most the latest 200 rows.
-
-## Tree pagination
-
-Use `/projects/:id/tree` to list files; entries are `{path,language}` with string values. Add `?file=...` to list symbols in one file; entries are `{id,parent_id,name,qn,kind,line}` with integer IDs and line numbers, nullable `parent_id`, and string names and kinds. `file` is an exact graph-relative path with `/` separators and no empty, `.` or `..` segments. It is not a filesystem lookup.
-
-Page size is fixed at 100 entries; the final page can be shorter. `generation` identifies the published snapshot used for the read. `next` is `null` when no more entries remain, otherwise an opaque string. Pass that string as `after` on the next request (`?after=...` or `?file=...&after=...`). The tree handler verifies it against the same project, published generation, and mode (file list or symbols for the exact file). On `stale_cursor`, restart without `after`.
-
-Query keys and values are percent-decoded once as UTF-8; `+` means space, so encode literal plus as `%2B`. Unknown or duplicate fields, empty keys or values, invalid encoding, and control characters are rejected. Only telemetry and tree accept query fields.
-
-## Boundary errors
-
-Errors outside actual tool envelopes use `{"error":{"code":"...","message":"..."}}` with stable codes and messages. Unknown paths return 404; known routes with the wrong method return 405 before argument validation.
-
-| HTTP | Code | Meaning |
+| Method | Path | 200 response |
 |---|---|---|
-| 400 | `invalid_argument` | Bad path argument, query, JSON object, or invalid cursor token |
-| 404 | `not_found` | Unknown endpoint or resource |
-| 404 | `project_not_found` | Project ID is not in the current registry |
-| 405 | `method_not_allowed` | Wrong method; `Allow` names the accepted method |
-| 409 | `not_indexed` | No published index available |
-| 409 | `stale_cursor` | Valid cursor for a different generation, project, or tree mode/path |
-| 413 | `body_too_large` | Body exceeds 65,536 bytes |
+| GET | `/webui/api/projects` | `{"projects":[{"id","name","root"}]}` |
+| GET | `/webui/api/tools` | `{"tools":[{"name","description","inputSchema"}]}` |
+| GET | `/webui/api/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
+| GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
+| POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
+
+Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `root`. Tool names are ASCII
+letters, digits, `-` or `_`. The POST body must be one JSON object (`{}` is valid). Tool calls take no
+`repo` argument; the project in the path selects the repository. The `index` tool is the only write route
+and is the only one that takes the index permit.
+
+`since` is optional and defaults to `7d` (`webui/src/telemetry-poll.js`; `rust/crates/sangkar-cli/src/webui/telemetry.rs`).
+It accepts `YYYY-MM-DD` or a positive `Nd`. An invalid value, or any other query key, is `400 invalid_argument`.
+`Nd` is floored to UTC midnight. `recording_enabled` reports the current setting, not whether records exist.
+`report` carries aggregates for the window; execution and index-run detail rows are capped at the latest 200 each.
+
+The tree route takes `?file=<path>` to list one file's symbols; without it, it lists files. Both modes take
+`?after=<cursor>`. The `file` value is an exact graph-relative path with `/` separators and no empty, `.`
+or `..` segments. Query keys and values are percent-decoded once as UTF-8; `+` means space, so write a literal plus as `%2B`.
+Unknown or duplicate fields, empty keys or values, invalid encoding and control characters are rejected.
+
+## Errors
+
+Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:170-188`).
+
+| HTTP | Code | When |
+|---|---|---|
+| 400 | `invalid_argument` | Bad Host or Origin, non-JSON POST, bad path, query or JSON object, invalid cursor token, bad `since` |
+| 404 | `not_found` | Unknown endpoint, or unknown static path |
+| 404 | `project_not_found` | Project ID is not in the current registry (`projects.rs:42-50`) |
+| 405 | `method_not_allowed` | Wrong method on an API route, checked before argument validation; `Allow` names the accepted method |
+| 409 | `not_indexed` | No published index for the project |
+| 409 | `stale_cursor` | Cursor belongs to another generation, project, or tree mode/path |
+| 413 | `body_too_large` | Body exceeds 64 KiB |
 | 500 | `internal` | Server could not produce a valid response |
-| 503 | `busy` | Service cannot accept work now; retry later |
+| 503 | `busy` | Admission bound reached; retry later |
+| 503 | text/plain | No bundle in this build (`/` only) |
+
+## Dashboard behaviour
+
+- **Project selection.** `GET /projects` fills the project selector. Changing project discards that
+  project's in-flight requests and any pending index confirmation (`webui/src/pages/Sangkar.jsx`,
+  `webui/src/components/ToolConsole.jsx`).
+- **Telemetry page.** Polls `/telemetry` every 5000 ms (`POLL_INTERVAL_MS`, `webui/src/telemetry-poll.js`).
+  One request is in flight at a time; the next is scheduled after the previous settles. Windows are
+  1 day, 7 days (default) and 30 days, each a UTC calendar range starting at midnight. Errors show
+  "Retrying every 5 seconds." (`webui/src/pages/Telemetry.jsx`). The page only reads the JSONL files
+  (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
+- **Tree.** `IndexTree.jsx` loads pages of 100 entries and follows `next` as `after`. A `stale_cursor`
+  restarts the load without `after`. With no published index it shows "Refresh tree".
+- **Symbol graph.** `SymbolGraph.jsx` makes one `trace` call with `query` set to the exact qualified name,
+  `path` set to the file, and `depth: 1`, showing one hop of callers and callees. `not_indexed` shows
+  "No published index for this project".
+- **Tools.** `ToolConsole.jsx` lists the seven tools from `GET /tools`. `index` builds its arguments
+  and then asks for confirmation ("Confirm index" or cancel) before the POST. Only a confirmed run reaches the server.
+
+## The seven tools
+
+Names come from [TOOLS-SPEC.md](TOOLS-SPEC.md): `status`, `trace`, `summary`, `search`, `impact`, `expand`, `index`.
+The dashboard reaches them through `POST /webui/api/projects/:id/tools/:tool`. The MCP server and the CLI call
+the same tool layer; the WebUI does not add a second protocol.
+
+## Data and privacy
+
+- The dashboard reads the registry, each project's graph through the read handles, and the telemetry
+  JSONL files. Nothing in it opens SQLite, MCP, or the JSONL files from the browser.
+- Browser requests use `mode: 'same-origin'`, `redirect: 'error'` and `cache: 'no-store'`
+  (`webui/src/api.js`). Cross-origin pages cannot read responses or write through the listener.
+- Telemetry records keep argument names only, never values. See [TELEMETRY.md](TELEMETRY.md) §5.
+  `bun_version` in records now carries the rustc version (`rust/crates/sangkar-core/src/runtime.rs:28-29`).
