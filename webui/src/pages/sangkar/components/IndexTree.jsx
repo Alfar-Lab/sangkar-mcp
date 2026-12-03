@@ -49,14 +49,19 @@ function FileNodes({ node, active, onOpen }) {
 }
 
 function SymbolNodes({ nodes, selectedId, onSelect }) {
+  const list = useRef(null);
+  // A selection can arrive from the graph or a neighbour, so the row can mount below the fold.
+  useEffect(() => {
+    list.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selectedId]);
   return (
-    <ul class="grid gap-px">
+    <ul ref={list} class="grid gap-px">
       {nodes.map(({ symbol, children }) => (
         <li key={symbol.id}>
           <button
             type="button"
             class="panel-row panel-row-mono"
-            aria-current={selectedId === symbol.id ? 'true' : undefined}
+            aria-current={selectedId === String(symbol.id) ? 'true' : undefined}
             title={symbol.qn}
             onClick={() => onSelect(symbol)}
           >
@@ -166,7 +171,16 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol,
     loadOutline(file.path, controller.signal);
   }
 
-  const selectedId = selected && outline.file === selected.file ? selected.id : null;
+  // A selection made outside the Explorer (a graph node, a neighbour) opens its file so the Symbols
+  // pane shows the same node; a tree click already has that outline open, so this is a no-op.
+  const selectedFile = selected?.file ?? null;
+  useEffect(() => {
+    if (!selectedFile || outline.file === selectedFile) return;
+    openFile({ path: selectedFile });
+  }, [selectedFile, outline.file]);
+
+  // Ids arrive as numbers from the tree and may be strings from a trace payload: compare as text.
+  const selectedId = selected && outline.file === selected.file ? String(selected.id) : null;
   const retry = () => setReloads(value => value + 1);
   const needle = query.trim().toLowerCase();
   const shownEntries = needle ? files.entries.filter(file => file.path.toLowerCase().includes(needle)) : files.entries;

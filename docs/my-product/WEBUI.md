@@ -122,12 +122,15 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 - **Tree.** `IndexTree.jsx` follows `next` as `after` automatically until it has loaded all indexed
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
-  height evenly and scroll independently.
+  height evenly and scroll independently. A selection made outside the Tree (a graph node click or a
+  neighbour) opens that symbol's file and marks the row, scrolling it into view.
 - **Project graph.** `ProjectGraph.jsx` fits its camera to `/graph/stats`, renders server-computed
   coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
   pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
-  while Enter or a click opens details without hiding the overview. Choosing a symbol in the Explorer, or a
-  neighbour, recentres the graph on that node at eight times the fit zoom.
+  while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
+  — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Clicking a node
+  selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a neighbour,
+  recentres the graph on that node at eight times the fit zoom.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
   exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
   outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.

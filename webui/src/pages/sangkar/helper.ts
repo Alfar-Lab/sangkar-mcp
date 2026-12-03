@@ -255,6 +255,21 @@ export function graphSymbol(node) {
   return { ...node, file: node.path ?? '', line: node.start_line ?? null };
 }
 
+// Callable kinds read as a call, so a label says `main()`, not `main`.
+const CALLABLE_KINDS = new Set(['function', 'method', 'test', 'endpoint']);
+const LABEL_MAX = 28;
+
+// The node's own name on the canvas: a file shows its basename, a callable its name with `()`, any
+// other symbol its plain name. The kind stays legible through the colour and the legend.
+export function graphLabel(node) {
+  const kind = String(node?.kind ?? '');
+  const raw = String((kind === 'file' ? node?.path ?? node?.name : node?.name ?? node?.qn) ?? '');
+  const base = kind === 'file' ? raw.slice(raw.lastIndexOf('/') + 1) : raw;
+  if (!base) return kind || 'node';
+  const label = CALLABLE_KINDS.has(kind) && !base.endsWith(')') ? base + '()' : base;
+  return label.length > LABEL_MAX ? label.slice(0, LABEL_MAX - 1) + '\u2026' : label;
+}
+
 export const GRAPH_DEPTH = 1;
 
 // Exact qualified name selects the symbol; the file becomes a repo-relative prefix filter.

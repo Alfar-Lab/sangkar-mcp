@@ -2,8 +2,8 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import {
-  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphSymbol,
-  hitNode, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
+  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphLabel,
+  graphSymbol, hitNode, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
 } from '../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -186,7 +186,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         context.lineWidth = 1.5;
         context.stroke();
       }
-      if (labels) context.fillText(kindOf(node), x, y + 16);
+      if (labels) context.fillText(graphLabel(node), x, y + 16);
     }
   }, [viewport, focus, activeId, width, height, ratio, zoom, cx, cy]);
 

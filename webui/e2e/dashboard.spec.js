@@ -285,6 +285,30 @@ test('graph: a click on a node inspects its one-hop neighbours and cancels the s
   await expect(overview.getByText(/1 in, 0 out/)).toBeVisible();
 });
 
+test('graph: a click on a node opens its file and marks the same symbol in the Symbols pane', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  // The mock carries the real node id, so the tree row the graph selects is the one it must mark.
+  const tree = await page.request.get(`${daemon.origin}/webui/api/projects/${a.id}/tree?file=src%2Fmain.rs`).then(response => response.json());
+  const helper = tree.entries.find(entry => entry.qn === MAIN_QN);
+  expect(helper).toBeTruthy();
+  const node = { ...FN_NODE, id: String(helper.id) };
+  const calls = await mockGraph(page, a, {
+    viewport: route => route.fulfill({ json: { generation: GENERATION, nodes: [node], edges: [], truncated: false, edges_truncated: false } }),
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+  await expect(page.locator('.panel-explorer h3')).toHaveText('Symbols in src/main.rs');
+  await expect(page.locator('.panel-explorer button[title="src/main.rs::helper"]')).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('.panel-explorer button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
+});
+
 test('graph: the wheel zooms in around the pointer so the viewport request narrows', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);
