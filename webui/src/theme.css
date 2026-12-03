@@ -1,0 +1,21 @@
+@theme static {
+  --color-canvas: #141a16;
+  --color-panel: #151c17;
+  --color-surface: #191f1a;
+  --color-control: #101611;
+  --color-hover: #202b23;
+  --color-border: #2e3b32;
+  --color-foreground: #e2eae4;
+  --color-muted: #a5b3a8;
+  --color-subtle: #91a397;
+  --color-accent: #82c9a1;
+  --color-accent-soft: #202f25;
+  --color-accent-border: #4a8d69;
+  --color-accent-solid: #65ad83;
+  --color-on-accent: #0b1910;
+  --color-warning: #e3b977;
+  --color-warning-soft: #31281b;
+  --color-danger: #f1a6a0;
+  --color-danger-soft: #352523;
+  --color-grid-dot: #2a392d;
+}

@@ -1,34 +1,39 @@
 @import 'tailwindcss/index.css';
+@import './theme.css';
 
 @layer base {
   body {
     color-scheme: dark;
-    @apply min-h-screen bg-slate-950 text-slate-100 antialiased;
+    @apply min-h-screen bg-canvas text-foreground antialiased;
   }
 
-  :where(a, button, input, select, textarea, summary):focus-visible {
-    @apply outline-2 outline-offset-2 outline-sky-300;
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+
+  button:not(:disabled), select:not(:disabled) {
+    cursor: pointer;
   }
 }
 
 @layer components {
   .dashboard-frame {
-    @apply mx-auto max-w-5xl px-4 sm:px-6;
+    @apply mx-auto max-w-6xl px-4 sm:px-6;
   }
 
   .dashboard-surface {
-    @apply min-w-0 rounded-lg border border-slate-700 bg-slate-900;
+    @apply min-w-0 rounded-lg border border-border bg-panel;
   }
 
   .dashboard-control {
-    @apply min-h-11 rounded-md border border-slate-500 bg-slate-950 text-sm text-slate-100 disabled:text-slate-400;
+    @apply min-h-8 rounded-md border border-border bg-control text-sm text-foreground disabled:cursor-not-allowed disabled:text-muted;
   }
 
   .dashboard-tab {
-    @apply min-h-11 rounded-md border border-transparent text-slate-300 hover:bg-slate-800;
+    @apply min-h-8 rounded-md border border-transparent text-muted hover:bg-hover;
   }
 
-  .dashboard-tab[aria-current='page'] {
-    @apply border-sky-400/50 bg-sky-400/10 font-semibold text-sky-200;
+  .dashboard-tab[aria-current='page'], .dashboard-tab[aria-pressed='true'] {
+    @apply border-border bg-accent-soft text-accent;
   }
 }

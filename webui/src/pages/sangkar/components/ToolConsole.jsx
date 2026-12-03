@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, projectPath } from '../api.js';
+import { api, projectPath } from '../../../lib/helper.ts';
 import {
   buildArguments,
   fieldsFromSchema,
+  groupTools,
   initialValues,
   isEnvelope,
   payloadText,
+  rawText,
   replayArguments,
-} from '../tool-form.js';
+} from '../helper.ts';
+import './panels.css';
 
 function transportError(error) {
   return { message: error.message, status: error.status, code: error.code };
 }
 
-export default function ToolConsole({ project, onIndexed }) {
+export default function ToolConsole({ project, onIndexed, onIndexLock, requestedTool }) {
   const projectId = project?.id ?? null;
   const [catalog, setCatalog] = useState({ tools: [], loading: true, error: '' });
   const [toolName, setToolName] = useState('');
@@ -21,7 +24,9 @@ export default function ToolConsole({ project, onIndexed }) {
   const [errors, setErrors] = useState({});
   const [confirmArgs, setConfirmArgs] = useState(null);
   const [run, setRun] = useState(null);
+  const [format, setFormat] = useState('formatted');
   const inFlight = useRef(null);
+  const primedSeq = useRef(null);
 
   const tool = catalog.tools.find(({ name }) => name === toolName);
   const fields = tool ? fieldsFromSchema(tool.inputSchema) : [];
@@ -50,6 +55,17 @@ export default function ToolConsole({ project, onIndexed }) {
     return () => controller.abort();
   }, []);
 
+  // Workbench priming from the graph: selects the tool and fills paths from the symbol's file. Never runs it.
+  useEffect(() => {
+    if (!requestedTool || requestedTool.seq === primedSeq.current || !catalog.tools.length) return;
+    if (!catalog.tools.some(item => item.name === requestedTool.name)) return;
+    primedSeq.current = requestedTool.seq;
+    chooseTool(requestedTool.name);
+    if (requestedTool.name === 'impact' && requestedTool.symbol?.file) {
+      setValues(previous => ({ ...previous, paths: requestedTool.symbol.file }));
+    }
+  }, [requestedTool, catalog.tools]);
+
   // A project switch discards its in-flight request, result, and pending index confirmation.
   useEffect(() => {
     setRun(null);
@@ -75,7 +91,10 @@ export default function ToolConsole({ project, onIndexed }) {
       if (controller.signal.aborted) return;
       if (!isEnvelope(envelope)) throw new Error('Response is not a tool envelope.');
       setRun({ status: 'done', projectId, tool: name, args, envelope });
-      if (name === 'index') onIndexed?.(projectId);
+      if (name === 'index') {
+        if (envelope.status === 'ok') onIndexed?.(projectId);
+        else if (envelope.error?.code === 'index_locked') onIndexLock?.(envelope.error.message || envelope.summary);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       setRun({ status: 'transport', projectId, tool: name, args, error: transportError(error) });
@@ -95,45 +114,55 @@ export default function ToolConsole({ project, onIndexed }) {
   }
 
   const busy = run?.status === 'pending';
+  const advancedFields = toolName === 'impact' ? fields.filter(field => ['base', 'budget', 'cursor'].includes(field.name)) : [];
+  const primaryFields = fields.filter(field => !advancedFields.includes(field));
+  const renderField = field => (
+    <Field key={field.name} field={field} value={values[field.name]} error={errors[field.name]} disabled={busy}
+      onChange={value => setValues(previous => ({ ...previous, [field.name]: value }))} />
+  );
   const replay = run?.status === 'done' && run.envelope.next
     ? replayArguments(run.args, run.envelope.next)
     : null;
 
   return (
-    <section aria-labelledby="tool-console-title" class="grid gap-5">
-      <h2 id="tool-console-title" class="text-lg font-semibold text-slate-100">Tool console</h2>
-      {catalog.error && <p role="alert" class="text-sm text-rose-300">Could not load tools: {catalog.error}</p>}
-      {catalog.loading && <p role="status" class="text-sm text-slate-300">Loading tools…</p>}
+    <section aria-labelledby="tool-console-title" class="panel min-h-0">
+      <div class="panel-head">
+        <h2 id="tool-console-title" class="panel-title">MCP Tool Workbench</h2>
+        {tool && <p class="panel-meta">{catalog.tools.length} tools</p>}
+      </div>
+      {catalog.error && <p role="alert" class="panel-alert panel-alert-danger">Could not load tools: {catalog.error}</p>}
+      {catalog.loading && <p role="status" class="panel-muted">Loading tools…</p>}
       {tool && (
-        <form class="grid gap-4" noValidate onSubmit={onSubmit}>
+        <form class="grid gap-3" noValidate onSubmit={onSubmit}>
           <div class="grid gap-1">
-            <label for="tool-select" class="text-sm font-semibold">Tool</label>
+            <label for="tool-select" class="panel-label">Tool</label>
             <select
               id="tool-select"
-              class="dashboard-control w-full px-2 sm:px-3"
+              class="dashboard-control panel-select"
               value={tool.name}
               disabled={busy}
               onChange={event => chooseTool(event.currentTarget.value)}
             >
-              {catalog.tools.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+              {groupTools(catalog.tools).map(({ label, tools }) => (
+                <optgroup key={label} label={label}>
+                  {tools.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+                </optgroup>
+              ))}
             </select>
-            <p class="text-sm text-slate-300">{tool.description}</p>
+            <p class="panel-muted">{tool.description}</p>
           </div>
-          {fields.map(field => (
-            <Field
-              key={field.name}
-              field={field}
-              value={values[field.name]}
-              error={errors[field.name]}
-              disabled={busy}
-              onChange={value => setValues(previous => ({ ...previous, [field.name]: value }))}
-            />
-          ))}
-          {!project && <p class="text-sm text-slate-300">Select a project to run tools.</p>}
+          {primaryFields.length > 0 && <div class="panel-fields">{primaryFields.map(renderField)}</div>}
+          {advancedFields.length > 0 && (
+            <details key={tool.name} open={advancedFields.some(field => errors[field.name]) || undefined}>
+              <summary class="cursor-pointer text-xs text-muted">Advanced arguments</summary>
+              <div class="panel-fields mt-2">{advancedFields.map(renderField)}</div>
+            </details>
+          )}
+          {!project && <p class="panel-muted">Select a project to run tools.</p>}
           {confirmArgs ? (
-            <div role="alert" class="grid gap-2 rounded-md border border-amber-400/50 p-3 text-sm">
-              <p>Index this registered project? Root: <span class="font-mono wrap-anywhere">{project.root}</span></p>
-              <p class="text-slate-300">Indexing never registers or changes the repository registry.</p>
+            <div role="alert" class="panel-alert panel-alert-warning">
+              <p>Index this registered project? Root: <span class="panel-meta">{project.root}</span></p>
+              <p>Indexing never registers or changes the repository registry.</p>
               <div class="flex flex-wrap gap-2">
                 <button type="button" class="dashboard-control px-3" onClick={() => send('index', confirmArgs)}>
                   Confirm index
@@ -144,17 +173,22 @@ export default function ToolConsole({ project, onIndexed }) {
               </div>
             </div>
           ) : (
-            <button
-              type="submit"
-              class="dashboard-control w-fit px-4 hover:bg-slate-800 disabled:cursor-wait"
-              disabled={!project || busy}
-            >
+            <button type="submit" class="panel-run" disabled={!project || busy}>
               {busy ? 'Running…' : `Run ${tool.name}`}
             </button>
           )}
         </form>
       )}
-      {run && <Outcome run={run} replay={replay} canContinue={run.projectId === projectId && !busy} onContinue={() => send(run.tool, replay)} />}
+      {run && (
+        <Outcome
+          run={run}
+          format={format}
+          onFormat={setFormat}
+          replay={replay}
+          canContinue={run.projectId === projectId && !busy}
+          onContinue={() => send(run.tool, replay)}
+        />
+      )}
     </section>
   );
 }
@@ -175,15 +209,15 @@ function Field({ field, value, error, disabled, onChange }) {
   const shared = { id, disabled, 'aria-invalid': error ? 'true' : undefined, 'aria-describedby': describedBy };
   const messages = (
     <>
-      {hint && <p id={hintId} class="text-xs text-slate-400">{hint}</p>}
-      {error && <p id={errorId} class="text-xs text-rose-300">{error}</p>}
+      {hint && <p id={hintId} class="panel-muted text-[11px]">{hint}</p>}
+      {error && <p id={errorId} class="panel-alert panel-alert-danger text-[11px]">{error}</p>}
     </>
   );
 
   if (field.kind === 'boolean') {
     return (
-      <div class="grid gap-1">
-        <label class="flex items-center gap-2 text-sm">
+      <div class="grid content-start gap-1">
+        <label class="flex items-center gap-2 text-[13px]">
           <input {...shared} type="checkbox" checked={value === true} onChange={event => onChange(event.currentTarget.checked)} />
           {name}
         </label>
@@ -194,10 +228,10 @@ function Field({ field, value, error, disabled, onChange }) {
 
   if (field.kind === 'enum-list') {
     return (
-      <fieldset class="grid gap-2" aria-describedby={describedBy} aria-invalid={shared['aria-invalid']} disabled={disabled}>
-        <legend class="text-sm font-semibold">{name}</legend>
+      <fieldset class="grid content-start gap-1" aria-describedby={describedBy} aria-invalid={shared['aria-invalid']} disabled={disabled}>
+        <legend class="panel-label">{name}</legend>
         {field.options.map(option => (
-          <label key={option} class="flex items-center gap-2 text-sm">
+          <label key={option} class="flex items-center gap-2 text-[13px]">
             <input
               type="checkbox"
               value={option}
@@ -214,12 +248,12 @@ function Field({ field, value, error, disabled, onChange }) {
     );
   }
 
-  const label = <label for={id} class="text-sm font-semibold">{name}</label>;
+  const label = <label for={id} class="panel-label">{name}</label>;
   if (field.kind === 'enum') {
     return (
-      <div class="grid gap-1">
+      <div class="grid content-start gap-1">
         {label}
-        <select {...shared} class="dashboard-control w-full px-2 sm:px-3" value={value} onChange={event => onChange(event.currentTarget.value)}>
+        <select {...shared} class="dashboard-control panel-select" value={value} onChange={event => onChange(event.currentTarget.value)}>
           {!field.required && <option value="">Default</option>}
           {field.options.map(option => <option key={option} value={option}>{option}</option>)}
         </select>
@@ -230,11 +264,11 @@ function Field({ field, value, error, disabled, onChange }) {
 
   const isNumber = field.kind === 'integer';
   return (
-    <div class="grid gap-1">
+    <div class="grid content-start gap-1">
       {label}
       <input
         {...shared}
-        class="dashboard-control w-full px-2 sm:px-3"
+        class="dashboard-control panel-select"
         type={isNumber ? 'number' : 'text'}
         inputMode={isNumber ? 'numeric' : undefined}
         step={isNumber ? 1 : undefined}
@@ -248,15 +282,15 @@ function Field({ field, value, error, disabled, onChange }) {
   );
 }
 
-function Outcome({ run, replay, canContinue, onContinue }) {
+function Outcome({ run, format, onFormat, replay, canContinue, onContinue }) {
   if (run.status === 'pending') {
-    return <p role="status" class="text-sm text-slate-300">Running {run.tool}…</p>;
+    return <p role="status" class="panel-muted">Running {run.tool}…</p>;
   }
   if (run.status === 'transport') {
     const { message, status, code } = run.error;
     return (
-      <div role="alert" class="grid gap-1 rounded-md border border-rose-400/50 p-3 text-sm">
-        <p class="font-semibold text-rose-300">Request failed{status ? ` (HTTP ${status}${code ? `, ${code}` : ''})` : ''}</p>
+      <div role="alert" class="panel-alert panel-alert-danger">
+        <p class="font-semibold">Request failed{status ? ` (HTTP ${status}${code ? `, ${code}` : ''})` : ''}</p>
         <p>{message}</p>
       </div>
     );
@@ -264,36 +298,44 @@ function Outcome({ run, replay, canContinue, onContinue }) {
 
   const { envelope } = run;
   const { error } = envelope;
+  const text = format === 'raw' ? rawText(envelope.payload) : payloadText(envelope.payload);
   return (
-    <div class="grid gap-4 border-t border-slate-700 pt-4 text-sm">
-      <p>
-        <span class="font-semibold">Status:</span> <code class="font-mono">{envelope.status}</code>
+    <div class="panel-section grid content-start gap-2 text-[13px]">
+      <p class="panel-muted">
+        <span class="font-semibold text-foreground">Status:</span> <code class="font-mono text-foreground">{envelope.status}</code>
         {envelope.read_status && (
-          <> · {envelope.read_status.stale ? 'stale' : 'fresh'} · generation <code class="font-mono wrap-anywhere">{envelope.read_status.generation}</code></>
+          <> · {envelope.read_status.stale ? 'stale' : 'fresh'} · generation <code class="panel-meta">{envelope.read_status.generation}</code></>
         )}
         {envelope.coverage && <> · coverage {envelope.coverage.complete ? 'complete' : 'partial'}</>}
         {envelope.truncated && <> · truncated ({envelope.truncation_reason ?? 'unknown'})</>}
       </p>
       <p>{envelope.summary}</p>
       {error && (
-        <div role="alert" class="grid gap-1 rounded-md border border-rose-400/50 p-3">
+        <div role="alert" class="panel-alert panel-alert-danger">
           <p class="font-semibold">{error.code}: {error.message}</p>
-          {error.hint && <p class="text-slate-300">Hint: {error.hint}</p>}
-          {error.retry_after_ms !== undefined && <p class="text-slate-300">Retry after {error.retry_after_ms} ms (not retried automatically).</p>}
+          {error.hint && <p>Hint: {error.hint}</p>}
+          {error.retry_after_ms !== undefined && <p>Retry after {error.retry_after_ms} ms (not retried automatically).</p>}
         </div>
       )}
-      {envelope.next_tools?.length > 0 && <p class="text-slate-300">Next tools: {envelope.next_tools.join(', ')}</p>}
+      {envelope.next_tools?.length > 0 && <p class="panel-muted">Next tools: {envelope.next_tools.join(', ')}</p>}
       {envelope.next && (
         <div class="grid gap-2">
-          <p>Next cursor: <code class="font-mono wrap-anywhere">{envelope.next}</code></p>
+          <p>Next cursor: <code class="panel-meta">{envelope.next}</code></p>
           <p>Original arguments:</p>
-          <pre class="overflow-auto rounded-md bg-slate-950 p-3 font-mono text-xs">{payloadText(run.args)}</pre>
+          <pre class="panel-json">{payloadText(run.args)}</pre>
           <button type="button" class="dashboard-control w-fit px-3" disabled={!canContinue || !replay} onClick={onContinue}>
             Continue with cursor
           </button>
         </div>
       )}
-      <pre class="overflow-auto rounded-md bg-slate-950 p-3 font-mono text-xs">{payloadText(envelope.payload)}</pre>
+      <div class="flex items-center justify-between gap-2">
+        <p class="panel-label">Output</p>
+        <div class="panel-segment" role="group" aria-label="Output format">
+          <button type="button" aria-pressed={format === 'formatted'} onClick={() => onFormat('formatted')}>Formatted</button>
+          <button type="button" aria-pressed={format === 'raw'} onClick={() => onFormat('raw')}>Raw</button>
+        </div>
+      </div>
+      <pre class="panel-json">{text}</pre>
     </div>
   );
 }

@@ -66,7 +66,7 @@ letters, digits, `-` or `_`. The POST body must be one JSON object (`{}` is vali
 `repo` argument; the project in the path selects the repository. The `index` tool is the only write route
 and is the only one that takes the index permit.
 
-`since` is optional and defaults to `7d` (`webui/src/telemetry-poll.js`; `rust/crates/sangkar-cli/src/webui/telemetry.rs`).
+`since` is optional and defaults to `7d` (`webui/src/pages/telemetry/helper.ts`; `rust/crates/sangkar-cli/src/webui/telemetry.rs`).
 It accepts `YYYY-MM-DD` or a positive `Nd`. An invalid value, or any other query key, is `400 invalid_argument`.
 `Nd` is floored to UTC midnight. `recording_enabled` reports the current setting, not whether records exist.
 `report` carries aggregates for the window; execution and index-run detail rows are capped at the latest 200 each.
@@ -95,21 +95,22 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 
 ## Dashboard behaviour
 
-- **Project selection.** `GET /projects` fills the project selector. Changing project discards that
-  project's in-flight requests and any pending index confirmation (`webui/src/pages/Sangkar.jsx`,
-  `webui/src/components/ToolConsole.jsx`).
-- **Telemetry page.** Polls `/telemetry` every 5000 ms (`POLL_INTERVAL_MS`, `webui/src/telemetry-poll.js`).
+- **Pages and project selection.** Sangkar opens at `/` (also `/#sangkar`); the header links to
+  Telemetry at `/#telemetry`. `GET /projects` fills the selector. Changing projects discards the
+  previous project's in-flight requests and any pending index confirmation.
+- **Telemetry page.** Polls `/telemetry` every 5000 ms (`POLL_INTERVAL_MS`, `webui/src/pages/telemetry/helper.ts`).
   One request is in flight at a time; the next is scheduled after the previous settles. Windows are
   1 day, 7 days (default) and 30 days, each a UTC calendar range starting at midnight. Errors show
-  "Retrying every 5 seconds." (`webui/src/pages/Telemetry.jsx`). The page only reads the JSONL files
+  "Retrying every 5 seconds." (`webui/src/pages/telemetry/telemetry.jsx`). The page only reads the JSONL files
   (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
 - **Tree.** `IndexTree.jsx` loads pages of 100 entries and follows `next` as `after`. A `stale_cursor`
   restarts the load without `after`. With no published index it shows "Refresh tree".
 - **Symbol graph.** `SymbolGraph.jsx` makes one `trace` call with `query` set to the exact qualified name,
-  `path` set to the file, and `depth: 1`, showing one hop of callers and callees. `not_indexed` shows
-  "No published index for this project".
-- **Tools.** `ToolConsole.jsx` lists the seven tools from `GET /tools`. `index` builds its arguments
-  and then asks for confirmation ("Confirm index" or cancel) before the POST. Only a confirmed run reaches the server.
+  `path` set to the file, and `depth: 1`. The visual graph and structured list show incoming and outgoing
+  relationships; selecting a neighbor navigates to it. `not_indexed` shows "No published index for this project".
+- **Tools.** The workbench lists the seven tools from `GET /tools`. "Analyze file impact" selects
+  `impact` and pre-fills the focused symbol's file without running it. `index` asks for confirmation
+  before the POST, and actual index-lock errors are shown in the workspace.
 
 ## The seven tools
 
@@ -122,6 +123,6 @@ the same tool layer; the WebUI does not add a second protocol.
 - The dashboard reads the registry, each project's graph through the read handles, and the telemetry
   JSONL files. Nothing in it opens SQLite, MCP, or the JSONL files from the browser.
 - Browser requests use `mode: 'same-origin'`, `redirect: 'error'` and `cache: 'no-store'`
-  (`webui/src/api.js`). Cross-origin pages cannot read responses or write through the listener.
+  (`webui/src/lib/helper.ts`). Cross-origin pages cannot read responses or write through the listener.
 - Telemetry records keep argument names only, never values. See [TELEMETRY.md](TELEMETRY.md) §5.
   `bun_version` in records now carries the rustc version (`rust/crates/sangkar-core/src/runtime.rs:28-29`).

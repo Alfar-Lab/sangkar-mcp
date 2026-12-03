@@ -79,6 +79,7 @@ test('routing: every request is same-origin under /webui/api and the document is
 test('live append: a telemetry record written to the project appears without reload', async ({ page, daemon }) => {
   const seen = observe(page);
   await page.goto(`${daemon.origin}/`);
+  await page.getByRole('link', { name: 'Telemetry', exact: true }).click();
   await page.locator('#project-select').selectOption(daemon.repos.a.id);
   await expect(page.getByRole('heading', { name: 'Execution events', exact: true })).toBeVisible();
   const navigationsBefore = seen.navigations;
@@ -122,14 +123,65 @@ test('tree: indexed files and symbols render for the project', async ({ page, da
   await assertClean(seen);
 });
 
-test('graph: selecting a symbol renders its one-hop callers and callees from trace', async ({ page, daemon }) => {
+test('graph: one-hop relationships render, switch views, and navigate to a neighbor', async ({ page, daemon }) => {
   const seen = observe(page);
-  await openSangkar(page, daemon.origin, daemon.repos.a);
+  await page.goto(`${daemon.origin}/`);
+  await page.locator('#project-select').selectOption(daemon.repos.a.id);
+  await expect(page.getByRole('heading', { name: 'Explorer', exact: true })).toBeVisible();
   await page.locator('button[aria-label="src/main.rs"]').click();
   await page.locator(`button[title="${MAIN_QN}"]`).click();
   // Real trace output: run calls helper, and the module contains helper: 2 incoming, 0 outgoing.
   await expect(page.getByRole('img', { name: `2 incoming and 0 outgoing neighbours of ${MAIN_QN}` })).toBeVisible();
+  await page.getByRole('button', { name: 'Structured List' }).click();
   await expect(page.getByRole('list', { name: 'Relationships' })).toContainText('src/main.rs::run');
+  await page.getByRole('button', { name: '1-Hop Visual Graph' }).click();
+  await page.getByRole('button', { name: 'Open src/main.rs::run', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'run', exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await assertClean(seen);
+});
+
+test('graph cursors keep later relationships accessible', async ({ page, daemon }) => {
+  const cursors = [];
+  await page.route('**/tools/trace', async route => {
+    const { cursor } = route.request().postDataJSON();
+    cursors.push(cursor);
+    const input = { ...route.request().postDataJSON() };
+    delete input.cursor;
+    const upstream = await route.fetch({ postData: input });
+    const envelope = await upstream.json();
+    const [first, ...remaining] = envelope.payload.in;
+    envelope.payload.in = cursor ? remaining : [first];
+    envelope.truncated = !cursor;
+    envelope.next = cursor ? null : 'trace-page-2';
+    await route.fulfill({ response: upstream, json: envelope });
+  });
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  await page.locator('button[aria-label="src/main.rs"]').click();
+  await page.locator(`button[title="${MAIN_QN}"]`).click();
+  await page.getByRole('button', { name: 'Structured List' }).click();
+  const list = page.getByRole('list', { name: 'Relationships' });
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  const first = list.getByRole('button', { name: 'src/main.rs::run', exact: true });
+  await expect(first).toBeVisible();
+  await page.getByRole('button', { name: 'Next relationships' }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(first).toHaveCount(0);
+  await page.getByRole('button', { name: 'First page' }).click();
+  await expect(first).toBeVisible();
+  expect(cursors).toEqual([undefined, 'trace-page-2', undefined]);
+});
+
+test('graph impact action primes the file without running the impact tool', async ({ page, daemon }) => {
+  const seen = observe(page);
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  await page.locator('button[aria-label="src/main.rs"]').click();
+  await page.locator(`button[title="${MAIN_QN}"]`).click();
+  await page.getByRole('button', { name: 'Analyze file impact' }).click();
+  await expect(page.locator('#tool-select')).toHaveValue('impact');
+  await expect(page.locator('#tool-field-paths')).toHaveValue('src/main.rs');
+  expect(seen.requests.filter(url => url.endsWith('/tools/impact'))).toEqual([]);
   await assertClean(seen);
 });
 
@@ -162,6 +214,20 @@ test('index confirmed: Confirm runs tools/index and shows the result', async ({ 
   await assertClean(seen);
 });
 
+test('index locked: the graph stays open when a writer already holds the lock', async ({ page, daemon }) => {
+  await page.route('**/tools/index', route => route.fulfill({ json: {
+    status: 'error', summary: 'Index is locked.', error: { code: 'index_locked', message: 'Another writer holds the lock.' },
+  } }));
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  await page.locator('button[aria-label="src/main.rs"]').click();
+  await page.locator(`button[title="${MAIN_QN}"]`).click();
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+  await runTool(page, 'index');
+  await page.getByRole('button', { name: 'Confirm index', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: /^Index locked/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+});
+
 test('index cancelled: Cancel sends no tools/index request', async ({ page, daemon }) => {
   const seen = observe(page);
   await openSangkar(page, daemon.origin, daemon.repos.c);
@@ -186,7 +252,7 @@ test('descriptor list: the tool console offers all seven tools', async ({ page, 
 test('escape: hostile telemetry text renders as literal text, creates no element, runs no script', async ({ page, daemon }) => {
   const seen = observe(page);
   await daemon.appendTelemetry('a', { function: HOSTILE });
-  await page.goto(`${daemon.origin}/`);
+  await page.goto(`${daemon.origin}/#telemetry`);
   await page.locator('#project-select').selectOption(daemon.repos.a.id);
 
   // The literal characters are visible as text in the Function cell.

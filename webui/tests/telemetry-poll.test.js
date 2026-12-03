@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POLL_INTERVAL_MS, TELEMETRY_WINDOWS, createTelemetryPoll, windowStartDate } from '../src/telemetry-poll.js';
+import { POLL_INTERVAL_MS, TELEMETRY_WINDOWS, createTelemetryPoll, windowStartDate } from '../src/pages/telemetry/helper.ts';
 
 // Synthetic snapshot with the ReportData keys the page reads. No real telemetry is used.
 const snapshot = (records = 1) => ({

@@ -136,3 +136,131 @@ export function isEnvelope(value) {
 export function payloadText(payload) {
   return JSON.stringify(payload ?? null, null, 2);
 }
+
+// Compact single-line JSON for the raw output mode.
+export function rawText(payload) {
+  return JSON.stringify(payload ?? null);
+}
+
+// Display groups for the workbench. The daemon publishes no categories, so these are UI-only labels;
+// a tool missing from this table lands in "Other" instead of being hidden.
+const TOOL_GROUPS = [
+  ['Query', ['status', 'summary', 'search', 'trace', 'expand']],
+  ['Change impact', ['impact']],
+  ['Index', ['index']],
+];
+
+export function groupTools(tools) {
+  const known = new Map(TOOL_GROUPS.flatMap(([label, names]) => names.map(name => [name, label])));
+  const groups = new Map(TOOL_GROUPS.map(([label]) => [label, []]));
+  groups.set('Other', []);
+  for (const tool of tools) groups.get(known.get(tool.name) ?? 'Other').push(tool);
+  return [...groups].filter(([, items]) => items.length > 0).map(([label, items]) => ({ label, tools: items }));
+}
+
+export const GRAPH_DEPTH = 1;
+
+// Exact qualified name selects the symbol; the file becomes a repo-relative prefix filter.
+export function traceArguments({ qn, file }) {
+  return { query: qn, path: file, depth: GRAPH_DEPTH };
+}
+
+// Flattens grouped trace rows into one row per neighbour, keeping edge direction and type.
+export function neighbourRows(payload) {
+  const rows = [];
+  for (const [side, groups] of [['in', payload?.in], ['out', payload?.out]]) {
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      if (!Array.isArray(group?.items)) continue;
+      for (const item of group.items) {
+        rows.push({ side, edge: String(group.edge ?? ''), tier: String(group.tier ?? ''), item });
+      }
+    }
+  }
+  return rows;
+}
+
+// Maps a tool envelope to one display state. Transport failures are handled by the caller.
+export function graphState(envelope) {
+  const { status, totals = {}, coverage = {}, read_status: read = {}, truncated, truncation_reason: reason } = envelope;
+  const notes = [];
+  if (coverage.complete === false) {
+    notes.push(`Incomplete coverage: ${coverage.not_indexed?.length ?? 0} not indexed, ${coverage.failed ?? 0} failed.`);
+  }
+  if (truncated) notes.push(`Truncated${reason ? ` (${reason})` : ''}: showing the rows returned.`);
+  if (coverage.unresolved_edges > 0) notes.push(String(coverage.unresolved_edges) + ' unresolved edges in scope.');
+  if (read.stale) notes.push(`Index is stale${read.stale_reason ? `: ${read.stale_reason}` : '.'}`);
+  const candidates = Array.isArray(envelope.payload?.candidates) ? envelope.payload.candidates
+    : Array.isArray(envelope.payload?.near_misses) ? envelope.payload.near_misses : [];
+  if (status === 'ok') {
+    const rows = neighbourRows(envelope.payload);
+    return { kind: 'ok', node: envelope.payload?.node ?? null, rows, notes, totals };
+  }
+  if (status === 'ambiguous') return { kind: 'ambiguous', candidates, notes, totals };
+  if (status === 'not_found') return { kind: 'not_found', candidates, notes, totals };
+  if (status === 'bootstrapping') return { kind: 'bootstrapping', summary: envelope.summary, notes };
+  return { kind: 'error', summary: envelope.error?.message || envelope.summary || 'Trace failed.', notes };
+}
+
+export function symbolName(symbol) {
+  const name = symbol.qn?.split('::').slice(1).join('::');
+  return name || symbol.name || symbol.qn || '';
+}
+
+// Directory nodes from exact graph-relative paths. Input order is kept; directories and files stay separate.
+export function buildDirectoryTree(files) {
+  const root = { name: '', path: '', dirs: new Map(), files: [] };
+  for (const file of files) {
+    let node = root;
+    for (const part of file.path.split('/').slice(0, -1)) {
+      if (!node.dirs.has(part)) {
+        node.dirs.set(part, { name: part, path: node.path ? `${node.path}/${part}` : part, dirs: new Map(), files: [] });
+      }
+      node = node.dirs.get(part);
+    }
+    node.files.push(file);
+  }
+  return root;
+}
+
+// Nested symbols from parent_id across merged pages. A symbol whose parent is absent, or sits in a
+// parent cycle, is shown at top level instead of being dropped.
+export function buildSymbolTree(symbols) {
+  const byId = new Map(symbols.map(symbol => [symbol.id, symbol]));
+  const ordered = [...symbols].sort((a, b) => a.line - b.line || a.id - b.id);
+  const children = new Map();
+  const roots = [];
+  for (const symbol of ordered) {
+    const parent = symbol.parent_id;
+    if (parent !== null && parent !== symbol.id && byId.has(parent)) {
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(symbol);
+    } else {
+      roots.push(symbol);
+    }
+  }
+  const seen = new Set();
+  const build = symbol => {
+    seen.add(symbol.id);
+    const nested = [];
+    for (const child of children.get(symbol.id) ?? []) {
+      if (!seen.has(child.id)) nested.push(build(child));
+    }
+    return { symbol, children: nested };
+  };
+  const tree = roots.map(build);
+  for (const symbol of ordered) {
+    if (!seen.has(symbol.id)) tree.push(build(symbol));
+  }
+  return tree;
+}
+
+export function mergeEntries(current, incoming, key) {
+  const merged = new Map(current.map(entry => [entry[key], entry]));
+  for (const entry of incoming) merged.set(entry[key], entry);
+  return [...merged.values()];
+}
+
+export function basename(path) {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
