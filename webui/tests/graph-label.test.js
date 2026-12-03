@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { graphLabel } from '../src/pages/sangkar/helper.ts';
+import { graphLabel, placeLabel } from '../src/pages/sangkar/helper.ts';
 
 describe('graph labels', () => {
   it('names a file by its basename instead of its kind', () => {
@@ -31,5 +31,14 @@ describe('graph labels', () => {
     const label = graphLabel({ kind: 'function', name: 'a'.repeat(60) });
     assert.equal(label.length, 28);
     assert.ok(label.endsWith('…'));
+  });
+
+  it('places a label only where no earlier label already sits', () => {
+    const placed = [];
+    assert.equal(placeLabel(placed, [0, 0, 10, 10]), true);
+    assert.equal(placeLabel(placed, [5, 5, 15, 15]), false, 'overlapping box is refused');
+    assert.equal(placeLabel(placed, [10, 0, 20, 10]), true, 'touching edges do not collide');
+    assert.equal(placeLabel(placed, [0, 11, 10, 21]), true, 'stacked below is free');
+    assert.equal(placed.length, 3);
   });
 });

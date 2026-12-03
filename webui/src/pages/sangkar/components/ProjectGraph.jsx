@@ -2,8 +2,8 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import {
-  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphLabel,
-  graphSymbol, hitNode, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
+  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphLabel, placeLabel,
+  graphSymbol, hitNode, hopSegments, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
 } from '../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -12,7 +12,7 @@ const ZOOM_STEP = 1.6;
 const MIN_ZOOM = 0.25; // Fraction of the fit zoom.
 const NODE_RADIUS = 4;
 const HIT_RADIUS = 8;
-const LABEL_LIMIT = 200;
+const LABEL_LIMIT = 400;
 const EDGE_ALPHA = 0.5;
 const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
 const DRAG_THRESHOLD = 4;
@@ -140,23 +140,17 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     context.globalAlpha = EDGE_ALPHA;
     context.stroke();
 
-    // 1-hop highlight from the neighbours endpoint. A neighbour without coordinates is drawn only if it is in view.
-    const related = new Set();
-    if (focus) {
-      const positions = new Map(byId);
-      for (const { node } of [...focus.incoming, ...focus.outgoing]) {
-        if (Number.isFinite(node.x) && Number.isFinite(node.y)) positions.set(node.id, node);
-      }
-      const center = positions.get(focus.id) ?? focus.node;
+    // 1-hop highlight from the neighbours endpoint. A neighbour carries its published position,
+    // so the line still reaches a node the viewport does not hold.
+    const positions = new Map(byId);
+    for (const { node } of focus ? [...focus.incoming, ...focus.outgoing] : []) {
+      if (Number.isFinite(node.x) && Number.isFinite(node.y)) positions.set(String(node.id), node);
+    }
+    const hops = hopSegments(focus, positions);
+    const related = new Set(hops.map(hop => hop.related));
+    if (hops.length) {
       context.beginPath();
-      for (const { node, source } of [
-        ...focus.incoming.map(({ node }) => ({ node, source: true })),
-        ...focus.outgoing.map(({ node }) => ({ node, source: false })),
-      ]) {
-        const other = positions.get(node.id);
-        if (!other || !center) continue;
-        related.add(node.id);
-        const [from, to] = source ? [other, center] : [center, other];
+      for (const { from, to } of hops) {
         const pa = at(from);
         const pb = at(to);
         context.moveTo(pa.x, pa.y);
@@ -172,6 +166,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     context.textAlign = 'center';
     context.font = '11px monospace';
     const labels = nodes.length <= LABEL_LIMIT;
+    const placed = [];
     for (const node of nodes) {
       const { x, y } = at(node);
       if (x < -NODE_RADIUS || x > width + NODE_RADIUS || y < -NODE_RADIUS || y > height + NODE_RADIUS) continue;
@@ -186,7 +181,11 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         context.lineWidth = 1.5;
         context.stroke();
       }
-      if (labels) context.fillText(graphLabel(node), x, y + 16);
+      if (labels) {
+        const text = graphLabel(node);
+        const half = context.measureText(text).width / 2;
+        if (placeLabel(placed, [x - half, y + 5, x + half, y + 19])) context.fillText(text, x, y + 16);
+      }
     }
   }, [viewport, focus, activeId, width, height, ratio, zoom, cx, cy]);
 
@@ -276,6 +275,11 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   if (viewport.truncated) notes.push(`Showing the first ${GRAPH_VIEWPORT_LIMIT} nodes in view. Zoom in for more.`);
   if (viewport.edgesTruncated) notes.push('Some edges in view are not shown.');
   if (viewport.error) notes.push(`Could not load nodes: ${viewport.error}`);
+  // The overview draws calls only, so a view whose nodes are files and modules has no lines at all;
+  // say so instead of leaving an empty-looking canvas.
+  if (!viewport.error && viewport.nodes?.length && !viewport.edges?.length) {
+    notes.push('No call edges in this view: the overview draws calls, and files and modules are structure only.');
+  }
 
   return (
     <>

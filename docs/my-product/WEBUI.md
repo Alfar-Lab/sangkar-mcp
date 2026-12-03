@@ -128,7 +128,8 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
   pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
-  — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Clicking a node
+  — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
+  claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. Clicking a node
   selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a neighbour,
   recentres the graph on that node at eight times the fit zoom.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
