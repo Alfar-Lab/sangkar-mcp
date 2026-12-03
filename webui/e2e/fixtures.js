@@ -12,7 +12,10 @@ export const SANGKAR_BIN = process.env.SANGKAR_BIN || resolve(WEBUI_DIR, '../rus
 // Repos "a" and "b" share the basename "app" so identity must come from the root path.
 // Repo "c" is registered but never indexed, for the empty-index state.
 const SOURCES = {
-  a: { 'src/main.rs': 'fn run() {\n    helper();\n}\n\nfn helper() {}\n\nfn sink() {}\n' },
+  a: {
+    'src/main.rs': 'fn run() {\n    helper();\n}\n\nfn helper() {}\n\nfn sink() {}\n',
+    'src/extra.rs': 'fn spare() {}\n',
+  },
   b: { 'src/lib.rs': 'pub fn greet() {}\n' },
   c: { 'src/lib.rs': 'pub fn nothing() {}\n' },
 };

@@ -85,11 +85,13 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol,
   const [reloads, setReloads] = useState(0);
   const [query, setQuery] = useState('');
   const outlineRef = useRef(null);
+  const followed = useRef(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setFiles(FILES_EMPTY);
     setOutline(OUTLINE_IDLE);
+    followed.current = null;
     onGeneration?.(null);
     loadFiles(controller.signal);
     return () => {
@@ -171,13 +173,14 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol,
     loadOutline(file.path, controller.signal);
   }
 
-  // A selection made outside the Explorer (a graph node, a neighbour) opens its file so the Symbols
-  // pane shows the same node; a tree click already has that outline open, so this is a no-op.
-  const selectedFile = selected?.file ?? null;
+  // A selection made outside the Explorer (a graph node, a neighbour) opens its file once so the Symbols
+  // pane shows the same node. It follows each new selection object, not the outline, so browsing to another
+  // file afterwards is not forced back — a tree click already has that outline open, which is a no-op here.
   useEffect(() => {
-    if (!selectedFile || outline.file === selectedFile) return;
-    openFile({ path: selectedFile });
-  }, [selectedFile, outline.file]);
+    if (!selected || followed.current === selected) return;
+    followed.current = selected;
+    if (selected.file && selected.file !== outline.file) openFile({ path: selected.file });
+  }, [selected]);
 
   // Ids arrive as numbers from the tree and may be strings from a trace payload: compare as text.
   const selectedId = selected && outline.file === selected.file ? String(selected.id) : null;
