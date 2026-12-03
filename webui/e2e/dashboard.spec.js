@@ -123,6 +123,62 @@ test('tree: indexed files and symbols render for the project', async ({ page, da
   await assertClean(seen);
 });
 
+test('tree: automatically loads every file page and filters the full list', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const cursors = [];
+  await page.route(`**/projects/${a.id}/tree**`, route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.has('file')) return route.continue();
+    const after = query.get('after');
+    cursors.push(after);
+    const entries = after === 'page-2' ? [{ path: 'z-last/target.rs', language: 'rust' }]
+      : Array.from({ length: 100 }, (_, i) => ({ path: `src/file-${i}.rs`, language: 'rust' }));
+    return route.fulfill({ json: { entries, generation: 'test-gen', next: after ? null : 'page-2' } });
+  });
+  await openSangkar(page, daemon.origin, a);
+  const file = page.getByRole('button', { name: 'z-last/target.rs', exact: true });
+  await expect(file).toBeVisible();
+  expect(cursors).toEqual([null, 'page-2']);
+  await expect(page.getByRole('button', { name: 'Load more files' })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Filter indexed files' }).fill('target.rs');
+  await expect(file).toBeVisible();
+  await expect(page.getByText('1 of 101 indexed files shown.')).toBeVisible();
+});
+
+test('tree: file and symbol panes stay equal with independent scrolling', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  await page.route(`**/projects/${a.id}/tree**`, route => {
+    const isOutline = new URL(route.request().url()).searchParams.has('file');
+    const entries = isOutline
+      ? Array.from({ length: 60 }, (_, i) => ({ id: i + 1, qn: `src/main.rs::f${i}`, name: `f${i}`, kind: 'function', line: i + 1 }))
+      : [{ path: 'src/main.rs', language: 'rust' }, ...Array.from({ length: 59 }, (_, i) => ({ path: `src/page-${i}.rs`, language: 'rust' }))];
+    return route.fulfill({ json: { entries, generation: 'test-gen', next: null } });
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openSangkar(page, daemon.origin, a);
+  const explorer = page.getByRole('region', { name: 'Explorer', exact: true });
+  const symbols = page.getByRole('region', { name: /^Symbols/ });
+  const paneHeights = async () => [(await explorer.boundingBox()).height, (await symbols.boundingBox()).height];
+  const before = await paneHeights();
+  expect(Math.abs(before[0] - before[1])).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'src/main.rs', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Symbols in src/main.rs' })).toBeVisible();
+  const files = page.getByLabel('Indexed files', { exact: true });
+  const outline = page.getByLabel('Symbols', { exact: true });
+  for (const viewport of [{ width: 1600, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(outline.getByRole('button', { name: /f59/ })).toBeVisible();
+    const [fileHeight, symbolHeight] = await paneHeights();
+    expect(Math.abs(fileHeight - symbolHeight)).toBeLessThanOrEqual(1);
+    if (viewport.width === 1600) expect([fileHeight, symbolHeight]).toEqual(before);
+    expect(await files.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    expect(await outline.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+    await outline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    expect(await outline.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    expect(await files.evaluate(el => el.scrollTop)).toBe(0);
+  }
+});
+
 test('graph: one-hop relationships render, switch views, and navigate to a neighbor', async ({ page, daemon }) => {
   const seen = observe(page);
   await page.goto(`${daemon.origin}/`);
