@@ -1,10 +1,14 @@
 import { ArrowRight, List, Share2 } from 'lucide-preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import { GRAPH_DEPTH, graphState, symbolName, traceArguments } from '../helper.ts';
 
 const MAX_DRAWN = 10;
-const ROW_HEIGHT = 84;
+// The row geometry the map draws with, in px. Both values mirror the .relationship-body .graph-card
+// height and the .graph-branch gap in sangkar.css; the connectors and the row budget depend on them.
+const CARD_HEIGHT = 52;
+const ROW_GAP = 6;
+const ROW_HEIGHT = CARD_HEIGHT + ROW_GAP;
 const text = value => String(value ?? '');
 
 function GraphCard({ symbol, focused = false, onSelect }) {
@@ -55,18 +59,40 @@ function Connections({ count, incoming }) {
 }
 
 function Graph({ node, inbound, outbound, onSelect }) {
-  const left = inbound.slice(0, MAX_DRAWN);
-  const right = outbound.slice(0, MAX_DRAWN);
+  const mapRef = useRef(null);
+  const scrollRef = useRef(null);
+  const [capacity, setCapacity] = useState(MAX_DRAWN);
+
+  // The canvas is static, so the map draws only the rows that fit it and the rest move to the list.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const map = mapRef.current;
+    if (!scroll || !map) return;
+    const measure = () => {
+      const styles = getComputedStyle(map);
+      const padding = (parseFloat(styles.paddingTop) || 0) + (parseFloat(styles.paddingBottom) || 0);
+      const room = scroll.clientHeight - padding;
+      setCapacity(Math.max(1, Math.min(MAX_DRAWN, Math.floor((room + ROW_GAP) / ROW_HEIGHT))));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, []);
+
+  const left = inbound.slice(0, capacity);
+  const right = outbound.slice(0, capacity);
   const hidden = inbound.length + outbound.length - left.length - right.length;
 
   return (
     <div class="graph-canvas">
       <div class="graph-legend">
-        <span><i /> Incoming (1-hop)</span><span><i /> Focused symbol</span><span><i /> Outgoing (1-hop)</span>
+        <span><i /> Incoming</span><span><i /> Focused</span><span><i /> Outgoing</span>
         <span class="ml-auto">Select a neighbour to traverse</span>
       </div>
-      <div class="graph-scroll" tabIndex={0} aria-label="Relationship graph">
-        <div class="graph-map">
+      <div class="graph-scroll" ref={scrollRef} tabIndex={0} aria-label="Relationship graph">
+        <div class="graph-map" ref={mapRef}>
           <span role="img" class="sr-only" aria-label={inbound.length + ' incoming and ' + outbound.length + ' outgoing neighbours of ' + node.qn} />
           <Branch rows={left} incoming onSelect={onSelect} />
           <Connections count={left.length} incoming />
