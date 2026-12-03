@@ -212,6 +212,11 @@ fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
     assert_eq!(ego.incoming[0].weight, 3);
     assert_eq!(ego.outgoing[0].node.id, other);
     assert_eq!(ego.node.path, "src/demo.ts");
+    let layout = ego
+        .layout
+        .expect("the focused node carries its published layout");
+    assert_eq!((layout.x, layout.y), (x, y));
+    assert_eq!(layout.degree, 2);
     assert!(neighbors(&conn, i64::MAX).unwrap().is_none());
 }
 

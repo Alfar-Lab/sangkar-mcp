@@ -63,9 +63,17 @@ pub struct Neighbor {
     pub weight: i64,
 }
 
-#[derive(Debug)]
+/// The published position of one node, so a reader can centre the camera on it without a viewport hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeLayout {
+    pub x: f64,
+    pub y: f64,
+    pub degree: i64,
+}
+
 pub struct Neighbors {
     pub node: NodeRow,
+    pub layout: Option<NodeLayout>,
     pub incoming: Vec<Neighbor>,
     pub outgoing: Vec<Neighbor>,
     pub generation: Option<String>,
@@ -110,6 +118,7 @@ const OUTGOING: &str = concat!(
     " JOIN node n ON n.id = e.target JOIN file f ON f.id = n.file_id",
     " WHERE e.source = ?1 ORDER BY e.weight DESC, e.target"
 );
+const LAYOUT: &str = "SELECT x, y, degree FROM node_layouts WHERE id = ?1";
 
 pub fn viewport(
     conn: &Conn,
@@ -219,6 +228,17 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
         .optional()
         .map_err(|err| AppError::internal(format!("reading graph node: {err}")))?;
     let Some(node) = node else { return Ok(None) };
+    let layout = conn
+        .prepared("graph.neighbors.layout", |db| db.prepare_cached(LAYOUT))?
+        .query_row([id], |r| {
+            Ok(NodeLayout {
+                x: r.get(0)?,
+                y: r.get(1)?,
+                degree: r.get(2)?,
+            })
+        })
+        .optional()
+        .map_err(|err| AppError::internal(format!("reading graph node layout: {err}")))?;
     let read = |key, sql| {
         collect(
             conn.prepared(key, |db| db.prepare_cached(sql))?,
@@ -234,6 +254,7 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
     };
     Ok(Some(Neighbors {
         node,
+        layout,
         incoming: read("graph.neighbors.incoming", INCOMING)?,
         outgoing: read("graph.neighbors.outgoing", OUTGOING)?,
         generation,

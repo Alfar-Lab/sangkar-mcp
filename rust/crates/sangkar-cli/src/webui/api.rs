@@ -1019,11 +1019,11 @@ mod tests {
             json!({"id": "7"})
         );
         for path in [
-            format!("/api/graph/stats"),
+            "/api/graph/stats".to_string(),
             format!("/api/graph/viewport?{bounds}"),
             format!("/api/graph/stats?project_id={ID}&x=1"),
-            format!("/api/graph/stats?project_id=BAD"),
-            format!("/api/graph/node/7/neighbors"),
+            "/api/graph/stats?project_id=BAD".to_string(),
+            "/api/graph/node/7/neighbors".to_string(),
             format!("/api/graph/unknown?project_id={ID}"),
         ] {
             let status = fake.request("GET", &path, b"").status;

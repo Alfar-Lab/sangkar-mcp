@@ -61,7 +61,7 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
 | GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` (legacy) |
 | GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `weight` |
-| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and weighted incoming/outgoing calls with symbol metadata |
+| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol (with `x`, `y`, `degree` when it is in the layout) and weighted incoming/outgoing calls with symbol metadata |
 | GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
 | POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
 
@@ -124,8 +124,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
   height evenly and scroll independently.
 - **Project graph.** `ProjectGraph.jsx` fits its camera to `/graph/stats`, renders server-computed
-  coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan or use the zoom controls;
-  arrow keys move between nodes, while Enter or a click opens details without hiding the overview.
+  coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
+  pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
+  while Enter or a click opens details without hiding the overview. Choosing a symbol in the Explorer, or a
+  neighbour, recentres the graph on that node at eight times the fit zoom.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
   exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
   outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.

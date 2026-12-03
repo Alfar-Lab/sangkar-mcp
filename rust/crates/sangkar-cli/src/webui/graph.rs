@@ -86,8 +86,16 @@ fn stats_json(stats: &GraphStats) -> Value {
 }
 
 fn neighbors_json(found: &Neighbors) -> Value {
+    // The focused node carries its layout so the dashboard can centre the camera on a symbol chosen
+    // outside the canvas; neighbours have no position until a viewport returns them.
+    let mut node = symbol_json(&found.node);
+    if let Some(layout) = &found.layout {
+        node["x"] = json!(layout.x);
+        node["y"] = json!(layout.y);
+        node["degree"] = json!(layout.degree);
+    }
     json!({
-        "node": symbol_json(&found.node),
+        "node": node,
         "incoming": found.incoming.iter().map(neighbor_json).collect::<Vec<_>>(),
         "outgoing": found.outgoing.iter().map(neighbor_json).collect::<Vec<_>>(),
         "generation": found.generation,
