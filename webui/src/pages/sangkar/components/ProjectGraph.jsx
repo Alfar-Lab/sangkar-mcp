@@ -36,6 +36,13 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   const [viewport, setViewport] = useState({ nodes: null, edges: [], truncated: false, edgesTruncated: false, error: null });
   const [focus, setFocus] = useState(null);
   const [activeId, setActiveId] = useState(null);
+  // Mirrors activeId for the key handler: two arrow presses inside one render would otherwise both
+  // read the old id and land on the first node twice.
+  const activeRef = useRef(null);
+  const setActive = id => {
+    activeRef.current = id;
+    setActiveId(id);
+  };
   const [hover, setHover] = useState(false);
   const [panning, setPanning] = useState(false);
   const { width, height, ratio } = size;
@@ -252,19 +259,20 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      if (active) inspect(active);
+      const target = ordered.find(node => node.id === activeRef.current) ?? active;
+      if (target) inspect(target);
       return;
     }
     if (!ordered.length || (!(event.key in steps) && event.key !== 'Home' && event.key !== 'End')) return;
     event.preventDefault();
-    const current = ordered.findIndex(node => node.id === (activeId ?? focus?.id));
+    const current = ordered.findIndex(node => node.id === (activeRef.current ?? focus?.id));
     const last = ordered.length - 1;
     let index;
     if (event.key === 'Home') index = 0;
     else if (event.key === 'End') index = last;
     else index = current < 0 ? 0 : clamp(current + steps[event.key], 0, last);
     const node = ordered[index];
-    setActiveId(node.id);
+    setActive(node.id);
     const p = toScreen(view, width, height, node.x, node.y);
     if (p.x < 22 || p.x > width - 22 || p.y < 22 || p.y > height - 22) {
       setCamera({ zoom, cx: node.x, cy: node.y });
@@ -288,7 +296,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         role="application" aria-label="Project graph canvas" aria-describedby="project-graph-help" tabIndex={0}
         style={panning ? { cursor: 'grabbing' } : hover ? { cursor: 'pointer' } : undefined}
         onKeyDown={keydown}
-        onBlur={() => setActiveId(null)}
+        onBlur={() => setActive(null)}
         onPointerDown={event => {
           if (event.button !== 0) return;
           drag.current = { x: event.clientX, y: event.clientY, view, moved: false };
@@ -316,7 +324,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
           if (drag.current && !drag.current.moved) {
             const { left, top } = canvasRef.current.getBoundingClientRect();
             const hit = hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS);
-            setActiveId(null);
+            setActive(null);
             if (hit) inspect(hit);
           }
           drag.current = null;

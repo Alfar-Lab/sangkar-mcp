@@ -189,9 +189,14 @@ test('graph: project overview opens one-hop details by keyboard without hiding t
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toHaveCount(0);
   expect(seen.requests.filter(url => url.endsWith('/tools/trace'))).toEqual([]);
 
+  // Wait for the viewport payload and one painted frame, or the first arrow press lands on an empty
+  // node list and is swallowed.
+  await expect.poll(() => seen.requests.filter(url => url.includes('/graph/viewport')).length).toBeGreaterThan(0);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
   // With keyboard focus, arrows traverse circles in layout order and Enter opens the node.
   await canvas.focus();
-  for (let i = 0; i < 8 && !(await overview.getByText('function: src/main.rs::helper', { exact: true }).count()); i++) {
+  for (let i = 0; i < 4 && !(await overview.getByText('function: src/main.rs::helper', { exact: true }).count()); i++) {
     await canvas.press('ArrowRight');
   }
   await expect(overview.getByText('function: src/main.rs::helper', { exact: true })).toBeVisible();
