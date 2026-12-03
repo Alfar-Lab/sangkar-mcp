@@ -2,6 +2,7 @@ import { ArrowRight, List, LockKeyhole, Share2 } from 'lucide-preact';
 import { useEffect, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import { GRAPH_DEPTH, graphState, symbolName, traceArguments } from '../helper.ts';
+import ProjectGraph from './ProjectGraph.jsx';
 
 const MAX_DRAWN = 10;
 const ROW_HEIGHT = 84;
@@ -155,7 +156,6 @@ function GraphResult({ project, symbol, mode, onSelect, onImpact }) {
     return () => controller.abort();
   }, [project.id, query, path, attempt, cursor]);
 
-  if (!symbol) return <p class="graph-placeholder" role="status">Select a symbol in the Explorer to view its one-hop relationships.</p>;
   if (result.status === 'loading') {
     return <p role="status" class="text-sm text-muted">Loading relationships for {symbolName(symbol)}…</p>;
   }
@@ -241,23 +241,24 @@ function GraphResult({ project, symbol, mode, onSelect, onImpact }) {
   );
 }
 
-export default function SymbolGraph({ project, selectionKey, symbol, previous, mode, onMode, onSelect, onImpact, lockMessage, onDismissLock }) {
+export default function SymbolGraph({ project, revision, selectionKey, symbol, previous, mode, onMode, onSelect, onClear, onImpact, lockMessage, onDismissLock }) {
   return (
     <section aria-labelledby="symbol-graph-title" class="graph-panel">
       <div class="graph-toolbar">
         <h2 id="symbol-graph-title" class="sr-only">Relationships</h2>
         <div class="flex min-w-0 items-center gap-2 font-mono text-xs text-muted">
           {previous && <><button type="button" class="max-w-[40%] truncate hover:text-accent" onClick={() => onSelect(previous)}>{symbolName(previous)}</button><span aria-hidden="true">›</span></>}
-          <span class="truncate rounded bg-accent-soft px-2 py-1 text-accent">{symbol ? symbolName(symbol) : 'Relationships'}</span>
+          <span class="truncate rounded bg-accent-soft px-2 py-1 text-accent">{symbol ? symbolName(symbol) : 'Project overview'}</span>
         </div>
-        <div class="flex shrink-0 gap-1">
+        {symbol && <div class="flex flex-wrap gap-1">
+          <button type="button" class="dashboard-tab graph-view" onClick={onClear}>Clear focus</button>
           <button type="button" class="dashboard-tab graph-view" aria-pressed={mode === 'graph'} onClick={() => onMode('graph')}>
             <Share2 aria-hidden="true" class="size-3.5" /> 1-Hop Visual Graph
           </button>
           <button type="button" class="dashboard-tab graph-view" aria-pressed={mode === 'list'} onClick={() => onMode('list')}>
             <List aria-hidden="true" class="size-3.5" /> Structured List
           </button>
-        </div>
+        </div>}
       </div>
       <div class="graph-body">
         {lockMessage && (
@@ -267,7 +268,8 @@ export default function SymbolGraph({ project, selectionKey, symbol, previous, m
             <button type="button" class="dashboard-control px-2 text-xs" onClick={onDismissLock}>Dismiss</button>
           </div>
         )}
-        <GraphResult key={selectionKey} project={project} symbol={symbol} mode={mode} onSelect={onSelect} onImpact={onImpact} />
+        <ProjectGraph key={revision} project={project} selected={symbol} onSelect={onSelect} />
+        {symbol && <GraphResult key={selectionKey} project={project} symbol={symbol} mode={mode} onSelect={onSelect} onImpact={onImpact} />}
       </div>
     </section>
   );

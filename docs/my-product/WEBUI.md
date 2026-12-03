@@ -59,6 +59,7 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/tools` | `{"tools":[{"name","description","inputSchema"}]}` |
 | GET | `/webui/api/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
+| GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` |
 | POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
 
 Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `root`. Tool names are ASCII
@@ -76,6 +77,12 @@ The tree route takes `?file=<path>` to list one file's symbols; without it, it l
 or `..` segments. Query keys and values are percent-decoded once as UTF-8; `+` means space, so write a literal plus as `%2B`.
 Unknown or duplicate fields, empty keys or values, invalid encoding and control characters are rejected.
 
+The graph route accepts only `?after=<cursor>`. Pages carry indexed nodes (`id`, `kind`, `qn`, `name`,
+`file`) and resolved links (`src`, `dst` node IDs), including disconnected components. Pages list nodes
+first, then links, with up to 500 nodes and 2,000 links per response. The cursor is bound to the project,
+page phase and published generation; `next: null` marks the last page. Unresolved links have no
+destination node and are not drawn.
+
 ## Errors
 
 Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:170-188`).
@@ -87,7 +94,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 | 404 | `project_not_found` | Project ID is not in the current registry (`projects.rs:42-50`) |
 | 405 | `method_not_allowed` | Wrong method on an API route, checked before argument validation; `Allow` names the accepted method |
 | 409 | `not_indexed` | No published index for the project |
-| 409 | `stale_cursor` | Cursor belongs to another generation, project, or tree mode/path |
+| 409 | `stale_cursor` | Cursor belongs to another generation, project, route, or tree mode/path |
 | 413 | `body_too_large` | Body exceeds 64 KiB |
 | 500 | `internal` | Server could not produce a valid response |
 | 503 | `busy` | Admission bound reached; retry later |
@@ -107,9 +114,13 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
   height evenly and scroll independently.
-- **Symbol graph.** `SymbolGraph.jsx` makes one `trace` call with `query` set to the exact qualified name,
-  `path` set to the file, and `depth: 1`. The visual graph and structured list show incoming and outgoing
-  relationships; selecting a neighbor navigates to it. `not_indexed` shows "No published index for this project".
+- **Project graph.** `ProjectGraph.jsx` loads every `/graph` page for the selected project. The canvas
+  shows indexed nodes as circles colored and labeled by kind, plus their resolved links. Drag to pan or
+  use the zoom controls; labels appear at readable zoom. Arrow keys move between nodes; Enter or a click
+  opens details while keeping the overview visible. The graph does not invent kinds missing from the index.
+- **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
+  exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
+  outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.
 - **Tools.** The workbench lists the seven tools from `GET /tools`. "Analyze file impact" selects
   `impact` and pre-fills the focused symbol's file without running it. `index` asks for confirmation
   before the POST, and actual index-lock errors are shown in the workspace.

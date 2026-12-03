@@ -1,7 +1,5 @@
-//! The WebUI's paginated index tree: the indexed files, or one file's symbols, read from the
-//! published graph in keyset order. A continuation carries its own last key, and the core signed
-//! cursor authenticates every claim it makes, so a tampered token reads as `invalid_argument` while a
-//! genuine token for another project, mode, file or generation reads as `stale_cursor`.
+//! Keyset pages from the WebUI's published graph: indexed files, file symbols, and graph rows.
+//! Signed continuations bind the key to its project, mode and generation.
 
 #![allow(dead_code, reason = "the WebUI service is wired separately")]
 
@@ -14,8 +12,7 @@ use serde_json::{Value, json};
 use super::api::{ApiError, FileEntry, SymbolEntry, TREE_PAGE_SIZE};
 use crate::mcp::{Opened, opened};
 
-/// The core cursor's tool name. A namespace of its own, so a tool-pagination token never resumes a
-/// tree page.
+/// Shared snapshot cursor namespace, distinct from MCP tool pagination. Each mode has its own scope.
 const TREE_TOOL: &str = "webui.tree";
 /// `PATH_MAX` on Linux. A key that is a path is carried as its JSON form, which at most doubles the
 /// path's bytes for the escapes a path needs.
@@ -127,8 +124,97 @@ pub fn page(
     }))
 }
 
+const GRAPH_NODES: usize = 500;
+const GRAPH_EDGES: usize = 2_000;
+
+/// Pages list nodes first, then resolved edges. The lookahead row is the next inclusive key.
+pub fn graph_page(
+    config: &AppConfig,
+    project_id: &str,
+    after: Option<&str>,
+) -> Result<Value, ApiError> {
+    let (store, generation) = match opened(config) {
+        Opened::Ready { facts, store, .. } if !facts.generation.is_empty() => {
+            (store, facts.generation)
+        }
+        Opened::Ready { .. } | Opened::Absent(_) => return Err(ApiError::NotIndexed),
+        Opened::Refused { .. } => return Err(ApiError::Internal),
+    };
+    let node_scope = sha256_hex(b"webui.graph.nodes");
+    let edge_scope = sha256_hex(b"webui.graph.edges");
+    let (reading_nodes, start) = match after {
+        None => (true, i64::MIN),
+        Some(token) => {
+            let claims = verify(config, token)?;
+            if claims.project_id != project_id || claims.generation != generation {
+                return Err(ApiError::StaleCursor);
+            }
+            let reading_nodes = if claims.scope == node_scope {
+                true
+            } else if claims.scope == edge_scope {
+                false
+            } else {
+                return Err(ApiError::StaleCursor);
+            };
+            let key = claims
+                .key
+                .parse::<i64>()
+                .map_err(|_| ApiError::InvalidArgument)?;
+            (reading_nodes, key)
+        }
+    };
+    let reader = store.reader();
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let node_next = if reading_nodes {
+        let mut rows = reader
+            .graph_nodes_page(start, GRAPH_NODES + 1)
+            .map_err(|_| ApiError::Internal)?;
+        let next = (rows.len() > GRAPH_NODES).then(|| rows.pop().unwrap().id);
+        nodes = rows.into_iter().map(|row| json!({
+            "id": row.id, "kind": row.kind, "qn": row.qn, "name": row.name, "file": row.file,
+        })).collect();
+        next
+    } else {
+        None
+    };
+    let next = if let Some(key) = node_next {
+        Some(mint(
+            config,
+            project_id,
+            &node_scope,
+            &generation,
+            &key.to_string(),
+        )?)
+    } else {
+        let start = if reading_nodes { i64::MIN } else { start };
+        let mut rows = reader
+            .graph_edges_page(start, GRAPH_EDGES + 1)
+            .map_err(|_| ApiError::Internal)?;
+        let edge_next = (rows.len() > GRAPH_EDGES).then(|| rows.pop().unwrap().0);
+        edges = rows
+            .into_iter()
+            .map(|(_, src, dst)| json!({"src": src, "dst": dst}))
+            .collect();
+        edge_next
+            .map(|key| {
+                mint(
+                    config,
+                    project_id,
+                    &edge_scope,
+                    &generation,
+                    &key.to_string(),
+                )
+            })
+            .transpose()?
+    };
+    Ok(
+        json!({"project_id": project_id, "generation": generation, "nodes": nodes, "edges": edges, "next": next}),
+    )
+}
+
 /// What a continuation authenticates: the project it was minted for, the scope digest of its mode and
-/// file, the generation it reads and the last key it returned.
+/// file (when applicable), the generation it reads and the key where it resumes.
 struct Claims {
     project_id: String,
     scope: String,
@@ -412,6 +498,56 @@ mod tests {
             ))
             .unwrap();
         conn.close().unwrap();
+    }
+
+    #[test]
+    fn graph_pages_complete_one_generation_and_reject_wrong_scope() {
+        let fx = Fixture::new("overview");
+        let nodes: Vec<_> = (1..=(GRAPH_NODES + 1) as i64)
+            .map(|id| (id * 3, 1, None, format!("symbol_{id}")))
+            .collect();
+        write_graph(&fx.config, "g1", &paths(101), &nodes);
+        let conn = open_writer(fx.config.data_dir.join(DATABASE_FILE)).unwrap();
+        conn.connection().execute_batch(&format!(
+            "UPDATE node SET kind = 'file' WHERE id = 3;
+             WITH RECURSIVE counter(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM counter WHERE n < {})
+             INSERT INTO edge (id, src_id, dst_id, kind, tier, file_id, line)
+             SELECT n * 2, 3, 6, 'calls', 'exact', 1, n FROM counter;", GRAPH_EDGES + 1,
+        )).unwrap();
+        conn.close().unwrap();
+        let page = |after: Option<&str>| graph_page(&fx.config, &fx.project, after);
+        let first = page(None).unwrap();
+        assert_eq!(first["generation"], "g1");
+        assert_eq!(first["nodes"].as_array().unwrap().len(), GRAPH_NODES);
+        assert_eq!(
+            first["nodes"][0],
+            json!({"id":3,"kind":"file","qn":"symbol_1","name":"symbol_1","file":"src/f000.rs"})
+        );
+        assert_eq!(first["edges"], json!([]));
+        let node_token = first["next"].as_str().unwrap();
+        let second = page(Some(node_token)).unwrap();
+        assert_eq!(second["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(second["nodes"][0]["id"], (GRAPH_NODES + 1) * 3);
+        assert_eq!(second["edges"].as_array().unwrap().len(), GRAPH_EDGES);
+        let edge_token = second["next"].as_str().unwrap();
+        let last = page(Some(edge_token)).unwrap();
+        assert_eq!(last["nodes"], json!([]));
+        assert_eq!(last["edges"], json!([{"src": 3, "dst": 6}]));
+        assert!(last["next"].is_null());
+
+        assert_eq!(page(Some("tampered")), Err(ApiError::InvalidArgument));
+        assert_eq!(
+            page(Some(&fx.first_token(None))),
+            Err(ApiError::StaleCursor)
+        );
+        assert_eq!(fx.page(None, Some(node_token)), Err(ApiError::StaleCursor));
+        assert_eq!(
+            graph_page(&fx.config, &"1".repeat(64), Some(edge_token)),
+            Err(ApiError::StaleCursor)
+        );
+        roll_over(&fx.config, "g2");
+        assert_eq!(page(Some(node_token)), Err(ApiError::StaleCursor));
+        assert_eq!(page(Some(edge_token)), Err(ApiError::StaleCursor));
     }
 
     #[test]

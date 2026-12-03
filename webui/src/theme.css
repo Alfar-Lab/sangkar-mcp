@@ -18,4 +18,13 @@
   --color-danger: #f1a6a0;
   --color-danger-soft: #352523;
   --color-grid-dot: #2a392d;
+  --color-node-file: #a5b3bb;
+  --color-node-module: #82b8ef;
+  --color-node-class: #ebba72;
+  --color-node-function: #82c9a1;
+  --color-node-method: #6bd2d2;
+  --color-node-test: #c9a6eb;
+  --color-node-endpoint: #f1a6a0;
+  --color-node-other: #b8b6ab;
+  --color-node-edge: #576b5c;
 }

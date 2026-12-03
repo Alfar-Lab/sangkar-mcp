@@ -58,6 +58,10 @@ pub enum Route {
         project_id: ProjectId,
         query: TreeQuery,
     },
+    Graph {
+        project_id: ProjectId,
+        after: Option<String>,
+    },
     Tool {
         project_id: ProjectId,
         tool: String,
@@ -178,7 +182,7 @@ impl Response {
             ApiError::StaleCursor => (
                 409,
                 "stale_cursor",
-                "Cursor no longer matches this tree. Restart without after.",
+                "Cursor no longer matches this snapshot. Restart without after.",
             ),
             ApiError::BodyTooLarge => (413, "body_too_large", "Request body exceeds 64 KiB."),
             ApiError::Busy => (503, "busy", "WebUI service is busy. Retry later."),
@@ -314,6 +318,7 @@ pub trait Handler {
         since: Option<&str>,
     ) -> Result<Telemetry, ApiError>;
     fn tree(&mut self, project_id: &ProjectId, query: &TreeQuery) -> Result<TreePage, ApiError>;
+    fn graph(&mut self, project_id: &ProjectId, after: Option<&str>) -> Result<Value, ApiError>;
     fn tool(
         &mut self,
         project_id: &ProjectId,
@@ -332,6 +337,9 @@ pub fn route(request: Request<'_>, handler: &mut impl Handler) -> Response {
         Ok(Route::Tree { project_id, query }) => handler
             .tree(&project_id, &query)
             .map(|page| Response::tree(&project_id, &query.mode, page)),
+        Ok(Route::Graph { project_id, after }) => handler
+            .graph(&project_id, after.as_deref())
+            .map(|page| Response::json(200, page)),
         Ok(Route::Tool {
             project_id,
             tool,
@@ -392,6 +400,16 @@ pub fn parse_request(request: Request<'_>) -> Result<Route, ApiError> {
                 project_id,
                 query: TreeQuery { mode, after },
             })
+        }
+        ["projects", id, "graph"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            let after = match query_fields(query)?.as_slice() {
+                [] => None,
+                [(key, value)] if key == "after" => Some(value.clone()),
+                _ => return Err(invalid),
+            };
+            Ok(Route::Graph { project_id, after })
         }
         ["projects", id, "tools", tool] if !id.is_empty() && !tool.is_empty() => {
             require_request(&request, "POST")?;
@@ -591,6 +609,15 @@ mod tests {
             })
         }
 
+        fn graph(
+            &mut self,
+            project_id: &ProjectId,
+            after: Option<&str>,
+        ) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(json!({"project_id": project_id, "generation": "gen-1", "nodes": [], "edges": [], "next": after}))
+        }
+
         fn tool(
             &mut self,
             project_id: &ProjectId,
@@ -654,6 +681,29 @@ mod tests {
                 json!({"project_id": ID, "recording_enabled": false, "report": {"window": {"since": since}}})
             );
         }
+    }
+
+    #[test]
+    fn graph_route_accepts_only_get_and_one_after() {
+        let mut fake = Fake::default();
+        let path = format!("/webui/api/projects/{ID}/graph");
+        let first = fake.request("GET", &path, b"");
+        assert_eq!(first.status, 200);
+        assert_eq!(
+            first.body,
+            json!({"project_id": ID, "generation": "gen-1", "nodes": [], "edges": [], "next": null})
+        );
+        let next = fake.request("GET", &format!("{path}?after=a%2Bb"), b"");
+        assert_eq!(next.body["next"], "a+b");
+        for query in ["file=src/main.rs", "after=a&after=b", "after="] {
+            assert_eq!(
+                fake.request("GET", &format!("{path}?{query}"), b"").status,
+                400
+            );
+        }
+        let denied = fake.request("POST", &path, b"{}");
+        assert_eq!((denied.status, denied.allow), (405, Some("GET")));
+        assert_eq!(fake.calls, 2);
     }
 
     #[test]
