@@ -36,7 +36,7 @@ use sangkar_daemon::types::ReportAddress;
 use sangkar_tools::index::manifest::NAME as INDEX_TOOL;
 
 use super::WebUiApi;
-use super::api::{ApiError, MAX_BODY_BYTES, Response as ApiResponse};
+use super::api::{ApiError, GRAPH_ALIAS_PREFIX, MAX_BODY_BYTES, Response as ApiResponse};
 use super::assets::{self, Served};
 
 const API_PREFIX: &str = "/webui/api/";
@@ -215,7 +215,8 @@ async fn dispatch(State(shared): State<Arc<Shared>>, request: Request) -> Respon
     if single_header(&parts.headers, &HOST) != Some(shared.authority.as_str()) {
         return api_error(ApiError::InvalidArgument);
     }
-    if parts.uri.path().starts_with(API_PREFIX) {
+    let path = parts.uri.path();
+    if path.starts_with(API_PREFIX) || path.starts_with(GRAPH_ALIAS_PREFIX) {
         return api_request(&shared, parts, body).await;
     }
     static_request(&parts.method, parts.uri.path())

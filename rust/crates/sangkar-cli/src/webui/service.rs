@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 
 use super::api::{
     ApiError, FileEntry, Handler, Project, ProjectId, Request, Response, SymbolEntry, Telemetry,
-    ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery, route,
+    ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery, ViewportQuery, route,
 };
 use super::projects::{ProjectNotFound, list_projects, resolve_project};
-use super::{telemetry, tools, tree};
+use super::{graph, telemetry, tools, tree};
 
 pub struct WebUiApi {
     startup: AppConfig,
@@ -176,6 +176,25 @@ impl Handler for Service<'_> {
     fn graph(&mut self, project_id: &ProjectId, after: Option<&str>) -> Result<Value, ApiError> {
         let config = self.project(project_id)?;
         tree::graph_page(&config, project_id.as_str(), after)
+    }
+
+    fn graph_viewport(
+        &mut self,
+        project_id: &ProjectId,
+        query: &ViewportQuery,
+    ) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        graph::viewport(&config, query)
+    }
+
+    fn graph_stats(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        graph::stats(&config)
+    }
+
+    fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        graph::neighbors(&config, id)
     }
 
     fn tool(

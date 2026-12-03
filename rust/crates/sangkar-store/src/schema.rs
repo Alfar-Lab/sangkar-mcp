@@ -55,6 +55,8 @@ pub use crate::migrations::{META_REBUILD_REQUIRED, META_SCHEMA_VERSION};
 
 /// `meta.generation`: the id of the generation the read path serves.
 pub const META_GENERATION: &str = "generation";
+/// Generation with a completed visual projection, including empty graphs.
+pub const META_GRAPH_LAYOUT_GENERATION: &str = "graph_layout_generation";
 /// `meta.generation_seq`: the publish counter, fixed at publish.
 pub const META_GENERATION_SEQ: &str = "generation_seq";
 /// `meta.project_name`: display identity, recorded once at first index.

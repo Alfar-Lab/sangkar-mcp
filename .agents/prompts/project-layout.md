@@ -40,9 +40,10 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
 
 rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, migrations, publish
-  rust/crates/sangkar-store/src/schema.rs        the eleven table names and ten `meta` keys as constants
+  rust/crates/sangkar-store/src/schema.rs        base table names and `meta` keys as constants
   rust/crates/sangkar-store/migrations/0000_init.sql     drizzle-kit output from the deleted schema.ts
   rust/crates/sangkar-store/migrations/raw/0001_fts.sql  the FTS5 tables Drizzle could not model
+  rust/crates/sangkar-store/migrations/raw/0002_graph_layout.sql  weighted call projection, positions, and R-Tree
   rust/crates/sangkar-store/migrations/meta/    the drizzle-kit journal and snapshot behind 0000_init.sql
   rust/crates/sangkar-store/src/migrations.rs    both streams as `include_str!` + the ordered MIGRATIONS list
   rust/crates/sangkar-store/src/migrate.rs       one runner, one ledger, forward-only, schema_too_new

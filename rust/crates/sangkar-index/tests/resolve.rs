@@ -493,6 +493,7 @@ fn step_1_an_exact_qn_in_the_same_file_binds_at_extracted() {
             line: 10,
             local_name: String::new(),
             evidence: "call:self.paint".to_owned(),
+            occurrences: 1,
         }
     );
 }
@@ -648,6 +649,7 @@ fn an_import_binds_to_the_target_units_file_node_and_an_out_of_tree_module_does_
             line: 2,
             local_name: "normalise".to_owned(),
             evidence: "import:helpers".to_owned(),
+            occurrences: 1,
         }]
     );
     assert_eq!(
@@ -670,6 +672,7 @@ fn a_reference_binds_at_inferred_only_when_exactly_one_node_matches() {
             line: 17,
             local_name: String::new(),
             evidence: "assignment_rhs".to_owned(),
+            occurrences: 1,
         }]
     );
 }
@@ -843,6 +846,15 @@ fn a_duplicate_site_is_collapsed_on_the_edge_tables_unique_key() {
         .map(|edge| edge.line)
         .collect();
     assert_eq!(called, vec![6, 7]);
+    assert_eq!(
+        result
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == "calls")
+            .map(|edge| edge.occurrences)
+            .collect::<Vec<_>>(),
+        vec![2, 1]
+    );
     // One key per edge, and a key built the same way the pass builds it: equal counts is uniqueness.
     let keys: BTreeSet<String> = result
         .edges

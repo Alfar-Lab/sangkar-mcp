@@ -46,7 +46,7 @@ payload that moves on purpose moves its golden in the same commit.
 | site extraction: `calls` receivers, both inheritance kinds, `references`, sites with no name | `rust/crates/sangkar-index/tests/extract_sites.rs` |
 | binding: the tier order, the edges it refuses, the ambiguity it keeps | `rust/crates/sangkar-index/tests/resolve.rs` |
 | one file's rows, and every row a removal records | `rust/crates/sangkar-index/tests/persist_unit.rs` |
-| the whole-graph derivations: degrees, `tested_by`, `tested_depth`, the FTS delta, the generation row | `rust/crates/sangkar-index/tests/persist_finalize.rs` |
+| the whole-graph derivations: degrees, `tested_by`, `tested_depth`, the FTS delta, the generation row, weighted layout, and R-Tree viewport | `rust/crates/sangkar-index/tests/persist_finalize.rs` |
 | the worker's process contract: four exit codes, an untouched stdout, `meta` rows on failure | `rust/crates/sangkar-index/tests/worker.rs` |
 | the watch loop's timing, debounce and single-spawn rule | `rust/crates/sangkar-index/tests/watch.rs` |
 | the graph the writer produces, against the TypeScript indexer's census of the same corpus | `rust/crates/sangkar-index/tests/census.rs`, over `rust/tests/golden/census/polyglot.ts.json` and `rust/tests/golden/census/broken.ts.json` |

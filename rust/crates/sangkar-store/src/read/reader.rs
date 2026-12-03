@@ -270,6 +270,23 @@ impl SqliteReader {
         self.conn.statement_cache_stats()
     }
 
+    pub fn graph_viewport(
+        &self,
+        bounds: super::graph::Bounds,
+        limit: usize,
+        types: &[String],
+    ) -> Result<super::graph::Viewport, AppError> {
+        super::graph::viewport(&self.conn, bounds, limit, types)
+    }
+
+    pub fn graph_stats(&self) -> Result<super::graph::GraphStats, AppError> {
+        super::graph::stats(&self.conn)
+    }
+
+    pub fn graph_neighbors(&self, id: i64) -> Result<Option<super::graph::Neighbors>, AppError> {
+        super::graph::neighbors(&self.conn, id)
+    }
+
     /// `generation.seq` of the publish named `id`; `None` when no row carries it (a generation
     /// pruned between publishes, or a `meta` row written by another build).
     fn generation_seq(&self, id: &str) -> Result<Option<i64>, AppError> {

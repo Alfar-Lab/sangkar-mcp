@@ -159,41 +159,84 @@ export function groupTools(tools) {
 }
 
 export const GRAPH_KINDS = Object.freeze(['file', 'module', 'class', 'function', 'method', 'test', 'endpoint']);
-export const GRAPH_CELL = { width: 92, height: 66 };
+export const GRAPH_VIEWPORT_LIMIT = 2000;
+export const GRAPH_DEBOUNCE_MS = 150;
+export const GRAPH_MAX_ZOOM = 64;
+const FIT_PAD = 24;
+const VIEW_MARGIN = 0.2;
 
-// Stable, non-overlapping positions in file/ID order; no force simulation on the main thread.
-export function overviewLayout(nodes, edges) {
-  const ordered = [...nodes].sort((a, b) => a.file.localeCompare(b.file) || a.id - b.id);
-  const columns = Math.max(1, Math.ceil(Math.sqrt(ordered.length)));
-  const width = columns * GRAPH_CELL.width;
-  const height = Math.ceil(ordered.length / columns) * GRAPH_CELL.height;
-  const byId = new Map();
-  const byQn = new Map();
-  ordered.forEach((node, index) => {
-    byId.set(node.id, index);
-    byQn.set(node.qn, index);
-  });
-  const links = [];
-  const adjacent = new Map();
-  for (const { src, dst } of edges) {
-    const a = byId.get(src);
-    const b = byId.get(dst);
-    if (a === undefined || b === undefined) continue;
-    const link = [a, b];
-    links.push(link);
-    for (const index of a === b ? [a] : [a, b]) {
-      if (!adjacent.has(index)) adjacent.set(index, []);
-      adjacent.get(index).push(link);
-    }
-  }
-  return { nodes: ordered, edges: links, byQn, adjacent, columns, width, height };
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const isObject = value => value !== null && typeof value === 'object';
+
+// Shape checks for the canonical graph routes. A failed check is a contract violation, not a render state.
+export function isGraphStats(value) {
+  return isObject(value) && Number.isInteger(value.total_nodes) && Number.isInteger(value.total_edges)
+    && typeof value.generation === 'string'
+    && (value.bounds === null || (isObject(value.bounds) && ['min_x', 'max_x', 'min_y', 'max_y'].every(key => finite(value.bounds[key]))));
 }
 
-export function graphPoint(layout, index) {
+function isGraphNode(value) {
+  return isObject(value) && typeof value.id === 'string' && typeof value.kind === 'string'
+    && typeof value.qn === 'string' && finite(value.x) && finite(value.y);
+}
+
+export function isGraphViewport(value) {
+  return isObject(value) && typeof value.generation === 'string' && Array.isArray(value.nodes)
+    && value.nodes.every(isGraphNode) && Array.isArray(value.edges)
+    && value.edges.every(edge => isObject(edge) && typeof edge.source === 'string'
+      && typeof edge.target === 'string' && finite(edge.weight))
+    && typeof value.truncated === 'boolean' && typeof value.edges_truncated === 'boolean';
+}
+
+export function isGraphNeighbors(value) {
+  const symbol = node => isObject(node) && typeof node.id === 'string' && typeof node.qn === 'string';
+  const side = list => Array.isArray(list) && list.every(entry => isObject(entry) && symbol(entry.node) && finite(entry.weight));
+  return isObject(value) && typeof value.generation === 'string' && symbol(value.node)
+    && side(value.incoming) && side(value.outgoing);
+}
+
+// Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.
+// World coordinates never change within a generation, so only the camera moves.
+export function fitCamera(bounds, width, height) {
+  const spanX = Math.max(bounds.max_x - bounds.min_x, 1);
+  const spanY = Math.max(bounds.max_y - bounds.min_y, 1);
+  const zoom = Math.min((width - 2 * FIT_PAD) / spanX, (height - 2 * FIT_PAD) / spanY);
   return {
-    x: (index % layout.columns + 0.5) * GRAPH_CELL.width,
-    y: (Math.floor(index / layout.columns) + 0.5) * GRAPH_CELL.height - 6,
+    zoom: zoom > 0 ? zoom : 1,
+    cx: (bounds.min_x + bounds.max_x) / 2,
+    cy: (bounds.min_y + bounds.max_y) / 2,
   };
+}
+
+export function toScreen(view, width, height, x, y) {
+  return { x: width / 2 + (x - view.cx) * view.zoom, y: height / 2 + (y - view.cy) * view.zoom };
+}
+
+// World rectangle for the viewport request: the canvas plus a margin so small pans need no refetch.
+export function viewRect(view, width, height) {
+  const halfX = (width / 2 / view.zoom) * (1 + VIEW_MARGIN);
+  const halfY = (height / 2 / view.zoom) * (1 + VIEW_MARGIN);
+  return { min_x: view.cx - halfX, max_x: view.cx + halfX, min_y: view.cy - halfY, max_y: view.cy + halfY };
+}
+
+// Nearest node whose circle lies within `radius` screen px of the point, or null.
+export function hitNode(nodes, view, width, height, px, py, radius = 8) {
+  let best = null;
+  let bestDistance = radius;
+  for (const node of nodes) {
+    const p = toScreen(view, width, height, node.x, node.y);
+    const distance = Math.hypot(p.x - px, p.y - py);
+    if (distance <= bestDistance) {
+      best = node;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+// Parent-side symbol shape: SymbolGraph reads `file` and `line`.
+export function graphSymbol(node) {
+  return { ...node, file: node.path ?? '', line: node.start_line ?? null };
 }
 
 export const GRAPH_DEPTH = 1;

@@ -329,6 +329,7 @@ CREATE TABLE edge (
     line       INTEGER NOT NULL DEFAULT 0,
     local_name TEXT    NOT NULL DEFAULT '',   -- see note
     evidence   TEXT,               -- 'import:code_review_graph.graph' | 'same_file'
+    occurrences INTEGER NOT NULL DEFAULT 1 CHECK (occurrences > 0),
     UNIQUE (src_id, dst_id, kind, file_id, line, local_name)
 );
 ```
@@ -372,9 +373,21 @@ a caller". Computing one `INTEGER` at publish and reporting `tested_depth` in `i
 category of ambiguity — and `test_gaps` becomes `tested_depth IS NULL OR tested_depth > 2` rather than a
 graph walk.
 
-`reachable_count` is the only expensive derived value (a BFS from entry points over `calls`). It lives
+`reachable_count` is a derived value (a BFS from entry points over `calls`). It lives
 here because `summary(repo)` is a cold path that must not pay for a traversal, and because a publish
 already holds the graph in memory.
+
+#### Call-graph layout (schema v3)
+
+The indexer builds a separate visualization projection in the final publish transaction:
+
+- `graph_call_edges(source, target, weight)` has one directed row per pair, with `weight` equal to the sum of call occurrences. Site-level `edge` rows remain available to analysis tools.
+- `node_layouts(id, x, y, degree)` stores all indexed nodes, including isolates. Degree counts incoming plus outgoing projected links, not their weights. A self-call contributes twice.
+- `node_spatial_idx USING rtree(id, min_x, max_x, min_y, max_y)` indexes each position as a point. Viewport queries use overlap predicates, then check the stored coordinates for exact boundary comparisons.
+
+A deterministic Barnes–Hut force layout uses weighted attraction and fits positions into
+`0..10000`. The projection, positions, spatial index, and generation marker are published together.
+Existing indexes need reindexing once to populate the layout and recover same-line call multiplicity.
 
 ### 3.5 Search
 

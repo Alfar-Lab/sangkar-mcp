@@ -59,7 +59,10 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/tools` | `{"tools":[{"name","description","inputSchema"}]}` |
 | GET | `/webui/api/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
-| GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` |
+| GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` (legacy) |
+| GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `weight` |
+| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and weighted incoming/outgoing calls with symbol metadata |
+| GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
 | POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
 
 Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `root`. Tool names are ASCII
@@ -77,11 +80,17 @@ The tree route takes `?file=<path>` to list one file's symbols; without it, it l
 or `..` segments. Query keys and values are percent-decoded once as UTF-8; `+` means space, so write a literal plus as `%2B`.
 Unknown or duplicate fields, empty keys or values, invalid encoding and control characters are rejected.
 
-The graph route accepts only `?after=<cursor>`. Pages carry indexed nodes (`id`, `kind`, `qn`, `name`,
+The legacy `/graph` route accepts only `?after=<cursor>`. Pages carry indexed nodes (`id`, `kind`, `qn`, `name`,
 `file`) and resolved links (`src`, `dst` node IDs), including disconnected components. Pages list nodes
 first, then links, with up to 500 nodes and 2,000 links per response. The cursor is bound to the project,
 page phase and published generation; `next: null` marks the last page. Unresolved links have no
 destination node and are not drawn.
+
+`/graph/viewport` requires finite `min_x`, `max_x`, `min_y`, `max_y`, with each min ≤ max.
+It accepts comma-separated `types` and `limit` (default 2,000, maximum 5,000). Nodes sort by degree;
+at most 10,000 edges are returned, sorted by weight, and both endpoints must be in the response.
+The new endpoints include the graph generation. They are also available under `/api/graph/`
+with a required `project_id` query parameter. Reindex an existing project once to publish its layout.
 
 ## Errors
 
@@ -114,10 +123,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
   height evenly and scroll independently.
-- **Project graph.** `ProjectGraph.jsx` loads every `/graph` page for the selected project. The canvas
-  shows indexed nodes as circles colored and labeled by kind, plus their resolved links. Drag to pan or
-  use the zoom controls; labels appear at readable zoom. Arrow keys move between nodes; Enter or a click
-  opens details while keeping the overview visible. The graph does not invent kinds missing from the index.
+- **Project graph.** `ProjectGraph.jsx` fits its camera to `/graph/stats`, renders server-computed
+  coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan or use the zoom controls;
+  arrow keys move between nodes, while Enter or a click opens details without hiding the overview.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
   exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
   outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.

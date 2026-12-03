@@ -102,6 +102,8 @@ pub struct ResolvedEdge {
     pub line: u32,
     pub local_name: String,
     pub evidence: String,
+    /// Distinct call expressions can share one persisted call-site row.
+    pub occurrences: u32,
 }
 
 /// One site this pass could not bind, with the reason. `raw_target` is the name as written.
@@ -406,7 +408,7 @@ struct Sink<'a> {
     index: &'a SymbolIndex,
     edges: Vec<ResolvedEdge>,
     unresolved: Vec<UnresolvedBinding>,
-    seen: HashSet<String>,
+    seen: HashMap<String, usize>,
 }
 
 impl<'a> Sink<'a> {
@@ -415,7 +417,7 @@ impl<'a> Sink<'a> {
             index,
             edges: Vec::new(),
             unresolved: Vec::new(),
-            seen: HashSet::new(),
+            seen: HashMap::new(),
         }
     }
 
@@ -429,9 +431,13 @@ impl<'a> Sink<'a> {
             "{file}\u{0}{}\u{0}{}\u{0}{dst}\u{0}{}\u{0}{}",
             raw.kind, raw.src, raw.line, raw.local_name
         );
-        if !self.seen.insert(key) {
+        if let Some(&index) = self.seen.get(&key) {
+            if raw.kind == "calls" {
+                self.edges[index].occurrences += 1;
+            }
             return;
         }
+        self.seen.insert(key, self.edges.len());
         self.edges.push(ResolvedEdge {
             file: file.to_owned(),
             kind: raw.kind.clone(),
@@ -441,6 +447,7 @@ impl<'a> Sink<'a> {
             line: raw.line,
             local_name: raw.local_name.clone(),
             evidence: evidence_of(raw),
+            occurrences: 1,
         });
     }
 

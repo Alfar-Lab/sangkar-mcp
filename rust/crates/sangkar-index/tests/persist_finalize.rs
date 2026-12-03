@@ -143,6 +143,78 @@ fn add_node(conn: &Conn, file_id: i64, kind: &str, name: &str, qn: &str, is_test
         .expect("write the node row")
 }
 
+#[test]
+fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
+    use sangkar_store::read::graph::{Bounds, neighbors, stats, viewport};
+
+    let (_dir, path) = migrated("call-layout");
+    let conn = handle(&path);
+    let file = add_file(&conn, "src/demo.ts");
+    let caller = add_node(&conn, file, "function", "caller", "caller", false);
+    let callee = add_node(&conn, file, "function", "callee", "callee", false);
+    let other = add_node(&conn, file, "class", "other", "other", false);
+    add_edge(&conn, file, "calls", caller, callee, 1);
+    add_edge(&conn, file, "calls", caller, callee, 2);
+    conn.connection()
+        .execute("UPDATE edge SET occurrences = 2 WHERE line = 1", [])
+        .unwrap();
+    add_edge(&conn, file, "calls", callee, other, 3);
+    add_edge(&conn, file, "references", other, caller, 4);
+    drop(conn);
+
+    publish(&path, &input("layout-generation", "full"));
+    let conn = handle(&path);
+    let stats = stats(&conn).unwrap();
+    assert_eq!((stats.total_nodes, stats.total_edges), (3, 2));
+    assert_eq!(stats.generation.as_deref(), Some("layout-generation"));
+    let bounds = stats.bounds.unwrap();
+    let all = viewport(&conn, bounds, 10, &[]).unwrap();
+    assert_eq!(all.nodes[0].id, callee.to_string());
+    assert_eq!(all.nodes[0].degree, 2);
+    assert_eq!(all.edges[0].weight, 3);
+    let (x, y) = (all.nodes[0].x, all.nodes[0].y);
+    let point = viewport(
+        &conn,
+        Bounds {
+            min_x: x,
+            max_x: x,
+            min_y: y,
+            max_y: y,
+        },
+        10,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(point.nodes.len(), 1);
+    assert_eq!(point.nodes[0].id, callee.to_string());
+    assert!(point.edges.is_empty());
+    let outside = viewport(
+        &conn,
+        Bounds {
+            min_x: -2.0,
+            max_x: -1.0,
+            min_y: -2.0,
+            max_y: -1.0,
+        },
+        10,
+        &[],
+    )
+    .unwrap();
+    assert!(outside.nodes.is_empty());
+    let filtered = viewport(&conn, bounds, 10, &["function".to_owned()]).unwrap();
+    assert_eq!((filtered.nodes.len(), filtered.edges.len()), (2, 1));
+    let capped = viewport(&conn, bounds, 1, &[]).unwrap();
+    assert!(capped.truncated);
+    assert_eq!(capped.nodes[0].id, callee.to_string());
+    assert!(capped.edges.is_empty());
+    let ego = neighbors(&conn, callee).unwrap().unwrap();
+    assert_eq!(ego.incoming[0].node.id, caller);
+    assert_eq!(ego.incoming[0].weight, 3);
+    assert_eq!(ego.outgoing[0].node.id, other);
+    assert_eq!(ego.node.path, "src/demo.ts");
+    assert!(neighbors(&conn, i64::MAX).unwrap().is_none());
+}
+
 fn add_edge(conn: &Conn, file_id: i64, kind: &str, src: i64, dst: i64, line: i64) {
     conn.connection()
         .execute(

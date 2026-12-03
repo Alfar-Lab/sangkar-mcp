@@ -277,6 +277,7 @@ fn edge(file: &str, kind: &str, src: &str, dst: &str, line: u32) -> ResolvedEdge
         line,
         local_name: String::new(),
         evidence: kind.to_owned(),
+        occurrences: 1,
     }
 }
 
