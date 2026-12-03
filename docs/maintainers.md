@@ -11,7 +11,7 @@ release tarball, and `agent/install.sh` installs the Agent Skills skill. This pa
 ## Cutting a release
 
 The procedure is `.agents/skills/build-n-deploy/SKILL.md`: the SemVer standard, the version string in
-`rust/Cargo.toml`, the README sync, the tag, and the GitHub Release. Follow that rather than
+`rust/Cargo.toml`, the README sync, the `CHANGELOG.md` entry, the tag, and the GitHub Release. Follow that rather than
 re-deriving it here.
 
 The tag is `v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION]` — `v0.7.0-beta.2`, or `v0.7.0` once the suffix

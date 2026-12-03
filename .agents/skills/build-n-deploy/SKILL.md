@@ -1,6 +1,6 @@
 ---
 name: build-n-deploy
-description: "Cut a sangkar-mcp release from version choice to deployment: pick the SemVer bump under the house standard, set the version in rust/Cargo.toml, refresh rust/Cargo.lock with cargo, sync README.md with what shipped, run the preflight, commit, tag v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION], push, and let the release workflow attach the tarball and SHA256SUMS to the GitHub Release. Use when asked to release, deploy, bump a version, cut a tag, sync or refresh the README before a release, write release notes, deploy to GitHub, or verify an installed sangkar-mcp release."
+description: "Cut a sangkar-mcp release from version choice to deployment: pick the SemVer bump under the house standard, set the version in rust/Cargo.toml, refresh rust/Cargo.lock with cargo, sync README.md and write the release entry in CHANGELOG.md, run the preflight, commit, tag v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION], push, and let the release workflow attach the tarball and SHA256SUMS to the GitHub Release. Use when asked to release, deploy, bump a version, cut a tag, sync or refresh the README before a release, write release notes, deploy to GitHub, or verify an installed sangkar-mcp release."
 license: MIT
 compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml), Node 22 with npm (`webui/package.json` engines `>=22.12.0`) to build the dashboard the binary embeds, git, a `gh` CLI logged in to Alfar-Lab/sangkar-mcp, and the tools the release image carries — strip, objdump, tar, sha256sum. No registry login and no OTP: nothing here publishes.
 ---
@@ -8,8 +8,8 @@ compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml)
 # build-n-deploy
 
 One release is seven moves in this order: choose the number, set the version in `rust/Cargo.toml` and
-refresh `rust/Cargo.lock`, sync `README.md` with what shipped, prove the tree with the preflight, commit,
-tag and push, then watch the workflow build and publish the GitHub Release. Every one of them runs here.
+refresh `rust/Cargo.lock`, sync `README.md` and write the release entry in `CHANGELOG.md`, prove the tree
+with the preflight, commit, tag and push, then watch the workflow build and publish the GitHub Release. Every one of them runs here.
 The build that ships is `.github/workflows/release.yml`'s; a `workflow_dispatch` run of that same workflow
 is the rehearsal. Nothing is published to a package registry any more: a release is a Git tag, a GitHub
 Release, and two assets — the tarball and `SHA256SUMS` — that `install.sh` downloads and verifies.
@@ -96,7 +96,9 @@ grep -rn '0\.6\.0-beta\.1' --include='*.toml' --include='*.rs' rust/   # fixture
 The third grep prints the telemetry fixtures that hardcode a `server_version`, and the preflight in step 5
 is what tells you one was missed.
 
-## 4. Sync `README.md` with what shipped
+## 4. Sync `README.md` and write `CHANGELOG.md`
+
+### Sync the README
 
 `README.md` is the user contract this tag ships, so the tag must carry one that already describes it.
 Correct the README *before* the release commit: a reader who clones the tag, or lands on the GitHub
@@ -152,6 +154,15 @@ Commit the result as its own change, `docs(readme): <what was stale>`, before th
 README edit folded into `chore(release)` hides it from anyone reading the log. If the behaviour a
 `docs/my-product/*.md` file specifies moved too, that doc moves in the change commit that moved it,
 under the same `.agents/prompts/rules.md` rule.
+
+### Write the changelog
+
+Before preflight, add the new release at the top of the root `CHANGELOG.md` using the existing
+`## [<version>] — YYYY-MM-DD` format. Match the manifest version (including any prerelease suffix,
+without `v`) and add a reference link to the corresponding GitHub Release tag (`v<version>`).
+Use the log and diff since the last tag to write concise bullets about what users will notice, not
+paste commit subjects. Flag breaking changes and link to migration instructions when applicable.
+Review the entry with `git diff HEAD -- CHANGELOG.md` before committing.
 
 ## 5. Preflight
 
@@ -210,8 +221,8 @@ Three commits, in this order, on `main`:
 1. the change itself — `fix(scope): …`, `feat(scope): …`, `!` when behaviour or the repo structure
    breaks;
 2. `docs(readme): <what was stale>` — step 4, when anything was;
-3. `chore(release): prepare <version>` — the manifest version and the lockfile cargo refreshed from it,
-   nothing else.
+3. `chore(release): prepare <version>` — the manifest version, the lockfile cargo refreshed from it,
+   and the new `CHANGELOG.md` entry, nothing else.
 
 The tree must be clean before tagging: the tag has to describe exactly the code the preflight proved.
 
@@ -312,7 +323,7 @@ line that was true when it was cut; `main` carries the one that is true now.
 - Delete, move or reuse a tag, or republish a spent tag number. A defective release ships as the next
   number — the next iteration while a pre-release, the next `PATCH` once stable. Editing a GitHub
   Release body with `gh release edit` is fine; deleting the tag is not.
-- Tag a dirty tree, or tag before the preflight is green.
+- Tag a dirty tree, tag before the preflight is green, or tag without a matching `CHANGELOG.md` entry.
 - Tag a release whose `## Install` still names the previous version, or whose verb and tool list
   disagrees with `--help`. That is step 4, and it is not optional.
 - Tag a version the lockfile disagrees with: `--locked` fails the build, and a hand-edited
