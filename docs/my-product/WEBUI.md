@@ -139,9 +139,11 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   looking broken.
   Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
   neighbour, recentres the graph on that node at eight times the fit zoom — including the symbol already focused.
-- **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
-  exact qualified name, file path, and `depth: 1`. The visual graph and structured list show incoming and
-  outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.
+- **One-hop detail.** `RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
+  the exact qualified name, file path, and `depth: 1`. It sits at the bottom of the right column, under the
+  workbench, and holds a static half of that column's height (a 30 rem block once the columns stack); the
+  workbench scrolls in the other half. The visual graph and structured list show incoming and outgoing
+  relationships; selecting a neighbor navigates to it. Clear focus returns to the overview.
 - **Tools.** The workbench lists the seven tools from `GET /tools`. "Analyze file impact" selects
   `impact` and pre-fills the focused symbol's file without running it. `index` asks for confirmation
   before the POST, and actual index-lock errors are shown in the workspace. The Output block's

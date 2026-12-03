@@ -3,6 +3,56 @@
   min-height: calc(100dvh - 3.5rem);
 }
 
+/* The right column stacks the workbench over the one-hop detail. */
+[data-slot='right-panel'] {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.relationship-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 30rem;
+  flex-direction: column;
+  border-block-start: 1px solid var(--color-border);
+}
+
+.relationship-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-block-end: 1px solid var(--color-border);
+}
+
+.relationship-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.625rem;
+  overflow: auto;
+  padding: 0.75rem;
+}
+
+.relationship-body .graph-canvas {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.relationship-body .graph-placeholder {
+  min-height: 0;
+}
+
+.relationship-body .graph-scroll {
+  overflow: auto;
+}
+
 @media (min-width: 64rem) {
   .sangkar-workspace {
     grid-template-columns: minmax(12rem, 21%) minmax(0, 1fr);
@@ -12,7 +62,7 @@
     border-inline-start: 1px solid var(--color-border);
   }
 
-  .sangkar-workspace > [data-slot='tool-console'] {
+  .sangkar-workspace > [data-slot='right-panel'] {
     grid-column: 1 / -1;
   }
 }
@@ -45,9 +95,22 @@
     overflow: auto;
   }
 
-  .sangkar-workspace > [data-slot='tool-console'] {
+  .sangkar-workspace > [data-slot='right-panel'] {
     grid-column: auto;
+    overflow: hidden;
     border-inline-start: 1px solid var(--color-border);
+  }
+
+  .sangkar-workspace > [data-slot='right-panel'] > [data-slot='tool-console'] {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  /* The one-hop detail holds a static half of the column; the workbench scrolls in the other half. */
+  .relationship-panel {
+    flex: 0 0 50%;
+    height: 50%;
   }
 }
 
@@ -143,11 +206,6 @@
   flex: 1 0 auto;
 }
 
-.project-graph-focused {
-  min-height: 0;
-  flex: none;
-}
-
 .project-graph-canvas {
   display: block;
   width: 100%;
@@ -159,7 +217,6 @@
 }
 
 .project-graph-canvas:active { cursor: grabbing; }
-.project-graph-focused .project-graph-canvas { height: clamp(10rem, 26dvh, 22rem); }
 
 .project-graph-legend,
 .project-graph-footer {
