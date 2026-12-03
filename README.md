@@ -5,7 +5,8 @@ same seven tools from a shell. It indexes the tree into a SQLite database and an
 what state the graph is in, what is connected to a symbol, what a change reaches, and what the index
 could not cover. Each call answers from one repository — `repo`, a registered path or basename,
 selects it; omitting the argument takes the working directory's repository, or the only registered
-one.
+one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph, a
+tool console with JSON and TOON output, and live telemetry.
 
 ## Installation & Requirements
 
@@ -13,7 +14,7 @@ one.
 
 - **Linux x64 with glibc 2.35 or newer** — the floor is Debian 12, Ubuntu 22.04+ and Fedora 36+.
   `sangkar` is one native binary: no Node, no Bun, no JavaScript engine, no interpreter on `PATH`, and
-  no dependency tree to install before indexing. The server, the indexer, the daemon and the report are
+  no dependency tree to install before indexing. The server, indexer, daemon and dashboard ship in
   that binary.
 - **macOS and Windows have no native build.** Both stay on the last TypeScript release,
   `sangkar-mcp@0.6.0-beta.1` — still on the registry, unmaintained. The installer refuses every other
@@ -35,7 +36,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.9.0-beta.1` and `--version 0.9.0-beta.1` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.10.0-beta.1` and `--version 0.10.0-beta.1` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
@@ -59,26 +60,28 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.9.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
-`[workspace.package]`, and the binary reports it from the crate version. Pin a release through the
-installer's `--version` flag; the CLI itself has five verbs and no flag that prints a version.
+`0.10.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
+installer's `--version` flag; the CLI has no flag that prints a version.
 
 **macOS and Windows** install `sangkar-mcp@0.6.0-beta.1` from the registry: the last TypeScript build,
 unmaintained, kept because those platforms have no native one. It needs Bun.
 
 ### From a checkout
 
+From the repository root, build the dashboard with Node 22.12+ and npm before embedding it:
+
 ```sh
+npm --prefix webui ci
+npm --prefix webui run build
 cd rust
-cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu
 ./target/x86_64-unknown-linux-gnu/release/sangkar status --repo-root /path/to/repo
 ```
 
-The workspace pins its toolchain in `rust/rust-toolchain.toml`, and
-`cargo build --release --locked -p sangkar-cli --target x86_64-unknown-linux-gnu` inside `rust/` is the
-maintained local-build path. The release workflow runs that same build, strips the result and attaches
-it, so a local binary is for testing and not for publishing: it carries this machine's glibc, not the
-2.35 floor.
+The workspace pins Rust in `rust/rust-toolchain.toml`. Omit `--features webui-assets` for a Rust-only
+build without the dashboard. The release workflow builds on Ubuntu 22.04 to enforce the glibc 2.35
+floor; a binary built on a newer system may require a newer glibc.
 
 ### First index
 
