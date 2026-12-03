@@ -173,6 +173,11 @@ impl Handler for Service<'_> {
         })
     }
 
+    fn graph(&mut self, project_id: &ProjectId, after: Option<&str>) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        tree::graph_page(&config, project_id.as_str(), after)
+    }
+
     fn tool(
         &mut self,
         project_id: &ProjectId,

@@ -158,6 +158,44 @@ export function groupTools(tools) {
   return [...groups].filter(([, items]) => items.length > 0).map(([label, items]) => ({ label, tools: items }));
 }
 
+export const GRAPH_KINDS = Object.freeze(['file', 'module', 'class', 'function', 'method', 'test', 'endpoint']);
+export const GRAPH_CELL = { width: 92, height: 66 };
+
+// Stable, non-overlapping positions in file/ID order; no force simulation on the main thread.
+export function overviewLayout(nodes, edges) {
+  const ordered = [...nodes].sort((a, b) => a.file.localeCompare(b.file) || a.id - b.id);
+  const columns = Math.max(1, Math.ceil(Math.sqrt(ordered.length)));
+  const width = columns * GRAPH_CELL.width;
+  const height = Math.ceil(ordered.length / columns) * GRAPH_CELL.height;
+  const byId = new Map();
+  const byQn = new Map();
+  ordered.forEach((node, index) => {
+    byId.set(node.id, index);
+    byQn.set(node.qn, index);
+  });
+  const links = [];
+  const adjacent = new Map();
+  for (const { src, dst } of edges) {
+    const a = byId.get(src);
+    const b = byId.get(dst);
+    if (a === undefined || b === undefined) continue;
+    const link = [a, b];
+    links.push(link);
+    for (const index of a === b ? [a] : [a, b]) {
+      if (!adjacent.has(index)) adjacent.set(index, []);
+      adjacent.get(index).push(link);
+    }
+  }
+  return { nodes: ordered, edges: links, byQn, adjacent, columns, width, height };
+}
+
+export function graphPoint(layout, index) {
+  return {
+    x: (index % layout.columns + 0.5) * GRAPH_CELL.width,
+    y: (Math.floor(index / layout.columns) + 0.5) * GRAPH_CELL.height - 6,
+  };
+}
+
 export const GRAPH_DEPTH = 1;
 
 // Exact qualified name selects the symbol; the file becomes a repo-relative prefix filter.

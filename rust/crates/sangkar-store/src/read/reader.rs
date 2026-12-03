@@ -717,7 +717,59 @@ impl GraphReader for SqliteReader {
     }
 }
 
+/// Compact projection for the WebUI's project graph.
+#[derive(Debug)]
+pub struct GraphNodeRow {
+    pub id: i64,
+    pub kind: String,
+    pub qn: String,
+    pub name: String,
+    pub file: String,
+}
+
 impl SqliteReader {
+    /// Indexed nodes, starting at the given ID (inclusive).
+    pub fn graph_nodes_page(
+        &self,
+        start: i64,
+        limit: usize,
+    ) -> Result<Vec<GraphNodeRow>, AppError> {
+        const KEY: &str = "graph nodes page";
+        collect(
+            self.conn.prepared(KEY, |conn| conn.prepare_cached(
+                "SELECT n.id, n.kind, n.qn, n.name, f.path FROM node n JOIN file f ON f.id = n.file_id                  WHERE n.id >= ?1 ORDER BY n.id LIMIT ?2",
+            ))?,
+            params![start, limit_param(limit)],
+            KEY,
+            |row| Ok(GraphNodeRow {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                qn: row.get(2)?,
+                name: row.get(3)?,
+                file: row.get(4)?,
+            }),
+        )
+    }
+
+    /// Resolved links as (edge ID, source node ID, target node ID), starting at the given edge ID.
+    pub fn graph_edges_page(
+        &self,
+        start: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, i64, i64)>, AppError> {
+        const KEY: &str = "graph edges page";
+        collect(
+            self.conn.prepared(KEY, |conn| {
+                conn.prepare_cached(
+                    "SELECT id, src_id, dst_id FROM edge WHERE id >= ?1 ORDER BY id LIMIT ?2",
+                )
+            })?,
+            params![start, limit_param(limit)],
+            KEY,
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+    }
+
     /// Indexed files in path order, strictly after the stored path in `after` if present.
     /// Pass the page size plus one as `limit` to detect another page.
     pub fn paths_page(

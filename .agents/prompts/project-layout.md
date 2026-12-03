@@ -109,7 +109,7 @@ rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that na
   rust/crates/sangkar-cli/src/index_gate.rs      whether an `index` run may start, and the question it asks
   rust/crates/sangkar-cli/src/store_lifecycle.rs what the handle opened, and when a newer generation landed
   rust/crates/sangkar-cli/src/webui/mod.rs        API router and standalone service; project registry,
-                                                 telemetry snapshots, index tree pages and tool calls
+                                                 telemetry snapshots, tree and project graph pages, tool calls
   rust/crates/sangkar-cli/src/webui/server.rs     the loopback HTTP transport: static dashboard and /webui/api, one origin
   rust/crates/sangkar-cli/src/webui/assets.rs     serves the build.rs manifest; unavailable (503) without webui-assets
 
@@ -125,7 +125,7 @@ install.sh                          verified release install plus systemd user s
 scripts/test-install.sh             installer checks with a local release and simulated user manager
 scripts/parity/                     the TypeScript harness that captured the goldens — it cannot run now
 webui/                              Preact/Vite frontend: project picker, telemetry, index tree,
-                                    symbol graph and tool console; uses relative `/webui/api` paths.
+                                    whole-project graph, one-hop details, and tool console; uses relative `/webui/api` paths.
                                     `npm --prefix webui run build` writes `dist/`, which
                                     `rust/crates/sangkar-cli/build.rs` embeds under `webui-assets`
 webui/src/theme.css                 central semantic color tokens; consumed by shared and page styles

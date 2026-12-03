@@ -56,6 +56,7 @@ export default function Sangkar({ project, onGraphInfo }) {
         onGeneration={setGeneration}
       />
       <SymbolGraph
+        revision={revision}
         selectionKey={selection?.seq ?? 0}
         project={project}
         mode={mode}
@@ -65,6 +66,7 @@ export default function Sangkar({ project, onGraphInfo }) {
         symbol={selection?.symbol}
         previous={selection?.previous}
         onSelect={handleSelect}
+        onClear={() => setSelection(null)}
         onImpact={symbol => setRequestedTool(prev => ({ name: 'impact', symbol, seq: (prev?.seq ?? 0) + 1 }))}
       />
       <div data-slot="tool-console" class="min-w-0">

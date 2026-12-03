@@ -179,6 +179,75 @@ test('tree: file and symbol panes stay equal with independent scrolling', async 
   }
 });
 
+test('graph: project overview opens one-hop details by keyboard without hiding the overview', async ({ page, daemon }) => {
+  const seen = observe(page);
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  await expect(overview.getByText(/^[1-9]\d* nodes · [1-9]\d* edges$/)).toBeVisible();
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toHaveCount(0);
+  expect(seen.requests.filter(url => url.endsWith('/tools/trace'))).toEqual([]);
+
+  // With keyboard focus, arrows traverse circles in layout order and Enter opens the node.
+  await canvas.focus();
+  for (let i = 0; i < 8 && !(await overview.getByText('function: src/main.rs::helper', { exact: true }).count()); i++) {
+    await canvas.press('ArrowRight');
+  }
+  await expect(overview.getByText('function: src/main.rs::helper', { exact: true })).toBeVisible();
+  await canvas.press('Enter');
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open src/main.rs::run', exact: true })).toBeVisible();
+  await expect(canvas).toBeVisible();
+  await page.getByRole('button', { name: 'Clear focus', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toHaveCount(0);
+  await expect(canvas).toBeVisible();
+  await assertClean(seen);
+});
+
+test('graph: overview follows all pages and a file circle opens file details', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const generation = 'test-generation';
+  const cursors = [];
+  await page.route(`**/projects/${a.id}/graph**`, route => {
+    const after = new URL(route.request().url()).searchParams.get('after');
+    cursors.push(after);
+    const first = { id: 1, kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', file: 'src/main.rs' };
+    const last = { id: 2, kind: 'function', name: 'helper', qn: MAIN_QN, file: 'src/main.rs' };
+    return route.fulfill({ json: after
+      ? { generation, nodes: [last], edges: [{ src: 1, dst: 2 }], next: null }
+      : { generation, nodes: [first], edges: [], next: 'page-2' } });
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  // Both circles occupy one row. The first is left of center, 6 layout units above its label.
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width / 2 - 46, y: height / 2 - 6 } });
+  await expect(page.getByRole('heading', { name: 'main.rs', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Project graph' })).toBeVisible();
+  expect(cursors).toEqual([null, 'page-2']);
+});
+
+test('graph: stale overview cursor discards earlier nodes and restarts once', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const cursors = [];
+  await page.route(`**/projects/${a.id}/graph**`, route => {
+    const after = new URL(route.request().url()).searchParams.get('after');
+    cursors.push(after);
+    if (after) return route.fulfill({ status: 409, json: { error: { code: 'stale_cursor', message: 'Graph changed' } } });
+    const node = { id: 1, kind: 'function', name: 'helper', qn: MAIN_QN, file: 'src/main.rs' };
+    if (cursors.length === 1) {
+      return route.fulfill({ json: { generation: 'old', nodes: [node], edges: [], next: 'stale-page' } });
+    }
+    return route.fulfill({ json: { generation: 'new', nodes: [node], edges: [], next: null } });
+  });
+  await openSangkar(page, daemon.origin, a);
+  await expect(page.getByRole('region', { name: 'Project graph' }).getByText('1 nodes · 0 edges')).toBeVisible();
+  expect(cursors).toEqual([null, 'stale-page', null]);
+});
+
 test('graph: one-hop relationships render, switch views, and navigate to a neighbor', async ({ page, daemon }) => {
   const seen = observe(page);
   await page.goto(`${daemon.origin}/`);
