@@ -627,8 +627,15 @@ fn accept_until(listener: &TcpListener, stop: &AtomicBool) {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut request = [0_u8; 1024];
-                let _ = stream.read(&mut request);
+                // TCP may split one request across reads. Drain the headers before closing.
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                while let Ok(n @ 1..) = stream.read(&mut chunk) {
+                    request.extend_from_slice(&chunk[..n]);
+                    if request.ends_with(b"\r\n\r\n") || request.len() >= 1024 {
+                        break;
+                    }
+                }
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{DOUBLE_BODY}",
