@@ -63,21 +63,35 @@
 }
 
 /* The panel is too narrow for the wide layout's traverse hint. */
-.relationship-body .graph-legend > span:last-child { display: none; }
-
 .relationship-body .graph-scroll {
+  position: relative;
   min-height: 0;
+  cursor: grab;
   overflow: hidden;
 }
 
+/* The map is the world the camera moves; it is laid out at the viewport's width and transformed. */
 .relationship-body .graph-map {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
   min-width: 0;
-  height: 100%;
-  min-height: 0;
-  align-items: stretch;
-  overflow: hidden;
   padding: 0.875rem 0 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.relationship-body .graph-zoom {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+  background: var(--color-panel);
 }
 
 .relationship-body .graph-branch {

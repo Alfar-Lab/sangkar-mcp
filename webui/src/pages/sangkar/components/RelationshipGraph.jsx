@@ -1,14 +1,21 @@
-import { ArrowRight, List, Share2 } from 'lucide-preact';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { ArrowRight, List, Maximize, Minus, Plus, Share2 } from 'lucide-preact';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
-import { GRAPH_DEPTH, graphState, symbolName, traceArguments } from '../helper.ts';
+import { GRAPH_DEPTH, graphState, symbolName, traceArguments, zoomAt } from '../helper.ts';
 
 const MAX_DRAWN = 10;
 // The row geometry the map draws with, in px. Both values mirror the .relationship-body .graph-card
-// height and the .graph-branch gap in sangkar.css; the connectors and the row budget depend on them.
+// height and the .graph-branch gap in sangkar.css, so the connectors meet the cards.
 const CARD_HEIGHT = 52;
 const ROW_GAP = 6;
 const ROW_HEIGHT = CARD_HEIGHT + ROW_GAP;
+const ZOOM_STEP = 1.6;
+const MIN_ZOOM = 0.5; // Fraction of the fit zoom.
+const MAX_ZOOM = 4;
+const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
+const DRAG_THRESHOLD = 4;
+const FIT_PAD = 8;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const text = value => String(value ?? '');
 
 function GraphCard({ symbol, focused = false, onSelect }) {
@@ -59,46 +66,126 @@ function Connections({ count, incoming }) {
 }
 
 function Graph({ node, inbound, outbound, onSelect }) {
+  const viewportRef = useRef(null);
   const mapRef = useRef(null);
-  const scrollRef = useRef(null);
-  const [capacity, setCapacity] = useState(MAX_DRAWN);
+  const drag = useRef(null);
+  const suppressClick = useRef(false);
+  const wheel = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [world, setWorld] = useState({ width: 0, height: 0 });
+  const [camera, setCamera] = useState(null);
+  const [panning, setPanning] = useState(false);
+  const { width, height } = size;
+  // Fit is vertical only: the map is laid out at the viewport's width, so zoom 1 already fills it.
+  const fit = useMemo(() => ({
+    zoom: world.height && height ? Math.min(1, (height - FIT_PAD) / world.height) : 1,
+    cx: world.width / 2,
+    cy: world.height / 2,
+  }), [world.width, world.height, height]);
+  const view = camera ?? fit;
 
-  // The canvas is static, so the map draws only the rows that fit it and the rest move to the list.
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
+  // The canvas is static and never scrolls; the camera moves the map instead. Both boxes are measured:
+  // the viewport for the camera math, the map for the world it frames.
+  useEffect(() => {
+    const viewport = viewportRef.current;
     const map = mapRef.current;
-    if (!scroll || !map) return;
-    const measure = () => {
-      const styles = getComputedStyle(map);
-      const padding = (parseFloat(styles.paddingTop) || 0) + (parseFloat(styles.paddingBottom) || 0);
-      const room = scroll.clientHeight - padding;
-      setCapacity(Math.max(1, Math.min(MAX_DRAWN, Math.floor((room + ROW_GAP) / ROW_HEIGHT))));
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(scroll);
+    if (!viewport || !map || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        const box = { width: entry.contentRect.width, height: entry.contentRect.height };
+        if (entry.target === viewport) setSize(box);
+        else setWorld(box);
+      }
+    });
+    observer.observe(viewport);
+    observer.observe(map);
     return () => observer.disconnect();
   }, []);
 
-  const left = inbound.slice(0, capacity);
-  const right = outbound.slice(0, capacity);
+  // Wheel listeners are passive by default in some browsers, so register one that can preventDefault.
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const onWheel = event => wheel.current?.(event);
+    viewport.addEventListener('wheel', onWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Reassigned every render so the listener always reads the current camera.
+  useEffect(() => {
+    wheel.current = event => {
+      if (!width || !height) return;
+      event.preventDefault();
+      const { left, top } = viewportRef.current.getBoundingClientRect();
+      // Firefox reports lines (1) or pages (2) instead of pixels.
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+      const next = clamp(view.zoom * Math.exp(-delta * WHEEL_ZOOM_RATE), fit.zoom * MIN_ZOOM, fit.zoom * MAX_ZOOM);
+      if (next === view.zoom) return;
+      setCamera(zoomAt(view, width, height, event.clientX - left, event.clientY - top, next));
+    };
+  });
+
+  const zoomBy = factor => {
+    const next = clamp(view.zoom * factor, fit.zoom * MIN_ZOOM, fit.zoom * MAX_ZOOM);
+    if (next !== view.zoom) setCamera({ zoom: next, cx: view.cx, cy: view.cy });
+  };
+
+  const left = inbound.slice(0, MAX_DRAWN);
+  const right = outbound.slice(0, MAX_DRAWN);
   const hidden = inbound.length + outbound.length - left.length - right.length;
+  const offset = { x: width / 2 - view.cx * view.zoom, y: height / 2 - view.cy * view.zoom };
 
   return (
     <div class="graph-canvas">
       <div class="graph-legend">
         <span><i /> Incoming</span><span><i /> Focused</span><span><i /> Outgoing</span>
-        <span class="ml-auto">Select a neighbour to traverse</span>
       </div>
-      <div class="graph-scroll" ref={scrollRef} tabIndex={0} aria-label="Relationship graph">
-        <div class="graph-map" ref={mapRef}>
+      <div class="graph-scroll" ref={viewportRef} tabIndex={0} aria-label="Relationship graph"
+        title="Drag to pan, scroll to zoom" style={panning ? { cursor: 'grabbing' } : undefined}
+        onPointerDown={event => {
+          if (event.button !== 0) return;
+          drag.current = { x: event.clientX, y: event.clientY, view, moved: false, id: event.pointerId };
+        }}
+        onPointerMove={event => {
+          const start = drag.current;
+          if (!start) return;
+          const dx = event.clientX - start.x;
+          const dy = event.clientY - start.y;
+          if (!start.moved) {
+            if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+            // Capture only once this is a drag: capturing on pointerdown would retarget the click and
+            // swallow the card under the pointer.
+            start.moved = true;
+            event.currentTarget.setPointerCapture(start.id);
+            setPanning(true);
+          }
+          setCamera({ zoom: start.view.zoom, cx: start.view.cx - dx / start.view.zoom, cy: start.view.cy - dy / start.view.zoom });
+        }}
+        onPointerUp={() => {
+          // A drag that ended over a card must not also open that card.
+          if (drag.current?.moved) suppressClick.current = true;
+          drag.current = null;
+          setPanning(false);
+        }}
+        onPointerCancel={() => { drag.current = null; setPanning(false); }}
+        onLostPointerCapture={() => { drag.current = null; setPanning(false); }}
+        onClickCapture={event => {
+          if (!suppressClick.current) return;
+          suppressClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}>
+        <div class="graph-map" ref={mapRef} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${view.zoom})` }}>
           <span role="img" class="sr-only" aria-label={inbound.length + ' incoming and ' + outbound.length + ' outgoing neighbours of ' + node.qn} />
           <Branch rows={left} incoming onSelect={onSelect} />
           <Connections count={left.length} incoming />
           <GraphCard symbol={node} focused />
           <Connections count={right.length} />
           <Branch rows={right} onSelect={onSelect} />
+        </div>
+        <div class="graph-zoom" onPointerDown={event => event.stopPropagation()}>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom out relationships" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom in relationships" disabled={view.zoom >= fit.zoom * MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Fit relationships" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
         </div>
       </div>
       {hidden > 0 && <p class="px-3 text-xs text-muted">{hidden} more relationships in Structured List.</p>}
