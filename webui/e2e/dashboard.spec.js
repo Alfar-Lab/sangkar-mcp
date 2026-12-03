@@ -227,13 +227,13 @@ async function mockGraph(page, repo, { stats, viewport, neighbors } = {}) {
     const url = new URL(route.request().url());
     calls.viewport.push(url.searchParams);
     if (viewport) return viewport(route);
-    return route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [{ source: '2', target: '1', weight: 1 }], truncated: false, edges_truncated: false } });
+    return route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [{ source: '2', target: '1', kind: 'calls', weight: 1 }], truncated: false, edges_truncated: false } });
   });
   await page.route(`**/projects/${repo.id}/graph/node/*/neighbors`, route => {
     const id = route.request().url().split('/node/')[1].split('/')[0];
     calls.neighbors.push(id);
     if (neighbors) return neighbors(route, id);
-    return route.fulfill({ json: { generation: GENERATION, node: FN_NODE, incoming: [{ node: FILE_NODE, weight: 1 }], outgoing: [] } });
+    return route.fulfill({ json: { generation: GENERATION, node: FN_NODE, incoming: [{ node: FILE_NODE, kind: 'contains', weight: 1 }], outgoing: [] } });
   });
   return calls;
 }
@@ -314,10 +314,10 @@ test('graph: a click on a node opens its file and marks the same symbol in the S
   await expect(page.locator('.panel-explorer button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
 });
 
-test('graph: a view of structure-only nodes says why it has no lines', async ({ page, daemon }) => {
+test('graph: a view whose symbols share no relation says why it has no lines', async ({ page, daemon }) => {
   const { a } = daemon.repos;
-  // Files and modules have no call edges, so a close view of them is dots with no lines; the canvas
-  // says so instead of looking broken.
+  // Structure is drawn too, so an empty edge list means the symbols in view share nothing at all;
+  // the canvas says so instead of looking broken.
   await mockGraph(page, a, {
     stats: { total_nodes: 2, total_edges: 0, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION },
     viewport: route => route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [], truncated: false, edges_truncated: false } }),
@@ -326,7 +326,7 @@ test('graph: a view of structure-only nodes says why it has no lines', async ({ 
   const overview = page.getByRole('region', { name: 'Project graph' });
 
   await expect(overview.getByText('2 nodes · 0 edges', { exact: true })).toBeVisible();
-  await expect(overview.getByText('No call edges in this view: the overview draws calls, and files and modules are structure only.', { exact: true })).toBeVisible();
+  await expect(overview.getByText('No relations among the symbols in view. Zoom out to reach their calls and containment.', { exact: true })).toBeVisible();
 });
 
 test('tree: a graph selection opens its file once and the Explorer stays on the file browsed next', async ({ page, daemon }) => {

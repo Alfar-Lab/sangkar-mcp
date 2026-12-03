@@ -377,17 +377,22 @@ graph walk.
 here because `summary(repo)` is a cold path that must not pay for a traversal, and because a publish
 already holds the graph in memory.
 
-#### Call-graph layout (schema v3)
+#### Graph layout (schema v3; drawn edges schema v4)
 
 The indexer builds a separate visualization projection in the final publish transaction:
 
-- `graph_call_edges(source, target, weight)` has one directed row per pair, with `weight` equal to the sum of call occurrences. Site-level `edge` rows remain available to analysis tools.
-- `node_layouts(id, x, y, degree)` stores all indexed nodes, including isolates. Degree counts incoming plus outgoing projected links, not their weights. A self-call contributes twice.
+- `graph_edges(source, target, kind, weight)` has one directed row per pair and relation: the five kinds the canvas draws are `calls`, `contains`, `inherits`, `implements` and `imports`. A call row aggregates its call sites into `weight` (the sum of `occurrences`); a structural row keeps `weight = 1` because the relation can appear once. Site-level `edge` rows remain available to analysis tools, and `references`/`tested_by` are deliberately not projected.
+- `node_layouts(id, x, y, degree)` stores all indexed nodes, including isolates. Degree counts incoming plus outgoing projected rows across every drawn kind, not their weights. A self-call contributes twice.
 - `node_spatial_idx USING rtree(id, min_x, max_x, min_y, max_y)` indexes each position as a point. Viewport queries use overlap predicates, then check the stored coordinates for exact boundary comparisons.
 
-A deterministic Barnes–Hut force layout uses weighted attraction and fits positions into
-`0..10000`. The projection, positions, spatial index, and generation marker are published together.
-Existing indexes need reindexing once to populate the layout and recover same-line call multiplicity.
+A deterministic Barnes–Hut force layout pulls endpoints together by the log-normalized spring
+weight, so a frequently called function sits at its callers' centre. The caller scales that weight
+by relation first: `contains` ×10, `inherits`/`implements` ×6, `imports` ×3, and `calls` × its
+occurrence count — a file's symbols therefore cluster even when nothing calls across them.
+Positions fit into `0..10000`. The projection, positions, spatial index, and generation marker are
+published together. Existing indexes need reindexing once to populate the layout; schema v4
+additionally needs one reindex to fill `graph_edges` (migration `0003_graph_edges` sets
+`rebuild_required` when a generation already exists).
 
 ### 3.5 Search
 

@@ -68,7 +68,9 @@ fn viewport_json(page: &Viewport) -> Value {
     let edges: Vec<Value> = page
         .edges
         .iter()
-        .map(|e| json!({"source": e.source, "target": e.target, "weight": e.weight}))
+        .map(
+            |e| json!({"source": e.source, "target": e.target, "kind": e.kind, "weight": e.weight}),
+        )
         .collect();
     json!({
         "nodes": nodes, "edges": edges, "generation": page.generation,
@@ -110,7 +112,7 @@ fn neighbor_json(neighbor: &Neighbor) -> Value {
         node["y"] = json!(layout.y);
         node["degree"] = json!(layout.degree);
     }
-    json!({"node": node, "weight": neighbor.weight})
+    json!({"node": node, "kind": neighbor.kind, "weight": neighbor.weight})
 }
 
 fn symbol_json(node: &NodeRow) -> Value {

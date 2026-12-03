@@ -116,12 +116,12 @@ fn migrates_an_empty_database_file() {
     assert_eq!(result.applied, expected_applied());
     assert_eq!(result.schema_version, schema_version());
     assert_eq!(
-        result.schema_version, 3,
+        result.schema_version, 4,
         "one version per embedded migration"
     );
     assert!(!result.rebuild_required);
-    assert_eq!(read_schema_version(&conn), 3);
-    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("3"));
+    assert_eq!(read_schema_version(&conn), 4);
+    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("4"));
     assert!(path.exists(), "the migration ran against a real file");
 }
 
@@ -157,7 +157,7 @@ fn a_second_migrate_is_a_no_op() {
 
     assert!(second.applied.is_empty(), "applied: {:?}", second.applied);
     assert_eq!(second.from_version, second.schema_version);
-    assert_eq!(second.from_version, 3);
+    assert_eq!(second.from_version, 4);
     assert_eq!(ledger_names(&conn), ledger_before);
     assert_eq!(
         meta_text(&conn, META_SCHEMA_VERSION),
@@ -204,7 +204,7 @@ fn the_modeled_tables_and_virtual_indexes_exist() {
 
     let graph_tables = [
         "node_layouts",
-        "graph_call_edges",
+        "graph_edges",
         "node_spatial_idx",
         "node_spatial_idx_rowid",
         "node_spatial_idx_node",
@@ -239,7 +239,7 @@ fn a_partially_applied_migration_is_re_runnable() {
     let result = migrate(&mut conn).expect("a half-applied stream is re-runnable");
 
     assert_eq!(result.applied, expected_applied());
-    assert_eq!(read_schema_version(&conn), 3);
+    assert_eq!(read_schema_version(&conn), 4);
     assert!(
         live_tables(&conn).iter().any(|live| live == NODE_FTS),
         "the raw stream still ran after every modeled statement was skipped"
@@ -404,8 +404,8 @@ fn migrates_a_copy_of_a_typescript_built_database() {
     let result = migrate(&mut conn).expect("migrate the copied database");
     assert_eq!(result.applied, expected_applied()[from_version as usize..]);
     assert_eq!(result.from_version, from_version);
-    assert_eq!(result.schema_version, 3);
-    assert_eq!(read_schema_version(&conn), 3);
+    assert_eq!(result.schema_version, 4);
+    assert_eq!(read_schema_version(&conn), 4);
 
     // The graph itself is untouched by the runner, and the FTS table it will query is there.
     let nodes: i64 = conn

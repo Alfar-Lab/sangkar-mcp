@@ -60,10 +60,10 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
 | GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` (legacy) |
-| GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `weight` |
-| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and weighted incoming/outgoing calls with symbol metadata; each carries `x`, `y`, `degree` when it is in the layout, so a 1-hop line reaches a node outside the viewport |
+| GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `kind`, `weight` |
+| GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and its strongest incoming/outgoing relation per neighbour (`kind`, `weight`, symbol metadata); each carries `x`, `y`, `degree` when it is in the layout, so a 1-hop line reaches a node outside the viewport |
 | GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
-| POST | `/webui/api/projects/:id/tools/:tool` | the tool's `Envelope<Value>`, unchanged, whatever its envelope status |
+| POST | `/webui/api/projects/:id/tools/:tool` | `{"envelope":<Envelope<Value>>,"toon":"<the payload as TOON>"}`, whatever the envelope status |
 
 Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `root`. Tool names are ASCII
 letters, digits, `-` or `_`. The POST body must be one JSON object (`{}` is valid). Tool calls take no
@@ -87,8 +87,10 @@ page phase and published generation; `next: null` marks the last page. Unresolve
 destination node and are not drawn.
 
 `/graph/viewport` requires finite `min_x`, `max_x`, `min_y`, `max_y`, with each min ≤ max.
-It accepts comma-separated `types` and `limit` (default 2,000, maximum 5,000). Nodes sort by degree;
-at most 10,000 edges are returned, sorted by weight, and both endpoints must be in the response.
+It accepts comma-separated `types` and `limit` (default 2,000, maximum 5,000). Nodes sort by degree,
+which counts every drawn relation; at most 10,000 edges are returned — `calls` first, then heaviest
+first — and both endpoints must be in the response. A neighbour named by two relations (a call and an
+import, say) appears once, with the heavier relation; `kind` names it.
 The new endpoints include the graph generation. They are also available under `/api/graph/`
 with a required `project_id` query parameter. Reindex an existing project once to publish its layout.
 
@@ -131,8 +133,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
   claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. The
-  canvas draws `calls` only — structure (`contains`, `inherits`, `imports`) lives in the tree and the one-hop
-  panel — so a close view of files and modules is dots without lines and says so instead of looking broken.
+  canvas draws every published relation: `calls` as solid lines and the structural kinds (`contains`,
+  `inherits`, `implements`, `imports`) as fainter dotted lines under them, so a file and its symbols stay
+  connected even when nothing calls across them. A view whose symbols share no relation says so instead of
+  looking broken.
   Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
   neighbour, recentres the graph on that node at eight times the fit zoom — including the symbol already focused.
 - **One-hop detail.** `SymbolGraph.jsx` calls `trace` only after a graph or Explorer selection, with the
@@ -140,7 +144,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   outgoing relationships; selecting a neighbor navigates to it. Clear focus returns to the full-height overview.
 - **Tools.** The workbench lists the seven tools from `GET /tools`. "Analyze file impact" selects
   `impact` and pre-fills the focused symbol's file without running it. `index` asks for confirmation
-  before the POST, and actual index-lock errors are shown in the workspace.
+  before the POST, and actual index-lock errors are shown in the workspace. The Output block's
+  `JSON` / `TOON` toggle switches between the payload as pretty JSON and the daemon's TOON rendering of
+  the same payload, so a toggle never re-runs the tool.
 
 ## The seven tools
 

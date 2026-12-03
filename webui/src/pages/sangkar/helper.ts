@@ -132,14 +132,10 @@ export function isEnvelope(value) {
     typeof value.status === 'string' && typeof value.summary === 'string';
 }
 
-// JSON fallback for any payload shape.
+// Pretty-printed JSON for the output's JSON tab. The TOON tab is rendered by the daemon, so the two
+// spellings of one payload cannot drift apart.
 export function payloadText(payload) {
   return JSON.stringify(payload ?? null, null, 2);
-}
-
-// Compact single-line JSON for the raw output mode.
-export function rawText(payload) {
-  return JSON.stringify(payload ?? null);
 }
 
 // Display groups for the workbench. The daemon publishes no categories, so these are UI-only labels;
@@ -186,14 +182,15 @@ export function isGraphViewport(value) {
   return isObject(value) && typeof value.generation === 'string' && Array.isArray(value.nodes)
     && value.nodes.every(isGraphNode) && Array.isArray(value.edges)
     && value.edges.every(edge => isObject(edge) && typeof edge.source === 'string'
-      && typeof edge.target === 'string' && finite(edge.weight))
+      && typeof edge.target === 'string' && typeof edge.kind === 'string' && finite(edge.weight))
     && typeof value.truncated === 'boolean' && typeof value.edges_truncated === 'boolean';
 }
 
 export function isGraphNeighbors(value) {
   const symbol = node => isObject(node) && typeof node.id === 'string' && typeof node.qn === 'string'
     && (node.x === undefined || finite(node.x)) && (node.y === undefined || finite(node.y));
-  const side = list => Array.isArray(list) && list.every(entry => isObject(entry) && symbol(entry.node) && finite(entry.weight));
+  const side = list => Array.isArray(list) && list.every(entry => isObject(entry) && symbol(entry.node)
+    && typeof entry.kind === 'string' && finite(entry.weight));
   return isObject(value) && typeof value.generation === 'string' && symbol(value.node)
     && side(value.incoming) && side(value.outgoing);
 }
