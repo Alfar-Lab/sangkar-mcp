@@ -142,8 +142,11 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 - **One-hop detail.** `RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
   the exact qualified name, file path, and `depth: 1`. It sits at the bottom of the right column, under the
   workbench, and holds a static half of that column's height (a 30 rem block once the columns stack); the
-  workbench scrolls in the other half. The canvas fills the rest of the panel and never scrolls: a
-  `ResizeObserver` measures it and the map draws only the neighbour rows that fit, reporting the remainder as
+  workbench scrolls in the other half. The canvas fills the rest of the panel and never scrolls: the map is
+  laid out at the panel's width and a camera (`translate`/`scale`, the same model as the overview) pans it by
+  drag and zooms it around the pointer by wheel, with zoom-in, zoom-out and fit buttons for a trackpad or a
+  keyboard. A `ResizeObserver` measures the map and the fit frames its whole height, so a wide neighbourhood
+  opens as one small, readable map rather than a clipped column; rows beyond ten are reported as
   "N more relationships in Structured List." The visual graph and structured list show incoming and outgoing
   relationships; selecting a neighbor navigates to it. Clear focus returns to the overview.
 - **Tools.** The workbench lists the seven tools from `GET /tools`. "Analyze file impact" selects
