@@ -162,6 +162,8 @@ export const GRAPH_KINDS = Object.freeze(['file', 'module', 'class', 'function',
 export const GRAPH_VIEWPORT_LIMIT = 2000;
 export const GRAPH_DEBOUNCE_MS = 150;
 export const GRAPH_MAX_ZOOM = 64;
+// A symbol picked outside the canvas centres at this multiple of the fit zoom, past the overview.
+export const GRAPH_FOCUS_ZOOM = 8;
 const FIT_PAD = 24;
 const VIEW_MARGIN = 0.2;
 
@@ -189,7 +191,8 @@ export function isGraphViewport(value) {
 }
 
 export function isGraphNeighbors(value) {
-  const symbol = node => isObject(node) && typeof node.id === 'string' && typeof node.qn === 'string';
+  const symbol = node => isObject(node) && typeof node.id === 'string' && typeof node.qn === 'string'
+    && (node.x === undefined || finite(node.x)) && (node.y === undefined || finite(node.y));
   const side = list => Array.isArray(list) && list.every(entry => isObject(entry) && symbol(entry.node) && finite(entry.weight));
   return isObject(value) && typeof value.generation === 'string' && symbol(value.node)
     && side(value.incoming) && side(value.outgoing);
@@ -210,6 +213,19 @@ export function fitCamera(bounds, width, height) {
 
 export function toScreen(view, width, height, x, y) {
   return { x: width / 2 + (x - view.cx) * view.zoom, y: height / 2 + (y - view.cy) * view.zoom };
+}
+
+// Zooms to `zoom` while keeping the world point under (px, py) at that same screen position, so a
+// wheel event enlarges the graph around the cursor rather than the canvas centre.
+export function zoomAt(view, width, height, px, py, zoom) {
+  const dx = px - width / 2;
+  const dy = py - height / 2;
+  return { zoom, cx: view.cx + dx / view.zoom - dx / zoom, cy: view.cy + dy / view.zoom - dy / zoom };
+}
+
+// Camera centred on a node at a readable zoom: the fit zoom times `factor`, capped by the max zoom.
+export function focusCamera(node, fit, factor = GRAPH_FOCUS_ZOOM) {
+  return { zoom: Math.min(fit.zoom * factor, fit.zoom * GRAPH_MAX_ZOOM), cx: node.x, cy: node.y };
 }
 
 // World rectangle for the viewport request: the canvas plus a margin so small pans need no refetch.

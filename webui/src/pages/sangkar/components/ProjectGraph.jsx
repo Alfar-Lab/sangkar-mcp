@@ -2,8 +2,8 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import {
-  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, graphSymbol, hitNode,
-  isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect,
+  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, graphSymbol,
+  hitNode, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
 } from '../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -14,23 +14,30 @@ const NODE_RADIUS = 4;
 const HIT_RADIUS = 8;
 const LABEL_LIMIT = 200;
 const EDGE_ALPHA = 0.5;
+const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
+const DRAG_THRESHOLD = 4;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
 // Reading order, so Arrow keys walk nodes predictably.
 const byPosition = (a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
+function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSelect, onStale }) {
   const canvasRef = useRef(null);
   const drag = useRef(null);
   const frame = useRef(0);
   const pendingCamera = useRef(null);
   const neighbourRequest = useRef(null);
+  // The id this canvas itself selected; a selection echo must not recentre the camera under the pointer.
+  const emitted = useRef(null);
+  const wheel = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0, ratio: 1 });
   // Camera: `zoom` screen px per world unit; (cx, cy) is the world point at the canvas centre. Null = fit.
   const [camera, setCamera] = useState(null);
   const [viewport, setViewport] = useState({ nodes: null, edges: [], truncated: false, edgesTruncated: false, error: null });
   const [focus, setFocus] = useState(null);
   const [activeId, setActiveId] = useState(null);
+  const [hover, setHover] = useState(false);
+  const [panning, setPanning] = useState(false);
   const { width, height, ratio } = size;
   const fit = useMemo(() => fitCamera(bounds, width, height), [bounds, width, height]);
   const view = camera ?? fit;
@@ -52,6 +59,27 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
       neighbourRequest.current?.abort();
     };
   }, []);
+
+  // Wheel listeners are passive by default in some browsers, so register one that can preventDefault.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const onWheel = event => wheel.current?.(event);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Reassigned every render so the listener above always reads the current camera.
+  useEffect(() => {
+    wheel.current = event => {
+      event.preventDefault();
+      const { left, top } = canvasRef.current.getBoundingClientRect();
+      // Firefox reports lines (1) or pages (2) instead of pixels.
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+      const next = clamp(view.zoom * Math.exp(-delta * WHEEL_ZOOM_RATE), fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM);
+      if (next === view.zoom) return;
+      setCamera(zoomAt(view, width, height, event.clientX - left, event.clientY - top, next));
+    };
+  });
 
   // Viewport fetch: debounced, and the previous request is aborted whenever the camera or size moves again.
   useEffect(() => {
@@ -167,12 +195,28 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
     setCamera({ zoom: next, cx: view.cx, cy: view.cy });
   }
 
-  function inspect(node) {
+  // Centres on a node at a readable zoom, falling back to the viewport copy when the payload has no layout.
+  function focusOn(node) {
+    const target = Number.isFinite(node?.x) && Number.isFinite(node?.y) ? node : nodes.find(candidate => candidate.id === node?.id);
+    if (!target) return;
+    const next = focusCamera(target, fit);
+    setCamera({
+      zoom: clamp(Math.max(view.zoom, next.zoom), fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM),
+      cx: target.x,
+      cy: target.y,
+    });
+  }
+
+  function inspect(node, { center = false, notify = true } = {}) {
     neighbourRequest.current?.abort();
     const controller = new AbortController();
     neighbourRequest.current = controller;
-    setFocus({ id: node.id, node, incoming: [], outgoing: [], loading: true, error: null });
-    onSelect(graphSymbol(node));
+    // Layout ids are strings; tree symbols carry a numeric id, so normalise to compare and highlight.
+    setFocus({ id: String(node.id), node, incoming: [], outgoing: [], loading: true, error: null });
+    if (notify) {
+      emitted.current = String(node.id);
+      onSelect(graphSymbol(node));
+    }
     api(projectPath(project.id, `/graph/node/${encodeURIComponent(node.id)}/neighbors`), { signal: controller.signal })
       .then(payload => {
         if (controller.signal.aborted) return;
@@ -181,14 +225,29 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
           onStale();
           return;
         }
-        setFocus({ id: node.id, node, incoming: payload.incoming, outgoing: payload.outgoing, loading: false, error: null });
+        const focused = payload.node ?? node;
+        setFocus({ id: String(focused.id), node: focused, incoming: payload.incoming, outgoing: payload.outgoing, loading: false, error: null });
+        if (center) focusOn(focused);
       })
       .catch(error => {
         if (!controller.signal.aborted) {
-          setFocus({ id: node.id, node, incoming: [], outgoing: [], loading: false, error: error.message });
+          setFocus({ id: String(node.id), node, incoming: [], outgoing: [], loading: false, error: error.message });
         }
       });
   }
+
+  // A symbol picked outside the canvas (Explorer, a neighbour card, a re-selection) recentres the camera on
+  // its node. A selection this canvas just emitted is skipped, so clicking a node never moves the view.
+  useEffect(() => {
+    const id = selected?.id === undefined || selected?.id === null ? null : String(selected.id);
+    if (!id) return;
+    if (emitted.current === id) {
+      emitted.current = null;
+      return;
+    }
+    if (id === focus?.id) focusOn(focus.node);
+    else inspect(selected, { center: true, notify: false });
+  }, [selectionKey, selected?.id]);
 
   function keydown(event) {
     const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
@@ -223,6 +282,7 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
       <canvas
         ref={canvasRef} class="project-graph-canvas" width={Math.round(width * ratio)} height={Math.round(height * ratio)}
         role="application" aria-label="Project graph canvas" aria-describedby="project-graph-help" tabIndex={0}
+        style={panning ? { cursor: 'grabbing' } : hover ? { cursor: 'pointer' } : undefined}
         onKeyDown={keydown}
         onBlur={() => setActiveId(null)}
         onPointerDown={event => {
@@ -231,11 +291,16 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={event => {
-          if (!drag.current) return;
+          if (!drag.current) {
+            const { left, top } = canvasRef.current.getBoundingClientRect();
+            setHover(hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS) !== null);
+            return;
+          }
           const start = drag.current;
           const dx = event.clientX - start.x;
           const dy = event.clientY - start.y;
-          if (!start.moved && Math.hypot(dx, dy) < 4) return;
+          if (!start.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+          if (!start.moved) setPanning(true);
           start.moved = true;
           pendingCamera.current = { zoom: start.view.zoom, cx: start.view.cx - dx / start.view.zoom, cy: start.view.cy - dy / start.view.zoom };
           if (!frame.current) frame.current = requestAnimationFrame(() => {
@@ -251,13 +316,15 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
             if (hit) inspect(hit);
           }
           drag.current = null;
+          setPanning(false);
         }}
-        onLostPointerCapture={() => { drag.current = null; }}
+        onPointerLeave={() => setHover(false)}
+        onLostPointerCapture={() => { drag.current = null; setPanning(false); }}
       />
       <div class="project-graph-footer">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">
           {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : viewport.nodes === null ? 'Loading nodes…'
-            : 'Drag to pan. Arrow keys move; Enter opens details.'}
+            : 'Drag to pan, scroll to zoom. Arrow keys move; Enter opens details.'}
           {focus && !active && focus.loading ? ' · loading neighbours…' : ''}
           {focus && !active && focus.error ? ` · neighbours: ${focus.error}` : ''}
           {focus && !active && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
@@ -274,7 +341,7 @@ function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
   );
 }
 
-export default function ProjectGraph({ project, selected, onSelect }) {
+export default function ProjectGraph({ project, selected, selectionKey, onSelect }) {
   const [state, setState] = useState(EMPTY);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -317,7 +384,7 @@ export default function ProjectGraph({ project, selected, onSelect }) {
           ))}
         </ul>
         <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
-          onSelect={onSelect} onStale={stale} />
+          selected={selected} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} />
       </>}
     </section>
   );

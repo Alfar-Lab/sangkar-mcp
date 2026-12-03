@@ -268,7 +268,8 @@ export default function SymbolGraph({ project, revision, selectionKey, symbol, p
             <button type="button" class="dashboard-control px-2 text-xs" onClick={onDismissLock}>Dismiss</button>
           </div>
         )}
-        <ProjectGraph key={revision} project={project} selected={symbol} onSelect={onSelect} />
+        <ProjectGraph key={revision} project={project} selected={symbol} selectionKey={selectionKey}
+          onSelect={onSelect} />
         {symbol && <GraphResult key={selectionKey} project={project} symbol={symbol} mode={mode} onSelect={onSelect} onImpact={onImpact} />}
       </div>
     </section>

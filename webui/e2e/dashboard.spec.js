@@ -209,6 +209,8 @@ const GENERATION = 'test-generation';
 const FILE_NODE = { id: '1', kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', path: 'src/main.rs', start_line: null, end_line: null, x: -100, y: 0, degree: 1 };
 const FN_NODE = { id: '2', kind: 'function', name: 'helper', qn: MAIN_QN, path: 'src/main.rs', start_line: 4, end_line: 4, x: 100, y: 0, degree: 1 };
 
+const span = params => Number(params.get('max_x')) - Number(params.get('min_x'));
+
 // Mocks the canonical graph routes. Viewport answers every request with the full node set; stats reports its bounds.
 async function mockGraph(page, repo, { stats, viewport, neighbors } = {}) {
   const calls = { stats: 0, viewport: [], neighbors: [] };
@@ -281,6 +283,63 @@ test('graph: a click on a node inspects its one-hop neighbours and cancels the s
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
   expect(calls.neighbors).toEqual(['2']);
   await expect(overview.getByText(/1 in, 0 out/)).toBeVisible();
+});
+
+test('graph: the wheel zooms in around the pointer so the viewport request narrows', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  const wide = span(calls.viewport.at(-1));
+
+  const { width, height } = await canvas.boundingBox();
+  await canvas.hover({ position: { x: width / 2, y: height / 2 } });
+  await page.mouse.wheel(0, -600);
+
+  await expect.poll(() => span(calls.viewport.at(-1))).toBeLessThan(wide / 2);
+  expect(await canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
+});
+
+test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+
+  // FN_NODE sits at world x=100, the right edge of the fit bounds, 24 px from the canvas edge.
+  await canvas.hover({ position: { x: width - 24, y: height / 2 } });
+  await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('pointer');
+
+  // The canvas centre is empty world space: panning, not a node.
+  await canvas.hover({ position: { x: width / 2 + 40, y: height / 2 + 40 } });
+  await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
+});
+
+test('graph: selecting a symbol in the Explorer centres the graph on its node', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+
+  await page.locator('button[aria-label="src/main.rs"]').click();
+  await page.locator('button[title="src/main.rs::helper"]').click();
+
+  // The neighbours response carries the layout position, so the camera recentres on world x=100 at a
+  // zoom above the fit: the next viewport request is narrow and starts right of the origin.
+  await expect.poll(() => calls.neighbors.length).toBeGreaterThan(0);
+  await expect.poll(() => calls.viewport.some(params => span(params) < 100)).toBe(true);
+  const focused = calls.viewport.at(-1);
+  expect(Number(focused.get('min_x'))).toBeGreaterThan(0);
+  expect(Number(focused.get('min_x'))).toBeLessThan(100);
+  await expect(canvas).toBeVisible();
 });
 
 test('graph: a neighbours response from a different generation is ignored', async ({ page, daemon }) => {
