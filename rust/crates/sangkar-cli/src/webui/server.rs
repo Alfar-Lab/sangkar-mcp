@@ -653,11 +653,24 @@ mod tests {
         let (mut server, address) = start(config, "127.0.0.1");
         server.close();
         server.close();
-        assert!(TcpStream::connect(("127.0.0.1", address.port)).is_err());
+        assert_port_released(address.port);
 
         let (_scratch, config) = fixture();
         let (server, address) = start(config, "127.0.0.1");
         drop(server);
-        assert!(TcpStream::connect(("127.0.0.1", address.port)).is_err());
+        assert_port_released(address.port);
+    }
+
+    fn assert_port_released(port: u16) {
+        // A worker spawned by a parallel test may retain a copy until exec closes it.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let address = ([127, 0, 0, 1], port).into();
+        loop {
+            match TcpStream::connect_timeout(&address, Duration::from_millis(50)) {
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
+                _ => assert!(Instant::now() < deadline, "port {port} did not close"),
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
