@@ -150,9 +150,13 @@ fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
     let (_dir, path) = migrated("call-layout");
     let conn = handle(&path);
     let file = add_file(&conn, "src/demo.ts");
+    // Containment edges connect node rows, so the file needs a node of its own: the file row id and
+    // the node ids are independent sequences and would otherwise address the wrong symbol.
+    let file_node = add_node(&conn, file, "file", "demo", "src/demo.ts", false);
     let caller = add_node(&conn, file, "function", "caller", "caller", false);
     let callee = add_node(&conn, file, "function", "callee", "callee", false);
     let other = add_node(&conn, file, "class", "other", "other", false);
+    let base = add_node(&conn, file, "class", "base", "base", false);
     add_edge(&conn, file, "calls", caller, callee, 1);
     add_edge(&conn, file, "calls", caller, callee, 2);
     conn.connection()
@@ -160,19 +164,40 @@ fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
         .unwrap();
     add_edge(&conn, file, "calls", callee, other, 3);
     add_edge(&conn, file, "references", other, caller, 4);
+    // Structure is drawn too: containment puts a file's symbols in one cluster, inheritance ties a
+    // class to its base, and an import repeats a pair the calls already connect (the import loses).
+    for (node, line) in [(caller, 5), (callee, 6), (other, 7), (base, 8)] {
+        add_edge(&conn, file, "contains", file_node, node, line);
+    }
+    add_edge(&conn, file, "inherits", other, base, 9);
+    add_edge(&conn, file, "imports", caller, callee, 10);
     drop(conn);
 
     publish(&path, &input("layout-generation", "full"));
     let conn = handle(&path);
     let stats = stats(&conn).unwrap();
-    assert_eq!((stats.total_nodes, stats.total_edges), (3, 2));
+    // Two calls, four containment rows, one inheritance and one import; `references` is not drawn.
+    assert_eq!((stats.total_nodes, stats.total_edges), (5, 8));
     assert_eq!(stats.generation.as_deref(), Some("layout-generation"));
     let bounds = stats.bounds.unwrap();
     let all = viewport(&conn, bounds, 10, &[]).unwrap();
-    assert_eq!(all.nodes[0].id, callee.to_string());
-    assert_eq!(all.nodes[0].degree, 2);
-    assert_eq!(all.edges[0].weight, 3);
-    let (x, y) = (all.nodes[0].x, all.nodes[0].y);
+    // Degree counts every drawn relation, so the file (four members) is the top hub.
+    assert_eq!(all.nodes[0].id, file_node.to_string());
+    assert_eq!(all.nodes[0].degree, 4);
+    assert_eq!(
+        (all.edges[0].weight, all.edges[0].kind.as_str()),
+        (3, "calls")
+    );
+    assert!(
+        !all.edges.iter().any(|edge| edge.kind == "references"),
+        "an unprojected kind must not reach the canvas"
+    );
+    let focused = all
+        .nodes
+        .iter()
+        .find(|node| node.id == callee.to_string())
+        .expect("the callee is in the viewport");
+    let (x, y) = (focused.x, focused.y);
     let point = viewport(
         &conn,
         Bounds {
@@ -202,21 +227,41 @@ fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
     .unwrap();
     assert!(outside.nodes.is_empty());
     let filtered = viewport(&conn, bounds, 10, &["function".to_owned()]).unwrap();
-    assert_eq!((filtered.nodes.len(), filtered.edges.len()), (2, 1));
+    assert_eq!(filtered.nodes.len(), 2);
+    let kinds: Vec<&str> = filtered
+        .edges
+        .iter()
+        .map(|edge| edge.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["calls", "imports"]);
+    let classes = viewport(&conn, bounds, 10, &["class".to_owned()]).unwrap();
+    assert_eq!((classes.nodes.len(), classes.edges.len()), (2, 1));
+    assert_eq!(classes.edges[0].kind, "inherits");
     let capped = viewport(&conn, bounds, 1, &[]).unwrap();
     assert!(capped.truncated);
-    assert_eq!(capped.nodes[0].id, callee.to_string());
+    assert_eq!(capped.nodes[0].id, file_node.to_string());
     assert!(capped.edges.is_empty());
     let ego = neighbors(&conn, callee).unwrap().unwrap();
+    // The import repeats the call pair, so the neighbour list keeps one entry: the call, heavier.
+    assert_eq!(ego.incoming.len(), 2);
     assert_eq!(ego.incoming[0].node.id, caller);
-    assert_eq!(ego.incoming[0].weight, 3);
+    assert_eq!(
+        (ego.incoming[0].weight, ego.incoming[0].kind.as_str()),
+        (3, "calls")
+    );
+    assert_eq!(ego.incoming[1].node.id, file_node);
+    assert_eq!(ego.incoming[1].kind, "contains");
     assert_eq!(ego.outgoing[0].node.id, other);
+    assert_eq!(
+        (ego.outgoing[0].weight, ego.outgoing[0].kind.as_str()),
+        (1, "calls")
+    );
     assert_eq!(ego.node.path, "src/demo.ts");
     let layout = ego
         .layout
         .expect("the focused node carries its published layout");
     assert_eq!((layout.x, layout.y), (x, y));
-    assert_eq!(layout.degree, 2);
+    assert_eq!(layout.degree, 4);
     // Every neighbour carries its position too: a 1-hop line must reach a node the viewport does
     // not hold, or a focused symbol outside the camera draws no edge at all.
     let caller_layout = ego.incoming[0]

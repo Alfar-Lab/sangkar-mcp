@@ -37,6 +37,8 @@ pub struct ViewportNode {
 pub struct ViewportEdge {
     pub source: String,
     pub target: String,
+    /// `calls`, `contains`, `inherits`, `implements` or `imports`; the canvas styles each apart.
+    pub kind: String,
     pub weight: i64,
 }
 
@@ -60,6 +62,8 @@ pub struct GraphStats {
 #[derive(Debug)]
 pub struct Neighbor {
     pub node: NodeRow,
+    /// The strongest relation in this direction: one node, one drawn line.
+    pub kind: String,
     pub weight: i64,
     /// The neighbour's published position, so the canvas can draw a 1-hop line to a node that is
     /// outside the viewport it already holds.
@@ -92,14 +96,16 @@ const VIEWPORT_NODES: &str = "SELECT n.id, n.kind, n.name, n.qn, f.path, n.start
       AND (?5 = '' OR instr(?5, ',' || n.kind || ',') > 0)
     ORDER BY l.degree DESC, l.id LIMIT ?6";
 
-// A fixed query shape avoids variable limits and one cached statement per viewport size.
+// A fixed query shape avoids variable limits and one cached statement per viewport size. Calls sort
+// first so a truncated payload keeps the informative lines, and weight ranks within a kind.
 const VIEWPORT_EDGES: &str = "WITH visible(id) AS MATERIALIZED (SELECT value FROM json_each(?1))
-    SELECT e.source, e.target, e.weight FROM visible s
-    CROSS JOIN graph_call_edges e ON e.source = s.id
+    SELECT e.source, e.target, e.kind, e.weight FROM visible s
+    CROSS JOIN graph_edges e ON e.source = s.id
     WHERE e.target IN (SELECT id FROM visible)
-    ORDER BY e.weight DESC, e.source, e.target LIMIT ?2";
+    ORDER BY CASE e.kind WHEN 'calls' THEN 0 ELSE 1 END, e.weight DESC, e.kind, e.source, e.target
+    LIMIT ?2";
 
-const STATS: &str = "SELECT count(*), (SELECT count(*) FROM graph_call_edges),
+const STATS: &str = "SELECT count(*), (SELECT count(*) FROM graph_edges),
     min(x), max(x), min(y), max(y) FROM node_layouts";
 const NODE: &str = concat!(
     "SELECT ",
@@ -110,20 +116,22 @@ const NODE: &str = concat!(
 const INCOMING: &str = concat!(
     "SELECT ",
     node_select!(),
-    ", e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
-    " FROM graph_call_edges e",
+    ", e.kind AS relation_kind, e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
+    " FROM graph_edges e",
     " JOIN node n ON n.id = e.source JOIN file f ON f.id = n.file_id",
     " LEFT JOIN node_layouts l ON l.id = n.id",
-    " WHERE e.target = ?1 ORDER BY e.weight DESC, e.source"
+    " WHERE e.target = ?1",
+    " ORDER BY e.weight DESC, CASE e.kind WHEN 'calls' THEN 0 ELSE 1 END, e.source"
 );
 const OUTGOING: &str = concat!(
     "SELECT ",
     node_select!(),
-    ", e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
-    " FROM graph_call_edges e",
+    ", e.kind AS relation_kind, e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
+    " FROM graph_edges e",
     " JOIN node n ON n.id = e.target JOIN file f ON f.id = n.file_id",
     " LEFT JOIN node_layouts l ON l.id = n.id",
-    " WHERE e.source = ?1 ORDER BY e.weight DESC, e.target"
+    " WHERE e.source = ?1",
+    " ORDER BY e.weight DESC, CASE e.kind WHEN 'calls' THEN 0 ELSE 1 END, e.target"
 );
 const LAYOUT: &str = "SELECT x, y, degree FROM node_layouts WHERE id = ?1";
 
@@ -188,7 +196,8 @@ pub fn viewport(
             Ok(ViewportEdge {
                 source: r.get::<_, i64>(0)?.to_string(),
                 target: r.get::<_, i64>(1)?.to_string(),
-                weight: r.get(2)?,
+                kind: r.get(2)?,
+                weight: r.get(3)?,
             })
         },
     )?;
@@ -254,6 +263,7 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
             |r| {
                 Ok(Neighbor {
                     node: node_from_row(r)?,
+                    kind: r.get("relation_kind")?,
                     weight: r.get("weight")?,
                     layout: layout_of(r)?,
                 })
@@ -263,10 +273,19 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
     Ok(Some(Neighbors {
         node,
         layout,
-        incoming: read("graph.neighbors.incoming", INCOMING)?,
-        outgoing: read("graph.neighbors.outgoing", OUTGOING)?,
+        incoming: heaviest(read("graph.neighbors.incoming", INCOMING)?),
+        outgoing: heaviest(read("graph.neighbors.outgoing", OUTGOING)?),
         generation,
     }))
+}
+
+/// One line per neighbour, whichever relation is strongest: a pair can hold a call and an import at
+/// the same time, and rows arrive weight-first so the first id seen already is that relation.
+fn heaviest(rows: Vec<Neighbor>) -> Vec<Neighbor> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter(|neighbor| seen.insert(neighbor.node.id))
+        .collect()
 }
 
 /// The `layout_x`/`layout_y`/`layout_degree` columns a neighbour select appends, absent for a node

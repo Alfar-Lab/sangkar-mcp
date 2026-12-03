@@ -14,6 +14,10 @@ const NODE_RADIUS = 4;
 const HIT_RADIUS = 8;
 const LABEL_LIMIT = 400;
 const EDGE_ALPHA = 0.5;
+// Containment, inheritance and imports are the skeleton of a cluster, so they are drawn fainter and
+// dotted under the solid calls: a file and its symbols connect even when nothing calls across them.
+const STRUCTURE_ALPHA = 0.22;
+const STRUCTURE_DASH = [2, 3];
 const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
 const DRAG_THRESHOLD = 4;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -132,20 +136,29 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, width, height);
 
-    context.beginPath();
-    for (const edge of viewport.edges) {
-      const a = byId.get(edge.source);
-      const b = byId.get(edge.target);
-      if (!a || !b) continue;
-      const pa = at(a);
-      const pb = at(b);
-      context.moveTo(pa.x, pa.y);
-      context.lineTo(pb.x, pb.y);
+    // Structure first, so a call line stays readable where both connect the same pair.
+    for (const [structure, { dash, alpha, width: lineWidth }] of [
+      [true, { dash: STRUCTURE_DASH, alpha: STRUCTURE_ALPHA, width: 0.6 }],
+      [false, { dash: [], alpha: EDGE_ALPHA, width: 0.65 }],
+    ]) {
+      context.beginPath();
+      for (const edge of viewport.edges) {
+        if ((edge.kind !== 'calls') !== structure) continue;
+        const a = byId.get(edge.source);
+        const b = byId.get(edge.target);
+        if (!a || !b) continue;
+        const pa = at(a);
+        const pb = at(b);
+        context.moveTo(pa.x, pa.y);
+        context.lineTo(pb.x, pb.y);
+      }
+      context.setLineDash(dash);
+      context.strokeStyle = color('node-edge');
+      context.lineWidth = lineWidth;
+      context.globalAlpha = alpha;
+      context.stroke();
     }
-    context.strokeStyle = color('node-edge');
-    context.lineWidth = 0.65;
-    context.globalAlpha = EDGE_ALPHA;
-    context.stroke();
+    context.setLineDash([]);
 
     // 1-hop highlight from the neighbours endpoint. A neighbour carries its published position,
     // so the line still reaches a node the viewport does not hold.
@@ -283,10 +296,10 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   if (viewport.truncated) notes.push(`Showing the first ${GRAPH_VIEWPORT_LIMIT} nodes in view. Zoom in for more.`);
   if (viewport.edgesTruncated) notes.push('Some edges in view are not shown.');
   if (viewport.error) notes.push(`Could not load nodes: ${viewport.error}`);
-  // The overview draws calls only, so a view whose nodes are files and modules has no lines at all;
+  // Structure is drawn too, so an empty edge list means the symbols in view share nothing at all;
   // say so instead of leaving an empty-looking canvas.
   if (!viewport.error && viewport.nodes?.length && !viewport.edges?.length) {
-    notes.push('No call edges in this view: the overview draws calls, and files and modules are structure only.');
+    notes.push('No relations among the symbols in view. Zoom out to reach their calls and containment.');
   }
 
   return (
@@ -395,6 +408,7 @@ export default function ProjectGraph({ project, selected, selectionKey, onSelect
             <li key={kind} style={{ '--node-color': `var(--color-node-${kind})` }}><i aria-hidden="true" />{kind}</li>
           ))}
         </ul>
+        <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports.</p>
         <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
           selected={selected} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} />
       </>}

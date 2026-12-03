@@ -1,7 +1,9 @@
 //! Deterministic Barnes-Hut force-directed layout for weighted graphs.
 //!
 //! Repulsion between all node pairs is approximated with a quadtree (Barnes-Hut, `THETA`).
-//! Edges pull endpoints together in proportion to their log-normalized weight. A weak gravity
+//! Edges pull endpoints together in proportion to their log-normalized weight: the caller scales a
+//! call by its call sites and a structural relation by a kind multiplier, so a file's symbols land
+//! in one cluster even when they never call each other. A weak gravity
 //! keeps disconnected components bounded. Initial positions form a sunflower spiral and the
 //! loop is sequential with no randomness, so identical input yields identical output.
 //!
@@ -188,20 +190,19 @@ fn add_repel(acc: &mut (f64, f64), dx: f64, dy: f64, mass: f64) {
 
 /// Returns one `(a, b, weight)` per usable edge. Self-loops and out-of-range endpoints are dropped.
 /// Weight is `ln(1 + w) / ln(1 + max_w)`, in `[0, 1]`, so one heavy edge cannot dominate.
-fn springs(node_count: usize, edges: &[(usize, usize, u64)]) -> Vec<(usize, usize, f64)> {
-    let valid = edges
-        .iter()
-        .filter(|&&(a, b, _)| a != b && a < node_count && b < node_count);
+fn springs(node_count: usize, edges: &[(usize, usize, f64)]) -> Vec<(usize, usize, f64)> {
+    let valid = edges.iter().filter(|&&(a, b, w)| {
+        a != b && a < node_count && b < node_count && w > 0.0 && w.is_finite()
+    });
     let max_log = valid
         .clone()
-        .map(|&(_, _, w)| (w as f64).ln_1p())
+        .map(|&(_, _, w)| w.ln_1p())
         .fold(0.0, f64::max);
     if max_log <= 0.0 {
         return Vec::new();
     }
     valid
-        .filter(|&&(_, _, w)| w > 0)
-        .map(|&(a, b, w)| (a, b, (w as f64).ln_1p() / max_log))
+        .map(|&(a, b, w)| (a, b, w.ln_1p() / max_log))
         .collect()
 }
 
@@ -220,7 +221,7 @@ fn sunflower(node_count: usize) -> Vec<(f64, f64)> {
 /// Returns one `(x, y)` per node in `0..=10000`. The longer axis spans the full range, the shorter
 /// axis is centered, and the aspect ratio is preserved. Isolated nodes float on the gravity ring.
 /// Output is empty for `node_count == 0` and `(5000, 5000)` when the layout has no extent.
-pub(crate) fn positions(node_count: usize, edges: &[(usize, usize, u64)]) -> Vec<(f64, f64)> {
+pub(crate) fn positions(node_count: usize, edges: &[(usize, usize, f64)]) -> Vec<(f64, f64)> {
     if node_count == 0 {
         return Vec::new();
     }
@@ -305,7 +306,7 @@ mod tests {
 
     #[test]
     fn bounds_and_extent() {
-        let edges: Vec<_> = (0..99).map(|i| (i, i + 1, 3)).collect();
+        let edges: Vec<_> = (0..99).map(|i| (i, i + 1, 3.0)).collect();
         let p = positions(100, &edges);
         assert_eq!(p.len(), 100);
         assert!(in_range(&p));
@@ -325,7 +326,7 @@ mod tests {
 
     #[test]
     fn deterministic() {
-        let edges = [(0, 1, 5), (1, 2, 1), (3, 4, 9), (2, 4, 2)];
+        let edges = [(0, 1, 5.0), (1, 2, 1.0), (3, 4, 9.0), (2, 4, 2.0)];
         assert_eq!(positions(6, &edges), positions(6, &edges));
     }
 
@@ -333,12 +334,12 @@ mod tests {
     fn connected_closer_than_disconnected() {
         // Two cliques of 3 nodes each, no edges between them.
         let edges = [
-            (0, 1, 4),
-            (1, 2, 4),
-            (0, 2, 4),
-            (3, 4, 4),
-            (4, 5, 4),
-            (3, 5, 4),
+            (0, 1, 4.0),
+            (1, 2, 4.0),
+            (0, 2, 4.0),
+            (3, 4, 4.0),
+            (4, 5, 4.0),
+            (3, 5, 4.0),
         ];
         let p = positions(7, &edges); // node 6 isolated
         assert!(in_range(&p));
@@ -348,8 +349,18 @@ mod tests {
 
     #[test]
     fn invalid_edges_ignored() {
-        let clean = positions(3, &[(0, 1, 2)]);
-        let noisy = positions(3, &[(0, 1, 2), (1, 1, 9), (0, 7, 9), (9, 2, 9), (0, 1, 0)]);
+        let clean = positions(3, &[(0, 1, 2.0)]);
+        let noisy = positions(
+            3,
+            &[
+                (0, 1, 2.0),
+                (1, 1, 9.0),
+                (0, 7, 9.0),
+                (9, 2, 9.0),
+                (0, 1, 0.0),
+                (0, 1, f64::NAN),
+            ],
+        );
         assert_eq!(clean, noisy);
     }
 

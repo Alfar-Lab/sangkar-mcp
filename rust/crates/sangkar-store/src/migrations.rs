@@ -21,12 +21,16 @@ pub const FTS_SQL: &str = include_str!("../migrations/raw/0001_fts.sql");
 
 /// Every migration in application order: the modeled stream first, the raw stream after it,
 /// because raw SQL may depend on a modeled table (`node_fts` needs `node_fts_state`).
-pub const MIGRATIONS: [(&str, &str); 3] = [
+pub const MIGRATIONS: [(&str, &str); 4] = [
     ("0000_init", INIT_SQL),
     ("raw/0001_fts", FTS_SQL),
     (
         "raw/0002_graph_layout",
         include_str!("../migrations/raw/0002_graph_layout.sql"),
+    ),
+    (
+        "raw/0003_graph_edges",
+        include_str!("../migrations/raw/0003_graph_edges.sql"),
     ),
 ];
 
@@ -43,7 +47,7 @@ pub const fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-const _: () = assert!(schema_version() == 3);
+const _: () = assert!(schema_version() == 4);
 
 /// One `meta` value, `None` when there is no `meta` table, no such key, or the value is not text.
 ///
