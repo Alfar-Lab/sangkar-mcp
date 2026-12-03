@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0-beta.1] — 2026-12-03
+
+- Browse registered repositories in the daemon’s loopback dashboard. Explore files and symbols, navigate the project graph by mouse or keyboard, and inspect calls, containment, inheritance, and imports.
+- Run tools from the dashboard, confirm reindexing, and switch an answer’s payload between JSON and TOON without running the tool again.
+- **Breaking:** `sangkar telemetry` and its standalone HTML report are gone. Open the Telemetry page at the URL shown by `sangkar daemon status --json` to view executions and per-tool outcomes and latency. Older telemetry logs remain readable. See the [dashboard guide](docs/my-product/WEBUI.md).
+- **Graph storage:** The index now stores a spatial layout for the dashboard. If the whole-project graph is empty after upgrading, run `sangkar index --mode full --force` in the repository to rebuild it.
+
 ## [0.9.0-beta.1] — 2026-12-01
 
 - Telemetry now summarizes executions by tool: call counts, outcomes, and median and maximum latency.
@@ -20,5 +27,6 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.10.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.10.0-beta.1
 [0.9.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.9.0-beta.1
 [0.8.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.8.0-beta.1
