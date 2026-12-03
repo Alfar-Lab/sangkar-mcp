@@ -390,7 +390,7 @@ export default function ProjectGraph({ project, selected, selectionKey, onSelect
   // A generation change mid-load means the cached stats are stale. Stop and let the user retry rather than loop.
   const stale = () => setState({ status: 'error', message: 'Graph changed while loading. Retry to reload.' });
   return (
-    <section class={'graph-canvas project-graph' + (selected ? ' project-graph-focused' : '')} aria-label="Project graph">
+    <section class="graph-canvas project-graph" aria-label="Project graph">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="text-sm font-semibold">Project graph</h3>
         {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted">{state.nodes} nodes · {state.edges} edges</p>}

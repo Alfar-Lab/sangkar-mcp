@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, projectPath } from '../../lib/helper.ts';
 import IndexTree from './components/IndexTree.jsx';
+import RelationshipGraph from './components/RelationshipGraph.jsx';
 import SymbolGraph from './components/SymbolGraph.jsx';
 import ToolConsole from './components/ToolConsole.jsx';
 import './sangkar.css';
@@ -59,18 +60,26 @@ export default function Sangkar({ project, onGraphInfo }) {
         revision={revision}
         selectionKey={selection?.seq ?? 0}
         project={project}
-        mode={mode}
-        onMode={setMode}
         lockMessage={lockMessage}
         onDismissLock={() => setLockMessage(null)}
         symbol={selection?.symbol}
         previous={selection?.previous}
         onSelect={handleSelect}
         onClear={() => setSelection(null)}
-        onImpact={symbol => setRequestedTool(prev => ({ name: 'impact', symbol, seq: (prev?.seq ?? 0) + 1 }))}
       />
-      <div data-slot="tool-console" class="min-w-0">
-        <ToolConsole project={project} onIndexed={handleIndexed} requestedTool={requestedTool} onIndexLock={setLockMessage} />
+      <div data-slot="right-panel">
+        <div data-slot="tool-console" class="min-w-0">
+          <ToolConsole project={project} onIndexed={handleIndexed} requestedTool={requestedTool} onIndexLock={setLockMessage} />
+        </div>
+        <RelationshipGraph
+          project={project}
+          selectionKey={selection?.seq ?? 0}
+          symbol={selection?.symbol}
+          mode={mode}
+          onMode={setMode}
+          onSelect={handleSelect}
+          onImpact={symbol => setRequestedTool(prev => ({ name: 'impact', symbol, seq: (prev?.seq ?? 0) + 1 }))}
+        />
       </div>
     </div>
   );
