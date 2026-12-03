@@ -61,6 +61,9 @@ pub struct GraphStats {
 pub struct Neighbor {
     pub node: NodeRow,
     pub weight: i64,
+    /// The neighbour's published position, so the canvas can draw a 1-hop line to a node that is
+    /// outside the viewport it already holds.
+    pub layout: Option<NodeLayout>,
 }
 
 /// The published position of one node, so a reader can centre the camera on it without a viewport hit.
@@ -107,15 +110,19 @@ const NODE: &str = concat!(
 const INCOMING: &str = concat!(
     "SELECT ",
     node_select!(),
-    ", e.weight FROM graph_call_edges e",
+    ", e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
+    " FROM graph_call_edges e",
     " JOIN node n ON n.id = e.source JOIN file f ON f.id = n.file_id",
+    " LEFT JOIN node_layouts l ON l.id = n.id",
     " WHERE e.target = ?1 ORDER BY e.weight DESC, e.source"
 );
 const OUTGOING: &str = concat!(
     "SELECT ",
     node_select!(),
-    ", e.weight FROM graph_call_edges e",
+    ", e.weight, l.x AS layout_x, l.y AS layout_y, l.degree AS layout_degree",
+    " FROM graph_call_edges e",
     " JOIN node n ON n.id = e.target JOIN file f ON f.id = n.file_id",
+    " LEFT JOIN node_layouts l ON l.id = n.id",
     " WHERE e.source = ?1 ORDER BY e.weight DESC, e.target"
 );
 const LAYOUT: &str = "SELECT x, y, degree FROM node_layouts WHERE id = ?1";
@@ -248,6 +255,7 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
                 Ok(Neighbor {
                     node: node_from_row(r)?,
                     weight: r.get("weight")?,
+                    layout: layout_of(r)?,
                 })
             },
         )
@@ -258,6 +266,19 @@ pub fn neighbors(conn: &Conn, id: i64) -> Result<Option<Neighbors>, AppError> {
         incoming: read("graph.neighbors.incoming", INCOMING)?,
         outgoing: read("graph.neighbors.outgoing", OUTGOING)?,
         generation,
+    }))
+}
+
+/// The `layout_x`/`layout_y`/`layout_degree` columns a neighbour select appends, absent for a node
+/// the published layout does not hold yet.
+fn layout_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<NodeLayout>> {
+    let Some(x) = row.get::<_, Option<f64>>("layout_x")? else {
+        return Ok(None);
+    };
+    Ok(Some(NodeLayout {
+        x,
+        y: row.get("layout_y")?,
+        degree: row.get("layout_degree")?,
     }))
 }
 

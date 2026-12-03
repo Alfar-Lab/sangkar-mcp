@@ -235,6 +235,24 @@ export function viewRect(view, width, height) {
   return { min_x: view.cx - halfX, max_x: view.cx + halfX, min_y: view.cy - halfY, max_y: view.cy + halfY };
 }
 
+// The 1-hop segments a focused symbol draws: one per incoming and outgoing call whose far end has a
+// published position, so a neighbour outside the current viewport still connects to the centre.
+export function hopSegments(focus, positions) {
+  if (!focus) return [];
+  const centre = positions.get(focus.id) ?? focus.node;
+  if (!centre || !Number.isFinite(centre.x) || !Number.isFinite(centre.y)) return [];
+  const segments = [];
+  for (const { node, source } of [
+    ...focus.incoming.map(entry => ({ node: entry.node, source: true })),
+    ...focus.outgoing.map(entry => ({ node: entry.node, source: false })),
+  ]) {
+    const other = positions.get(node.id) ?? (Number.isFinite(node.x) && Number.isFinite(node.y) ? node : null);
+    if (!other) continue;
+    segments.push({ related: node.id, from: source ? other : centre, to: source ? centre : other });
+  }
+  return segments;
+}
+
 // Nearest node whose circle lies within `radius` screen px of the point, or null.
 export function hitNode(nodes, view, width, height, px, py, radius = 8) {
   let best = null;
@@ -261,6 +279,18 @@ const LABEL_MAX = 28;
 
 // The node's own name on the canvas: a file shows its basename, a callable its name with `()`, any
 // other symbol its plain name. The kind stays legible through the colour and the legend.
+/**
+ * Greedy label placement: claims a box only when it touches no claimed label, so the first (highest
+ * degree) name wins the space and a crowded view stays legible instead of overprinting.
+ */
+export function placeLabel(placed: number[][], rect: number[]): boolean {
+  for (const [left, top, right, bottom] of placed) {
+    if (rect[0] < right && rect[2] > left && rect[1] < bottom && rect[3] > top) return false;
+  }
+  placed.push(rect);
+  return true;
+}
+
 export function graphLabel(node) {
   const kind = String(node?.kind ?? '');
   const raw = String((kind === 'file' ? node?.path ?? node?.name : node?.name ?? node?.qn) ?? '');

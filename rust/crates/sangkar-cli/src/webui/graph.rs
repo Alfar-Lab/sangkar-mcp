@@ -87,7 +87,8 @@ fn stats_json(stats: &GraphStats) -> Value {
 
 fn neighbors_json(found: &Neighbors) -> Value {
     // The focused node carries its layout so the dashboard can centre the camera on a symbol chosen
-    // outside the canvas; neighbours have no position until a viewport returns them.
+    // A 1-hop line needs both ends: the focus and every neighbour carry their published position,
+    // including neighbours outside the viewport the client currently holds.
     let mut node = symbol_json(&found.node);
     if let Some(layout) = &found.layout {
         node["x"] = json!(layout.x);
@@ -103,7 +104,13 @@ fn neighbors_json(found: &Neighbors) -> Value {
 }
 
 fn neighbor_json(neighbor: &Neighbor) -> Value {
-    json!({"node": symbol_json(&neighbor.node), "weight": neighbor.weight})
+    let mut node = symbol_json(&neighbor.node);
+    if let Some(layout) = &neighbor.layout {
+        node["x"] = json!(layout.x);
+        node["y"] = json!(layout.y);
+        node["degree"] = json!(layout.degree);
+    }
+    json!({"node": node, "weight": neighbor.weight})
 }
 
 fn symbol_json(node: &NodeRow) -> Value {

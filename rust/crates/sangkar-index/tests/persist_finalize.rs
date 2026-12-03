@@ -217,6 +217,32 @@ fn published_call_layout_supports_inclusive_viewport_and_weighted_neighbors() {
         .expect("the focused node carries its published layout");
     assert_eq!((layout.x, layout.y), (x, y));
     assert_eq!(layout.degree, 2);
+    // Every neighbour carries its position too: a 1-hop line must reach a node the viewport does
+    // not hold, or a focused symbol outside the camera draws no edge at all.
+    let caller_layout = ego.incoming[0]
+        .layout
+        .expect("the caller carries its published layout");
+    let caller_node = all
+        .nodes
+        .iter()
+        .find(|node| node.id == caller.to_string())
+        .expect("the caller is in the viewport");
+    assert_eq!(
+        (caller_layout.x, caller_layout.y),
+        (caller_node.x, caller_node.y)
+    );
+    let other_layout = ego.outgoing[0]
+        .layout
+        .expect("the callee's own caller carries its published layout");
+    let other_node = all
+        .nodes
+        .iter()
+        .find(|node| node.id == other.to_string())
+        .expect("the outgoing neighbour is in the viewport");
+    assert_eq!(
+        (other_layout.x, other_layout.y),
+        (other_node.x, other_node.y)
+    );
     assert!(neighbors(&conn, i64::MAX).unwrap().is_none());
 }
 
