@@ -140,14 +140,14 @@ function GraphResult({ project, symbol, mode, onSelect, onImpact }) {
     setResult({ status: 'loading' });
     (async () => {
       try {
-        const envelope = await api(projectPath(project.id, '/tools/trace'), {
+        const answer = await api(projectPath(project.id, '/tools/trace'), {
           method: 'POST',
           body: { query, path, depth: GRAPH_DEPTH, ...(cursor ? { cursor } : {}) },
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
-        if (!envelope || typeof envelope.status !== 'string') throw new TypeError('Trace response is not an envelope.');
-        setResult({ status: 'done', envelope });
+        if (!answer?.envelope || typeof answer.envelope.status !== 'string') throw new TypeError('Trace response is not an envelope.');
+        setResult({ status: 'done', envelope: answer.envelope });
       } catch (error) {
         if (controller.signal.aborted) return;
         setResult({ status: 'failed', code: error.code, message: error.message });
