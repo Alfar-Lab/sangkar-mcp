@@ -448,12 +448,13 @@ test('graph cursors keep later relationships accessible', async ({ page, daemon 
     const input = { ...route.request().postDataJSON() };
     delete input.cursor;
     const upstream = await route.fetch({ postData: input });
-    const envelope = await upstream.json();
+    const answer = await upstream.json();
+    const { envelope } = answer;
     const [first, ...remaining] = envelope.payload.in;
     envelope.payload.in = cursor ? remaining : [first];
     envelope.truncated = !cursor;
     envelope.next = cursor ? null : 'trace-page-2';
-    await route.fulfill({ response: upstream, json: envelope });
+    await route.fulfill({ response: upstream, json: answer });
   });
   await openSangkar(page, daemon.origin, daemon.repos.a);
   await page.locator('button[aria-label="src/main.rs"]').click();
@@ -497,6 +498,29 @@ test('search and summary: a search returns rows and the envelope summary renders
   await assertClean(seen);
 });
 
+test('output toggles between the payload as JSON and as TOON without re-running the tool', async ({ page, daemon }) => {
+  const seen = observe(page);
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  await runTool(page, 'search');
+  await page.locator('#tool-field-query').fill('helper');
+  await page.getByRole('button', { name: 'Run search', exact: true }).click();
+  const output = page.locator('pre.panel-json').last();
+  await expect(output).toContainText(`{\n  "`);
+  const json = await output.textContent();
+
+  await page.getByRole('button', { name: 'TOON', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'TOON', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const toon = await output.textContent();
+  expect(toon).not.toBe(json);
+  expect(toon).not.toContain('\n  "');
+  expect(toon).toMatch(/^[a-z_]+: /m);
+  expect(seen.requests.filter(url => url.endsWith('/tools/search'))).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'JSON', exact: true }).click();
+  await expect(output).toHaveText(json ?? '');
+  await assertClean(seen);
+});
+
 test('index confirmed: Confirm runs tools/index and shows the result', async ({ page, daemon }) => {
   const seen = observe(page);
   await openSangkar(page, daemon.origin, daemon.repos.c);
@@ -507,14 +531,17 @@ test('index confirmed: Confirm runs tools/index and shows the result', async ({ 
   const response = page.waitForResponse(res => res.url().endsWith('/tools/index') && res.request().method() === 'POST');
   await page.getByRole('button', { name: 'Confirm index', exact: true }).click();
   const body = await (await response).json();
-  expect(body.status).toBe('ok');
+  expect(body.envelope.status).toBe('ok');
   await expect(page.getByText('Status:')).toBeVisible();
   await assertClean(seen);
 });
 
 test('index locked: the graph stays open when a writer already holds the lock', async ({ page, daemon }) => {
   await page.route('**/tools/index', route => route.fulfill({ json: {
-    status: 'error', summary: 'Index is locked.', error: { code: 'index_locked', message: 'Another writer holds the lock.' },
+    envelope: {
+      status: 'error', summary: 'Index is locked.', error: { code: 'index_locked', message: 'Another writer holds the lock.' },
+    },
+    toon: 'status: error',
   } }));
   await openSangkar(page, daemon.origin, daemon.repos.a);
   await page.locator('button[aria-label="src/main.rs"]').click();

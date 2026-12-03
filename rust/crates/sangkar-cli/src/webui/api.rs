@@ -272,8 +272,11 @@ impl Response {
         )
     }
 
-    fn tool(envelope: Envelope<Value>) -> Self {
-        Self::json(200, json!(envelope))
+    fn tool(envelope: ToolAnswer) -> Self {
+        Self::json(
+            200,
+            json!({"envelope": envelope.envelope, "toon": envelope.toon}),
+        )
     }
 }
 
@@ -308,6 +311,14 @@ pub struct Telemetry {
     pub recording_enabled: bool,
     /// Service supplies aggregate report JSON, not raw records or argument values.
     pub report: Value,
+}
+
+/// One tool call's answer: the envelope the tool produced and the same payload as TOON, which the
+/// dashboard's output toggle switches between without re-running the call.
+#[derive(Debug)]
+pub struct ToolAnswer {
+    pub envelope: Envelope<Value>,
+    pub toon: String,
 }
 
 #[derive(Debug)]
@@ -364,7 +375,7 @@ pub trait Handler {
         project_id: &ProjectId,
         tool: &str,
         args: Map<String, Value>,
-    ) -> Result<Envelope<Value>, ApiError>;
+    ) -> Result<ToolAnswer, ApiError>;
 }
 
 pub fn route(request: Request<'_>, handler: &mut impl Handler) -> Response {
@@ -848,14 +859,17 @@ mod tests {
             project_id: &ProjectId,
             tool: &str,
             args: Map<String, Value>,
-        ) -> Result<Envelope<Value>, ApiError> {
+        ) -> Result<ToolAnswer, ApiError> {
             assert_eq!(project_id.as_str(), ID);
             if tool != "search" {
                 self.calls += 1;
                 return Err(ApiError::NotFound);
             }
             assert!(args.is_empty() || args.get("query") == Some(&json!("fixture")));
-            self.answer(tool_envelope())
+            self.answer(ToolAnswer {
+                envelope: tool_envelope(),
+                toon: "status: error".to_owned(),
+            })
         }
     }
 
@@ -1190,7 +1204,10 @@ mod tests {
         let mut fake = Fake::default();
         let tool = fake.request("POST", &target("tools/search"), br#"{"query":"fixture"}"#);
         assert_eq!(tool.status, 200);
-        assert_eq!(tool.body, json!(tool_envelope()));
+        assert_eq!(
+            tool.body,
+            json!({"envelope": tool_envelope(), "toon": "status: error"})
+        );
         check_error(
             fake.request("POST", &target("tools/unknown"), b"{}"),
             404,

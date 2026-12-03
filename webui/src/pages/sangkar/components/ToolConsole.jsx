@@ -7,7 +7,6 @@ import {
   initialValues,
   isEnvelope,
   payloadText,
-  rawText,
   replayArguments,
 } from '../helper.ts';
 import './panels.css';
@@ -24,7 +23,7 @@ export default function ToolConsole({ project, onIndexed, onIndexLock, requested
   const [errors, setErrors] = useState({});
   const [confirmArgs, setConfirmArgs] = useState(null);
   const [run, setRun] = useState(null);
-  const [format, setFormat] = useState('formatted');
+  const [format, setFormat] = useState('json');
   const inFlight = useRef(null);
   const primedSeq = useRef(null);
 
@@ -83,17 +82,19 @@ export default function ToolConsole({ project, onIndexed, onIndexLock, requested
     setRun({ status: 'pending', projectId, tool: name, args });
     setConfirmArgs(null);
     try {
-      const envelope = await api(projectPath(projectId, '/tools/' + name), {
+      const answer = await api(projectPath(projectId, '/tools/' + name), {
         method: 'POST',
         body: args,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (!isEnvelope(envelope)) throw new Error('Response is not a tool envelope.');
-      setRun({ status: 'done', projectId, tool: name, args, envelope });
+      if (!isEnvelope(answer?.envelope) || typeof answer.toon !== 'string') {
+        throw new Error('Response is not a tool envelope.');
+      }
+      setRun({ status: 'done', projectId, tool: name, args, envelope: answer.envelope, toon: answer.toon });
       if (name === 'index') {
-        if (envelope.status === 'ok') onIndexed?.(projectId);
-        else if (envelope.error?.code === 'index_locked') onIndexLock?.(envelope.error.message || envelope.summary);
+        if (answer.envelope.status === 'ok') onIndexed?.(projectId);
+        else if (answer.envelope.error?.code === 'index_locked') onIndexLock?.(answer.envelope.error.message || answer.envelope.summary);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -298,7 +299,7 @@ function Outcome({ run, format, onFormat, replay, canContinue, onContinue }) {
 
   const { envelope } = run;
   const { error } = envelope;
-  const text = format === 'raw' ? rawText(envelope.payload) : payloadText(envelope.payload);
+  const text = format === 'toon' ? run.toon : payloadText(envelope.payload);
   return (
     <div class="panel-section grid content-start gap-2 text-[13px]">
       <p class="panel-muted">
@@ -331,8 +332,8 @@ function Outcome({ run, format, onFormat, replay, canContinue, onContinue }) {
       <div class="flex items-center justify-between gap-2">
         <p class="panel-label">Output</p>
         <div class="panel-segment" role="group" aria-label="Output format">
-          <button type="button" aria-pressed={format === 'formatted'} onClick={() => onFormat('formatted')}>Formatted</button>
-          <button type="button" aria-pressed={format === 'raw'} onClick={() => onFormat('raw')}>Raw</button>
+          <button type="button" aria-pressed={format === 'json'} onClick={() => onFormat('json')}>JSON</button>
+          <button type="button" aria-pressed={format === 'toon'} onClick={() => onFormat('toon')}>TOON</button>
         </div>
       </div>
       <pre class="panel-json">{text}</pre>

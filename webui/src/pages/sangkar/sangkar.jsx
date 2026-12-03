@@ -31,8 +31,8 @@ export default function Sangkar({ project, onGraphInfo }) {
     const controller = new AbortController();
     api(projectPath(project.id, '/tools/status'), {
       method: 'POST', body: {}, signal: controller.signal,
-    }).then(envelope => {
-      if (!controller.signal.aborted) setStatus(envelope);
+    }).then(answer => {
+      if (!controller.signal.aborted) setStatus(answer?.envelope ?? null);
     }).catch(() => { /* Optional chrome; the workbench reports errors for explicit runs. */ });
     return () => controller.abort();
   }, [project.id, generation]);

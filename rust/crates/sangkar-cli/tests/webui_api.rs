@@ -296,8 +296,14 @@ fn tools_list_and_run_for_the_selected_project_only() {
         b"{}",
     );
     assert_eq!(run.status, 200);
-    assert_eq!(run.body["read_status"]["generation"], "gen-a");
-    assert_eq!(run.body["status"], "ok");
+    let envelope = &run.body["envelope"];
+    assert_eq!(envelope["read_status"]["generation"], "gen-a");
+    assert_eq!(envelope["status"], "ok");
+    let toon = run.body["toon"].as_str().expect("TOON payload");
+    assert_eq!(
+        serde_toon::from_str::<Value>(toon).expect("TOON decodes"),
+        envelope["payload"]
+    );
 
     let other = api.handle(
         "POST",
@@ -305,7 +311,7 @@ fn tools_list_and_run_for_the_selected_project_only() {
         b"{}",
     );
     assert_eq!(other.status, 200);
-    assert_ne!(other.body["read_status"]["generation"], "gen-a");
+    assert_ne!(other.body["envelope"]["read_status"]["generation"], "gen-a");
 
     let unknown = api.handle(
         "POST",

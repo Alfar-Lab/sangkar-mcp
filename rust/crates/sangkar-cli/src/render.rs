@@ -120,6 +120,16 @@ pub fn mcp_text<T: Serialize>(
     }
 }
 
+/// One payload as TOON, without a terminating newline: the dashboard's Output toggle shows the same
+/// value its JSON tab spells, so the two cannot disagree about what the tool answered.
+pub fn payload_toon<T: Serialize>(payload: &T) -> Result<String, AppError> {
+    serde_toon::to_string(payload).map_err(|error| {
+        AppError::internal(format!(
+            "the payload could not be rendered as TOON: {error}"
+        ))
+    })
+}
+
 /// The process code an envelope earns: a positive or negative answer is 0, the two failures are not.
 #[must_use]
 pub fn exit_code_of<T>(envelope: &Envelope<T>) -> i32 {

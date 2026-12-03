@@ -29,7 +29,8 @@ use sangkar_cli::args::{
 };
 use sangkar_cli::dispatch::{Invocation, USAGE, dispatch};
 use sangkar_cli::render::{
-    EXIT_FAILURE, EXIT_USAGE, exit_code_of, mcp_text, render_json, render_output, render_toon,
+    EXIT_FAILURE, EXIT_USAGE, exit_code_of, mcp_text, payload_toon, render_json, render_output,
+    render_toon,
 };
 use sangkar_core::envelope::{
     BootstrappingSpec, Coverage, Envelope, EnvelopeSpec, ReadStatus, TruncationReason, ambiguous,
@@ -1662,6 +1663,22 @@ fn both_forms_carry_the_same_envelope() {
     assert_eq!(
         decoded(&toon),
         serde_json::from_str::<Value>(&json).expect("JSON")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// payloadToon: one payload, decoded back to the value the JSON tab spells
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_dashboard_payload_toon_decodes_to_the_payload_it_was_given() {
+    let payload = status_payload();
+    let text = payload_toon(&payload).expect("TOON");
+    // The dashboard embeds it in a JSON field, so it is not a line stream and carries no newline.
+    assert!(!text.ends_with('\n'));
+    assert_eq!(
+        serde_toon::from_str::<Value>(&text).expect("TOON decodes"),
+        payload
     );
 }
 

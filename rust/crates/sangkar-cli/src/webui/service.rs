@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::api::{
     ApiError, FileEntry, Handler, Project, ProjectId, Request, Response, SymbolEntry, Telemetry,
-    ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery, ViewportQuery, route,
+    ToolAnswer, ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery, ViewportQuery, route,
 };
 use super::projects::{ProjectNotFound, list_projects, resolve_project};
 use super::{graph, telemetry, tools, tree};
@@ -202,9 +202,13 @@ impl Handler for Service<'_> {
         project_id: &ProjectId,
         tool: &str,
         args: Map<String, Value>,
-    ) -> Result<Envelope<Value>, ApiError> {
+    ) -> Result<ToolAnswer, ApiError> {
         let config = self.project(project_id)?;
         let envelope = tools::invoke(&config, tool, args)?;
-        serde_json::from_value(envelope).map_err(|_| ApiError::Internal)
+        let envelope: Envelope<Value> =
+            serde_json::from_value(envelope).map_err(|_| ApiError::Internal)?;
+        let toon =
+            crate::render::payload_toon(&envelope.payload).map_err(|_| ApiError::Internal)?;
+        Ok(ToolAnswer { envelope, toon })
     }
 }

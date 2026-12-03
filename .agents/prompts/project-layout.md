@@ -103,7 +103,7 @@ rust/crates/sangkar-daemon/         the background process; never depends on too
 rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that names tools + index + daemon
   rust/crates/sangkar-cli/src/dispatch.rs        the process entry point: five verbs, else a tool name
   rust/crates/sangkar-cli/src/args.rs            the parser, driven by the manifests' field descriptors
-  rust/crates/sangkar-cli/src/render.rs          compact wire projection, TOON/JSON encoding, exit codes
+  rust/crates/sangkar-cli/src/render.rs          compact wire projection, TOON/JSON envelopes, dashboard TOON payloads, exit codes
   rust/crates/sangkar-cli/src/route.rs           the post-conditions every envelope passes, and its spec
   rust/crates/sangkar-cli/src/mcp.rs             `rmcp` 3.11 over newline-delimited JSON-RPC on stdio
   rust/crates/sangkar-cli/src/repo.rs            the `repo` verb: add, remove, list, config
