@@ -5,6 +5,7 @@ use sangkar_core::cursor::{Cursor, CursorExpectation, CursorPayload, CursorResul
 use sangkar_core::envelope::Envelope;
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_domain::diff::sha256_hex;
+use sangkar_store::read::graph::{Bounds, MAX_NODES};
 use sangkar_telemetry::report::is_since_literal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -13,6 +14,26 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const TREE_PAGE_SIZE: usize = 100;
 const PREFIX: &str = "/webui/api/";
 const TREE_CURSOR_TOOL: &str = "webui.tree";
+pub const VIEWPORT_DEFAULT_LIMIT: usize = 2_000;
+pub const GRAPH_ALIAS_PREFIX: &str = "/api/graph/";
+const VIEWPORT_KEYS: &[&str] = &["min_x", "max_x", "min_y", "max_y", "limit", "types"];
+const ALIAS_VIEWPORT_KEYS: &[&str] = &[
+    "project_id",
+    "min_x",
+    "max_x",
+    "min_y",
+    "max_y",
+    "limit",
+    "types",
+];
+
+/// Parsed `viewport` query. Bounds are finite and ordered; `limit` is 1..=MAX_NODES.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewportQuery {
+    pub bounds: Bounds,
+    pub limit: usize,
+    pub types: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -61,6 +82,17 @@ pub enum Route {
     Graph {
         project_id: ProjectId,
         after: Option<String>,
+    },
+    GraphViewport {
+        project_id: ProjectId,
+        query: ViewportQuery,
+    },
+    GraphStats {
+        project_id: ProjectId,
+    },
+    GraphNeighbors {
+        project_id: ProjectId,
+        id: i64,
     },
     Tool {
         project_id: ProjectId,
@@ -319,6 +351,14 @@ pub trait Handler {
     ) -> Result<Telemetry, ApiError>;
     fn tree(&mut self, project_id: &ProjectId, query: &TreeQuery) -> Result<TreePage, ApiError>;
     fn graph(&mut self, project_id: &ProjectId, after: Option<&str>) -> Result<Value, ApiError>;
+    fn graph_viewport(
+        &mut self,
+        project_id: &ProjectId,
+        query: &ViewportQuery,
+    ) -> Result<Value, ApiError>;
+    fn graph_stats(&mut self, project_id: &ProjectId) -> Result<Value, ApiError>;
+    /// `NotFound` when the node is not in the published graph.
+    fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError>;
     fn tool(
         &mut self,
         project_id: &ProjectId,
@@ -340,6 +380,15 @@ pub fn route(request: Request<'_>, handler: &mut impl Handler) -> Response {
         Ok(Route::Graph { project_id, after }) => handler
             .graph(&project_id, after.as_deref())
             .map(|page| Response::json(200, page)),
+        Ok(Route::GraphViewport { project_id, query }) => handler
+            .graph_viewport(&project_id, &query)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphStats { project_id }) => handler
+            .graph_stats(&project_id)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphNeighbors { project_id, id }) => handler
+            .graph_neighbors(&project_id, id)
+            .map(|page| Response::json(200, page)),
         Ok(Route::Tool {
             project_id,
             tool,
@@ -356,9 +405,12 @@ pub fn parse_request(request: Request<'_>) -> Result<Route, ApiError> {
         .target
         .split_once('?')
         .unwrap_or((request.target, ""));
+    if let Some(rest) = path.strip_prefix(GRAPH_ALIAS_PREFIX) {
+        return parse_graph_alias(&request, rest, query);
+    }
     let path = path.strip_prefix(PREFIX).ok_or(ApiError::NotFound)?;
     let invalid = ApiError::InvalidArgument;
-    let segments: Vec<_> = path.split('/').take(5).collect();
+    let segments: Vec<_> = path.split('/').take(6).collect();
     match segments.as_slice() {
         ["projects"] | ["tools"] => {
             require_request(&request, "GET")?;
@@ -411,6 +463,30 @@ pub fn parse_request(request: Request<'_>) -> Result<Route, ApiError> {
             };
             Ok(Route::Graph { project_id, after })
         }
+        ["projects", id, "graph", "viewport"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            let fields = graph_fields(query, VIEWPORT_KEYS)?;
+            Ok(Route::GraphViewport {
+                project_id,
+                query: viewport_query(&fields)?,
+            })
+        }
+        ["projects", id, "graph", "stats"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            graph_fields(query, &[])?;
+            Ok(Route::GraphStats { project_id })
+        }
+        ["projects", id, "graph", "node", node, "neighbors"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            graph_fields(query, &[])?;
+            Ok(Route::GraphNeighbors {
+                project_id,
+                id: node_id(node)?,
+            })
+        }
         ["projects", id, "tools", tool] if !id.is_empty() && !tool.is_empty() => {
             require_request(&request, "POST")?;
             let project_id = ProjectId::parse(id)?;
@@ -447,6 +523,130 @@ fn is_tree_path(value: &str) -> bool {
         && value
             .split('/')
             .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// Graph queries accept only the listed keys, each at most once. Counted before decoding.
+fn graph_fields(query: &str, allowed: &[&str]) -> Result<Vec<(String, String)>, ApiError> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let invalid = ApiError::InvalidArgument;
+    if query.split('&').count() > allowed.len() {
+        return Err(invalid);
+    }
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for field in query.split('&') {
+        let (key, value) = field.split_once('=').ok_or(invalid)?;
+        let key = decode_query(key)?;
+        if !allowed.contains(&key.as_str()) || fields.iter().any(|(seen, _)| seen.as_str() == key) {
+            return Err(invalid);
+        }
+        let value = decode_query(value)?;
+        fields.push((key, value));
+    }
+    Ok(fields)
+}
+
+fn viewport_query(fields: &[(String, String)]) -> Result<ViewportQuery, ApiError> {
+    let invalid = ApiError::InvalidArgument;
+    let field = |key: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| k.as_str() == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let coord = |key: &str| {
+        field(key)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .ok_or(invalid)
+    };
+    let bounds = Bounds {
+        min_x: coord("min_x")?,
+        max_x: coord("max_x")?,
+        min_y: coord("min_y")?,
+        max_y: coord("max_y")?,
+    };
+    if bounds.min_x > bounds.max_x || bounds.min_y > bounds.max_y {
+        return Err(invalid);
+    }
+    let limit = match field("limit") {
+        None => VIEWPORT_DEFAULT_LIMIT,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=MAX_NODES).contains(n))
+            .ok_or(invalid)?,
+    };
+    let types = match field("types") {
+        None => Vec::new(),
+        Some(csv) => csv
+            .split(',')
+            .map(|kind| {
+                if !kind.is_empty()
+                    && kind
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                {
+                    Ok(kind.to_owned())
+                } else {
+                    Err(invalid)
+                }
+            })
+            .collect::<Result<Vec<String>, ApiError>>()?,
+    };
+    Ok(ViewportQuery {
+        bounds,
+        limit,
+        types,
+    })
+}
+
+fn node_id(raw: &str) -> Result<i64, ApiError> {
+    let invalid = ApiError::InvalidArgument;
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid);
+    }
+    raw.parse().map_err(|_| invalid)
+}
+
+/// `/api/graph/...` alias: the project comes from the required `project_id` query key.
+fn parse_graph_alias(request: &Request<'_>, path: &str, query: &str) -> Result<Route, ApiError> {
+    let segments: Vec<_> = path.split('/').take(4).collect();
+    match segments.as_slice() {
+        ["viewport"] => {
+            require_request(request, "GET")?;
+            let fields = graph_fields(query, ALIAS_VIEWPORT_KEYS)?;
+            Ok(Route::GraphViewport {
+                project_id: project_field(&fields)?,
+                query: viewport_query(&fields)?,
+            })
+        }
+        ["stats"] => {
+            require_request(request, "GET")?;
+            let fields = graph_fields(query, &["project_id"])?;
+            Ok(Route::GraphStats {
+                project_id: project_field(&fields)?,
+            })
+        }
+        ["node", node, "neighbors"] => {
+            require_request(request, "GET")?;
+            let fields = graph_fields(query, &["project_id"])?;
+            Ok(Route::GraphNeighbors {
+                project_id: project_field(&fields)?,
+                id: node_id(node)?,
+            })
+        }
+        _ => Err(ApiError::NotFound),
+    }
+}
+
+fn project_field(fields: &[(String, String)]) -> Result<ProjectId, ApiError> {
+    let (_, id) = fields
+        .iter()
+        .find(|(key, _)| key.as_str() == "project_id")
+        .ok_or(ApiError::InvalidArgument)?;
+    ProjectId::parse(id)
 }
 
 fn query_fields(query: &str) -> Result<Vec<(String, String)>, ApiError> {
@@ -618,6 +818,31 @@ mod tests {
             self.answer(json!({"project_id": project_id, "generation": "gen-1", "nodes": [], "edges": [], "next": after}))
         }
 
+        fn graph_viewport(
+            &mut self,
+            project_id: &ProjectId,
+            query: &ViewportQuery,
+        ) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(
+                json!({"limit": query.limit, "types": query.types, "min_x": query.bounds.min_x}),
+            )
+        }
+
+        fn graph_stats(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(json!({"total_nodes": 0}))
+        }
+
+        fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            if id == 404 {
+                self.calls += 1;
+                return Err(ApiError::NotFound);
+            }
+            self.answer(json!({"id": id.to_string()}))
+        }
+
         fn tool(
             &mut self,
             project_id: &ProjectId,
@@ -704,6 +929,111 @@ mod tests {
         let denied = fake.request("POST", &path, b"{}");
         assert_eq!((denied.status, denied.allow), (405, Some("GET")));
         assert_eq!(fake.calls, 2);
+    }
+
+    #[test]
+    fn graph_viewport_stats_neighbors_routes_and_validation() {
+        let mut fake = Fake::default();
+        let base = format!("/webui/api/projects/{ID}/graph");
+        let ok = fake.request(
+            "GET",
+            &format!("{base}/viewport?min_x=0&max_x=1&min_y=0&max_y=1"),
+            b"",
+        );
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body["limit"], VIEWPORT_DEFAULT_LIMIT);
+        let typed = fake.request(
+            "GET",
+            &format!(
+                "{base}/viewport?min_x=-2.5&max_x=1&min_y=0&max_y=1&limit=5000&types=function,class"
+            ),
+            b"",
+        );
+        assert_eq!(typed.body["limit"], 5000);
+        assert_eq!(typed.body["types"], json!(["function", "class"]));
+        for query in [
+            "min_x=0&max_x=1&min_y=0&max_y=1&limit=0",
+            "min_x=0&max_x=1&min_y=0&max_y=1&limit=5001",
+            "min_x=1&max_x=0&min_y=0&max_y=1",
+            "min_x=0&max_x=NaN&min_y=0&max_y=1",
+            "min_x=0&max_x=inf&min_y=0&max_y=1",
+            "min_x=0&max_x=1&min_y=0",
+            "min_x=0&max_x=1&min_y=0&max_y=1&types=a;b",
+            "min_x=0&max_x=1&min_y=0&max_y=1&types=a,,b",
+            "min_x=0&max_x=1&min_y=0&max_y=1&extra=1",
+            "min_x=0&min_x=0&max_x=1&min_y=0&max_y=1",
+        ] {
+            check_error(
+                fake.request("GET", &format!("{base}/viewport?{query}"), b""),
+                400,
+                "invalid_argument",
+            );
+        }
+        assert_eq!(
+            fake.request("GET", &format!("{base}/stats"), b"").status,
+            200
+        );
+        check_error(
+            fake.request("GET", &format!("{base}/stats?x=1"), b""),
+            400,
+            "invalid_argument",
+        );
+        let node = fake.request("GET", &format!("{base}/node/42/neighbors"), b"");
+        assert_eq!(node.body, json!({"id": "42"}));
+        check_error(
+            fake.request("GET", &format!("{base}/node/abc/neighbors"), b""),
+            400,
+            "invalid_argument",
+        );
+        check_error(
+            fake.request("GET", &format!("{base}/node/404/neighbors"), b""),
+            404,
+            "not_found",
+        );
+        let denied = fake.request("POST", &format!("{base}/stats"), b"{}");
+        assert_eq!(denied.allow, Some("GET"));
+    }
+
+    #[test]
+    fn graph_alias_requires_project_id_and_rejects_extra_keys() {
+        let mut fake = Fake::default();
+        let bounds = "min_x=0&max_x=1&min_y=0&max_y=1";
+        let ok = fake.request(
+            "GET",
+            &format!("/api/graph/viewport?project_id={ID}&{bounds}"),
+            b"",
+        );
+        assert_eq!(ok.status, 200);
+        assert_eq!(
+            fake.request("GET", &format!("/api/graph/stats?project_id={ID}"), b"")
+                .status,
+            200
+        );
+        assert_eq!(
+            fake.request(
+                "GET",
+                &format!("/api/graph/node/7/neighbors?project_id={ID}"),
+                b""
+            )
+            .body,
+            json!({"id": "7"})
+        );
+        for path in [
+            format!("/api/graph/stats"),
+            format!("/api/graph/viewport?{bounds}"),
+            format!("/api/graph/stats?project_id={ID}&x=1"),
+            format!("/api/graph/stats?project_id=BAD"),
+            format!("/api/graph/node/7/neighbors"),
+            format!("/api/graph/unknown?project_id={ID}"),
+        ] {
+            let status = fake.request("GET", &path, b"").status;
+            assert!(status == 400 || status == 404, "{path} -> {status}");
+        }
+        assert_eq!(
+            fake.request("POST", &format!("/api/graph/stats?project_id={ID}"), b"{}")
+                .allow,
+            Some("GET")
+        );
     }
 
     #[test]

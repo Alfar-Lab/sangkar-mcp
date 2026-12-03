@@ -379,6 +379,7 @@ pub fn finalize_generation(
     .map_err(|error| failed("naming the generation that removed a symbol", error))?;
     let tombstones = settled_tombstones(tx, generation_id)?;
 
+    rebuild_graph_layout(tx, generation_id)?;
     let nodes = count(tx, COUNT_NODES)?;
     let edges = count(tx, COUNT_EDGES)?;
     // The graph's file count, not this run's: the incremental planner owns "which files changed",
@@ -694,6 +695,64 @@ fn write_meta_once(tx: &Transaction<'_>, key: &str, value: &str) -> Result<(), A
     tx.execute(INSERT_META_ONCE, params![key, value])
         .map_err(|error| failed(format!("recording meta.{key}"), error))?;
     Ok(())
+}
+
+/// Rebuild the visualization projection in the same transaction as its generation seal.
+fn rebuild_graph_layout(tx: &Transaction<'_>, generation_id: &str) -> Result<(), AppError> {
+    tx.execute_batch(
+        "DELETE FROM node_spatial_idx;
+         DELETE FROM node_layouts;
+         DELETE FROM graph_call_edges;
+         INSERT INTO graph_call_edges (source, target, weight)
+         SELECT src_id, dst_id, sum(occurrences) FROM edge WHERE kind = 'calls'
+         GROUP BY src_id, dst_id;",
+    )
+    .map_err(|error| failed("rebuilding call edges", error))?;
+    let ids = ids(tx, "SELECT id FROM node ORDER BY id")?;
+    let indices: std::collections::HashMap<_, _> = ids.iter().copied().zip(0..).collect();
+    let mut degrees = vec![0_i64; ids.len()];
+    let mut edges = Vec::new();
+    let mut statement = tx
+        .prepare("SELECT source, target, weight FROM graph_call_edges ORDER BY source, target")
+        .map_err(|error| failed("preparing layout springs", error))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|error| failed("querying layout springs", error))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| failed("reading layout springs", error))?
+    {
+        let read = |column| {
+            row.get::<_, i64>(column)
+                .map_err(|error| failed("mapping layout spring", error))
+        };
+        let (source, target, weight) = (read(0)?, read(1)?, read(2)?);
+        let a = indices[&source];
+        let b = indices[&target];
+        degrees[a] += 1;
+        degrees[b] += 1;
+        edges.push((a, b, weight as u64));
+    }
+
+    let positions = crate::layout::positions(ids.len(), &edges);
+    let mut insert = tx
+        .prepare("INSERT INTO node_layouts (id, x, y, degree) VALUES (?1, ?2, ?3, ?4)")
+        .map_err(|error| failed("preparing layout insert", error))?;
+    for ((id, (x, y)), degree) in ids.into_iter().zip(positions).zip(degrees) {
+        insert
+            .execute(params![id, x, y, degree])
+            .map_err(|error| failed("writing layout point", error))?;
+    }
+    tx.execute(
+        "INSERT INTO node_spatial_idx SELECT id, x, x, y, y FROM node_layouts",
+        [],
+    )
+    .map_err(|error| failed("writing spatial index", error))?;
+    write_meta(
+        tx,
+        sangkar_store::schema::META_GRAPH_LAYOUT_GENERATION,
+        generation_id,
+    )
 }
 
 /// One `count(*)` read. The statement is a constant at every call site, never assembled from input.

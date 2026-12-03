@@ -69,8 +69,8 @@ const SET_PARENT: &str = "UPDATE node SET parent_id = ?1 WHERE id = ?2";
 const SELECT_NODE_ID_BY_QN: &str = "SELECT id FROM node WHERE qn = ?1";
 
 const INSERT_EDGE: &str = concat!(
-    "INSERT INTO edge (src_id, dst_id, kind, tier, file_id, line, local_name, evidence)",
-    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT DO NOTHING"
+    "INSERT INTO edge (src_id, dst_id, kind, tier, file_id, line, local_name, evidence, occurrences)",
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING"
 );
 
 const INSERT_UNRESOLVED: &str = concat!(
@@ -190,7 +190,8 @@ pub fn persist_unit(
                 site,
                 edge.line,
                 edge.local_name,
-                edge.evidence
+                edge.evidence,
+                edge.occurrences
             ])
             .map_err(|error| write_failed("inserting an edge", error))?;
         edges += 1;

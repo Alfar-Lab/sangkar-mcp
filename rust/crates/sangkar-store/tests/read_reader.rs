@@ -473,7 +473,7 @@ fn meta_for_reads_the_identity_and_the_generation_it_binds_to() {
         reader.meta_for().expect("read the meta"),
         GraphMeta {
             // Written by `migrate`: one ledger row per embedded migration file.
-            schema_version: Some(2),
+            schema_version: Some(sangkar_store::migrations::schema_version()),
             generation: Some("gen-1".to_owned()),
             // `gen-1` is the publish the graph is serving; `latest_generation` is `gen-2`.
             generation_seq: Some(1),

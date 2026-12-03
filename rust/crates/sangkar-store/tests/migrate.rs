@@ -116,12 +116,12 @@ fn migrates_an_empty_database_file() {
     assert_eq!(result.applied, expected_applied());
     assert_eq!(result.schema_version, schema_version());
     assert_eq!(
-        result.schema_version, 2,
+        result.schema_version, 3,
         "one version per embedded migration"
     );
     assert!(!result.rebuild_required);
-    assert_eq!(read_schema_version(&conn), 2);
-    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("2"));
+    assert_eq!(read_schema_version(&conn), 3);
+    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("3"));
     assert!(path.exists(), "the migration ran against a real file");
 }
 
@@ -157,7 +157,7 @@ fn a_second_migrate_is_a_no_op() {
 
     assert!(second.applied.is_empty(), "applied: {:?}", second.applied);
     assert_eq!(second.from_version, second.schema_version);
-    assert_eq!(second.from_version, 2);
+    assert_eq!(second.from_version, 3);
     assert_eq!(ledger_names(&conn), ledger_before);
     assert_eq!(
         meta_text(&conn, META_SCHEMA_VERSION),
@@ -167,7 +167,7 @@ fn a_second_migrate_is_a_no_op() {
 }
 
 #[test]
-fn the_eleven_modeled_tables_and_the_fts_objects_exist() {
+fn the_modeled_tables_and_virtual_indexes_exist() {
     let conn = open_migrated_in_memory();
     let tables = live_tables(&conn);
 
@@ -202,12 +202,24 @@ fn the_eleven_modeled_tables_and_the_fts_objects_exist() {
         "node_fts stopped being external content"
     );
 
-    // Nothing outside the modeled eleven, the runner's ledger, and the FTS5 objects: a stray
-    // table would mean the embedded SQL and this list disagree.
+    let graph_tables = [
+        "node_layouts",
+        "graph_call_edges",
+        "node_spatial_idx",
+        "node_spatial_idx_rowid",
+        "node_spatial_idx_node",
+        "node_spatial_idx_parent",
+    ];
+    for table in graph_tables {
+        assert!(tables.iter().any(|live| live == table), "missing {table}");
+    }
+
+    // A stray table would mean the embedded SQL and this list disagree.
     let unexpected: Vec<&String> = tables
         .iter()
         .filter(|live| {
             !TABLES.contains(&live.as_str())
+                && !graph_tables.contains(&live.as_str())
                 && live.as_str() != LEDGER_TABLE
                 && !live.starts_with("node_fts")
         })
@@ -227,7 +239,7 @@ fn a_partially_applied_migration_is_re_runnable() {
     let result = migrate(&mut conn).expect("a half-applied stream is re-runnable");
 
     assert_eq!(result.applied, expected_applied());
-    assert_eq!(read_schema_version(&conn), 2);
+    assert_eq!(read_schema_version(&conn), 3);
     assert!(
         live_tables(&conn).iter().any(|live| live == NODE_FTS),
         "the raw stream still ran after every modeled statement was skipped"
@@ -389,22 +401,11 @@ fn migrates_a_copy_of_a_typescript_built_database() {
     }
     let mut conn = conn;
     let from_version = read_schema_version(&conn);
-    assert_eq!(
-        from_version,
-        schema_version(),
-        "the TypeScript database records a different schema version"
-    );
-
-    let result = migrate(&mut conn).expect("migrate the TypeScript-built database");
-
-    assert!(
-        result.applied.is_empty(),
-        "the copy is already current, so nothing may run: {:?}",
-        result.applied
-    );
+    let result = migrate(&mut conn).expect("migrate the copied database");
+    assert_eq!(result.applied, expected_applied()[from_version as usize..]);
     assert_eq!(result.from_version, from_version);
-    assert_eq!(result.schema_version, 2);
-    assert_eq!(read_schema_version(&conn), 2);
+    assert_eq!(result.schema_version, 3);
+    assert_eq!(read_schema_version(&conn), 3);
 
     // The graph itself is untouched by the runner, and the FTS table it will query is there.
     let nodes: i64 = conn

@@ -1,26 +1,44 @@
 import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
-import { GRAPH_CELL, GRAPH_KINDS, graphPoint, overviewLayout } from '../helper.ts';
+import {
+  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, graphSymbol, hitNode,
+  isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect,
+} from '../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
 const EMPTY = { status: 'loading' };
 const ZOOM_STEP = 1.6;
+const MIN_ZOOM = 0.25; // Fraction of the fit zoom.
+const NODE_RADIUS = 4;
+const HIT_RADIUS = 8;
+const LABEL_LIMIT = 200;
+const EDGE_ALPHA = 0.5;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
+// Reading order, so Arrow keys walk nodes predictably.
+const byPosition = (a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function GraphCanvas({ layout, selected, onSelect }) {
+function GraphCanvas({ project, generation, bounds, onSelect, onStale }) {
   const canvasRef = useRef(null);
   const drag = useRef(null);
   const frame = useRef(0);
   const pendingCamera = useRef(null);
+  const neighbourRequest = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0, ratio: 1 });
+  // Camera: `zoom` screen px per world unit; (cx, cy) is the world point at the canvas centre. Null = fit.
   const [camera, setCamera] = useState(null);
-  const [active, setActive] = useState(null);
+  const [viewport, setViewport] = useState({ nodes: null, edges: [], truncated: false, edgesTruncated: false, error: null });
+  const [focus, setFocus] = useState(null);
+  const [activeId, setActiveId] = useState(null);
   const { width, height, ratio } = size;
-  const scale = Math.min(1, width / layout.width, height / layout.height) || 1;
-  const view = camera ?? { scale, x: (width - layout.width * scale) / 2, y: (height - layout.height * scale) / 2 };
-  const selectedIndex = layout.byQn.get(selected?.qn);
-  const focus = layout.nodes[active ?? selectedIndex];
+  const fit = useMemo(() => fitCamera(bounds, width, height), [bounds, width, height]);
+  const view = camera ?? fit;
+  const { zoom, cx, cy } = view;
+  const nodes = viewport.nodes ?? [];
+  const ordered = useMemo(() => [...nodes].sort(byPosition), [viewport.nodes]);
+  const active = ordered.find(node => node.id === activeId) ?? null;
+  const focusNode = active ?? focus?.node ?? null;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -31,121 +49,174 @@ function GraphCanvas({ layout, selected, onSelect }) {
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame.current);
+      neighbourRequest.current?.abort();
     };
   }, []);
+
+  // Viewport fetch: debounced, and the previous request is aborted whenever the camera or size moves again.
+  useEffect(() => {
+    if (!width || !height) return undefined;
+    const controller = new AbortController();
+    const rect = viewRect({ zoom, cx, cy }, width, height);
+    const params = new URLSearchParams({
+      min_x: rect.min_x, max_x: rect.max_x, min_y: rect.min_y, max_y: rect.max_y, limit: GRAPH_VIEWPORT_LIMIT,
+    });
+    const timer = setTimeout(async () => {
+      try {
+        const payload = await api(projectPath(project.id, '/graph/viewport?' + params), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (!isGraphViewport(payload)) throw new TypeError('Unexpected project graph viewport.');
+        // A different generation means the stats are stale; reload them instead of mixing generations.
+        if (payload.generation !== generation) {
+          onStale();
+          return;
+        }
+        setViewport({
+          nodes: payload.nodes, edges: payload.edges, truncated: payload.truncated,
+          edgesTruncated: payload.edges_truncated, error: null,
+        });
+      } catch (error) {
+        if (!controller.signal.aborted) setViewport(prev => ({ ...prev, error: error.message }));
+      }
+    }, GRAPH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [project.id, generation, width, height, zoom, cx, cy]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas.getContext('2d');
-    if (!context || !width || !height) return;
+    if (!context || !width || !height || viewport.nodes === null) return;
     const vars = getComputedStyle(canvas);
     const color = token => vars.getPropertyValue('--color-' + token).trim();
     const palette = new Map(COLORS.map(kind => [kind, color('node-' + kind)]));
+    const at = node => toScreen(view, width, height, node.x, node.y);
+    const byId = new Map(nodes.map(node => [node.id, node]));
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
     context.clearRect(0, 0, width, height);
-    context.translate(view.x, view.y);
-    context.scale(view.scale, view.scale);
-    const left = -view.x / view.scale;
-    const right = (width - view.x) / view.scale;
-    const top = -view.y / view.scale;
-    const bottom = (height - view.y) / view.scale;
 
-    function drawEdges(focused) {
-      context.beginPath();
-      for (const edge of focused ? layout.adjacent.get(selectedIndex) ?? [] : layout.edges) {
-        const [src, dst] = edge;
-        const a = graphPoint(layout, src);
-        const b = graphPoint(layout, dst);
-        if (Math.max(a.x, b.x) < left || Math.min(a.x, b.x) > right
-          || Math.max(a.y, b.y) < top || Math.min(a.y, b.y) > bottom) continue;
-        context.moveTo(a.x, a.y);
-        if (src === dst) context.arc(a.x + 8, a.y - 8, 11, 2.25, 8.53);
-        else context.lineTo(b.x, b.y);
-      }
-      context.strokeStyle = color(focused ? 'accent' : 'node-edge');
-      context.lineWidth = (focused ? 1.5 : 0.65) / view.scale;
-      context.globalAlpha = focused ? 1 : Math.min(1, 0.09 + view.scale);
-      context.stroke();
-      context.globalAlpha = 1;
+    context.beginPath();
+    for (const edge of viewport.edges) {
+      const a = byId.get(edge.source);
+      const b = byId.get(edge.target);
+      if (!a || !b) continue;
+      const pa = at(a);
+      const pb = at(b);
+      context.moveTo(pa.x, pa.y);
+      context.lineTo(pb.x, pb.y);
     }
-    drawEdges(false);
-    if (selectedIndex !== undefined) drawEdges(true);
+    context.strokeStyle = color('node-edge');
+    context.lineWidth = 0.65;
+    context.globalAlpha = EDGE_ALPHA;
+    context.stroke();
+
+    // 1-hop highlight from the neighbours endpoint. A neighbour without coordinates is drawn only if it is in view.
+    const related = new Set();
+    if (focus) {
+      const positions = new Map(byId);
+      for (const { node } of [...focus.incoming, ...focus.outgoing]) {
+        if (Number.isFinite(node.x) && Number.isFinite(node.y)) positions.set(node.id, node);
+      }
+      const center = positions.get(focus.id) ?? focus.node;
+      context.beginPath();
+      for (const { node, source } of [
+        ...focus.incoming.map(({ node }) => ({ node, source: true })),
+        ...focus.outgoing.map(({ node }) => ({ node, source: false })),
+      ]) {
+        const other = positions.get(node.id);
+        if (!other || !center) continue;
+        related.add(node.id);
+        const [from, to] = source ? [other, center] : [center, other];
+        const pa = at(from);
+        const pb = at(to);
+        context.moveTo(pa.x, pa.y);
+        context.lineTo(pb.x, pb.y);
+      }
+      context.strokeStyle = color('accent');
+      context.lineWidth = 1.5;
+      context.globalAlpha = 1;
+      context.stroke();
+    }
+    context.globalAlpha = 1;
 
     context.textAlign = 'center';
     context.font = '11px monospace';
-    const labels = view.scale >= 0.62;
-    const radius = clamp(2 / view.scale, 8, GRAPH_CELL.height / 4);
-    const firstRow = Math.max(0, Math.floor((top - radius) / GRAPH_CELL.height));
-    const lastRow = Math.min(Math.ceil(layout.nodes.length / layout.columns) - 1, Math.floor((bottom + radius) / GRAPH_CELL.height));
-    const firstCol = Math.max(0, Math.floor((left - radius) / GRAPH_CELL.width));
-    const lastCol = Math.min(layout.columns - 1, Math.floor((right + radius) / GRAPH_CELL.width));
-    for (let row = firstRow; row <= lastRow; row++) {
-      for (let col = firstCol; col <= lastCol; col++) {
-        const i = row * layout.columns + col;
-        const node = layout.nodes[i];
-        if (!node) break;
-        const { x, y } = graphPoint(layout, i);
-        const kind = palette.has(node.kind) ? node.kind : 'other';
+    const labels = nodes.length <= LABEL_LIMIT;
+    for (const node of nodes) {
+      const { x, y } = at(node);
+      if (x < -NODE_RADIUS || x > width + NODE_RADIUS || y < -NODE_RADIUS || y > height + NODE_RADIUS) continue;
+      context.beginPath();
+      context.arc(x, y, NODE_RADIUS, 0, Math.PI * 2);
+      context.fillStyle = palette.get(kindOf(node));
+      context.fill();
+      if (node.id === focus?.id || node.id === activeId || related.has(node.id)) {
         context.beginPath();
-        context.arc(x, y, radius, 0, Math.PI * 2);
-        context.fillStyle = palette.get(kind);
-        context.fill();
-        if (i === active || i === selectedIndex) {
-          context.beginPath();
-          context.arc(x, y, radius + 3 / view.scale, 0, Math.PI * 2);
-          context.strokeStyle = color('foreground');
-          context.lineWidth = 1.5 / view.scale;
-          context.stroke();
-        }
-        if (labels) context.fillText(kind, x, y + 23);
+        context.arc(x, y, NODE_RADIUS + 3, 0, Math.PI * 2);
+        context.strokeStyle = color(node.id === activeId ? 'foreground' : 'accent');
+        context.lineWidth = 1.5;
+        context.stroke();
       }
+      if (labels) context.fillText(kindOf(node), x, y + 16);
     }
-  }, [layout, width, height, ratio, view.x, view.y, view.scale, active, selectedIndex]);
+  }, [viewport, focus, activeId, width, height, ratio, zoom, cx, cy]);
 
-  function zoom(factor) {
-    const next = clamp(view.scale * factor, scale, 2.4);
-    const x = width / 2;
-    const y = height / 2;
-    setCamera({ scale: next, x: x - (x - view.x) * next / view.scale, y: y - (y - view.y) * next / view.scale });
+  function zoomBy(factor) {
+    const next = clamp(view.zoom * factor, fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM);
+    setCamera({ zoom: next, cx: view.cx, cy: view.cy });
   }
 
-  function pointAt(event) {
-    const { left, top } = canvasRef.current.getBoundingClientRect();
-    const x = (event.clientX - left - view.x) / view.scale;
-    const y = (event.clientY - top - view.y) / view.scale;
-    if (x < 0 || y < 0 || x >= layout.width) return null;
-    const index = Math.floor(y / GRAPH_CELL.height) * layout.columns + Math.floor(x / GRAPH_CELL.width);
-    if (index >= layout.nodes.length) return null;
-    const center = graphPoint(layout, index);
-    const hit = Math.hypot(center.x - x, center.y - y) <= Math.max(13, 5 / view.scale)
-      || (view.scale >= 0.62 && y >= center.y + 11 && y <= center.y + 25 && Math.abs(x - center.x) <= 29);
-    return hit ? index : null;
-  }
-
-  function select(index) {
-    if (index === null) return;
-    onSelect(layout.nodes[index]);
+  function inspect(node) {
+    neighbourRequest.current?.abort();
+    const controller = new AbortController();
+    neighbourRequest.current = controller;
+    setFocus({ id: node.id, node, incoming: [], outgoing: [], loading: true, error: null });
+    onSelect(graphSymbol(node));
+    api(projectPath(project.id, `/graph/node/${encodeURIComponent(node.id)}/neighbors`), { signal: controller.signal })
+      .then(payload => {
+        if (controller.signal.aborted) return;
+        if (!isGraphNeighbors(payload)) throw new TypeError('Unexpected project graph neighbors.');
+        if (payload.generation !== generation) {
+          onStale();
+          return;
+        }
+        setFocus({ id: node.id, node, incoming: payload.incoming, outgoing: payload.outgoing, loading: false, error: null });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          setFocus({ id: node.id, node, incoming: [], outgoing: [], loading: false, error: error.message });
+        }
+      });
   }
 
   function keydown(event) {
-    const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -layout.columns, ArrowDown: layout.columns };
-    const step = steps[event.key];
-    if (step !== undefined || event.key === 'Home' || event.key === 'End') {
+    const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      const current = active ?? selectedIndex;
-      const index = event.key === 'Home' ? 0 : event.key === 'End' ? layout.nodes.length - 1
-        : clamp(current === undefined ? 0 : current + step, 0, layout.nodes.length - 1);
-      setActive(index);
-      const { x, y } = graphPoint(layout, index);
-      if (x * view.scale + view.x < 22 || x * view.scale + view.x > width - 22
-        || y * view.scale + view.y < 22 || y * view.scale + view.y > height - 22) {
-        setCamera({ scale: view.scale, x: width / 2 - x * view.scale, y: height / 2 - y * view.scale });
-      }
-    } else if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      select(active ?? selectedIndex ?? 0);
+      if (active) inspect(active);
+      return;
+    }
+    if (!ordered.length || (!(event.key in steps) && event.key !== 'Home' && event.key !== 'End')) return;
+    event.preventDefault();
+    const current = ordered.findIndex(node => node.id === (activeId ?? focus?.id));
+    const last = ordered.length - 1;
+    let index;
+    if (event.key === 'Home') index = 0;
+    else if (event.key === 'End') index = last;
+    else index = current < 0 ? 0 : clamp(current + steps[event.key], 0, last);
+    const node = ordered[index];
+    setActiveId(node.id);
+    const p = toScreen(view, width, height, node.x, node.y);
+    if (p.x < 22 || p.x > width - 22 || p.y < 22 || p.y > height - 22) {
+      setCamera({ zoom, cx: node.x, cy: node.y });
     }
   }
+
+  const notes = [];
+  if (viewport.truncated) notes.push(`Showing the first ${GRAPH_VIEWPORT_LIMIT} nodes in view. Zoom in for more.`);
+  if (viewport.edgesTruncated) notes.push('Some edges in view are not shown.');
+  if (viewport.error) notes.push(`Could not load nodes: ${viewport.error}`);
 
   return (
     <>
@@ -153,11 +224,10 @@ function GraphCanvas({ layout, selected, onSelect }) {
         ref={canvasRef} class="project-graph-canvas" width={Math.round(width * ratio)} height={Math.round(height * ratio)}
         role="application" aria-label="Project graph canvas" aria-describedby="project-graph-help" tabIndex={0}
         onKeyDown={keydown}
-        onBlur={() => setActive(null)}
+        onBlur={() => setActiveId(null)}
         onPointerDown={event => {
           if (event.button !== 0) return;
-          const point = { x: event.clientX, y: event.clientY };
-          drag.current = { ...point, view, moved: false };
+          drag.current = { x: event.clientX, y: event.clientY, view, moved: false };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
         onPointerMove={event => {
@@ -167,7 +237,7 @@ function GraphCanvas({ layout, selected, onSelect }) {
           const dy = event.clientY - start.y;
           if (!start.moved && Math.hypot(dx, dy) < 4) return;
           start.moved = true;
-          pendingCamera.current = { ...start.view, x: start.view.x + dx, y: start.view.y + dy };
+          pendingCamera.current = { zoom: start.view.zoom, cx: start.view.cx - dx / start.view.zoom, cy: start.view.cy - dy / start.view.zoom };
           if (!frame.current) frame.current = requestAnimationFrame(() => {
             frame.current = 0;
             setCamera(pendingCamera.current);
@@ -175,8 +245,10 @@ function GraphCanvas({ layout, selected, onSelect }) {
         }}
         onPointerUp={event => {
           if (drag.current && !drag.current.moved) {
-            setActive(null);
-            select(pointAt(event));
+            const { left, top } = canvasRef.current.getBoundingClientRect();
+            const hit = hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS);
+            setActiveId(null);
+            if (hit) inspect(hit);
           }
           drag.current = null;
         }}
@@ -184,14 +256,20 @@ function GraphCanvas({ layout, selected, onSelect }) {
       />
       <div class="project-graph-footer">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">
-          {focus ? `${focus.kind}: ${focus.qn}` : 'Drag to pan. Arrow keys move; Enter opens details.'}
+          {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : viewport.nodes === null ? 'Loading nodes…'
+            : 'Drag to pan. Arrow keys move; Enter opens details.'}
+          {focus && !active && focus.loading ? ' · loading neighbours…' : ''}
+          {focus && !active && focus.error ? ` · neighbours: ${focus.error}` : ''}
+          {focus && !active && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
         </p>
         <div class="flex shrink-0 gap-1">
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={view.scale <= scale} onClick={() => zoom(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom in" disabled={view.scale >= 2.4} onClick={() => zoom(ZOOM_STEP)}><Plus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom in" disabled={view.zoom >= fit.zoom * GRAPH_MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
           <button type="button" class="dashboard-control px-2" aria-label="Fit graph" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
         </div>
       </div>
+      {notes.length > 0 && <p role="status" class="text-xs text-muted">{notes.join(' ')}</p>}
+      {viewport.nodes !== null && !nodes.length && !viewport.error && <p role="status" class="text-xs text-muted">No nodes in this view. Fit the graph or pan.</p>}
     </>
   );
 }
@@ -202,68 +280,45 @@ export default function ProjectGraph({ project, selected, onSelect }) {
   useEffect(() => {
     const controller = new AbortController();
     setState(EMPTY);
-    (async () => {
-      let restarted = false;
-      let generation;
-      let after = null;
-      const nodes = [];
-      const edges = [];
-      do {
-        const query = after === null ? '' : '?' + new URLSearchParams({ after });
-        let page;
-        try {
-          page = await api(projectPath(project.id, '/graph' + query), { signal: controller.signal });
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          if (error.code !== 'stale_cursor' || restarted || after === null) throw error;
-          restarted = true;
-          nodes.length = edges.length = 0;
-          after = null;
-          generation = undefined;
-          continue;
-        }
+    api(projectPath(project.id, '/graph/stats'), { signal: controller.signal })
+      .then(stats => {
         if (controller.signal.aborted) return;
-        if (!page || !Array.isArray(page.nodes) || !Array.isArray(page.edges) || typeof page.generation !== 'string'
-          || (generation !== undefined && page.generation !== generation)
-          || !(page.next === null || (typeof page.next === 'string' && page.next && page.next !== after))) {
-          throw new TypeError('Unexpected project graph page.');
-        }
-        generation = page.generation;
-        nodes.push(...page.nodes);
-        edges.push(...page.edges);
-        after = page.next;
-        if (after === null) {
-          setState({ status: 'ready', nodes, edges });
-          return;
-        }
-      } while (!controller.signal.aborted);
-    })().catch(error => {
-      if (!controller.signal.aborted) setState({ status: error.code === 'not_indexed' ? 'missing' : 'error', message: error.message });
-    });
+        if (!isGraphStats(stats)) throw new TypeError('Unexpected project graph stats.');
+        setState(stats.bounds === null || stats.total_nodes === 0
+          ? { status: 'empty', nodes: 0, edges: stats.total_edges }
+          : { status: 'ready', generation: stats.generation, bounds: stats.bounds, nodes: stats.total_nodes, edges: stats.total_edges });
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setState({ status: error.code === 'not_indexed' ? 'missing' : 'error', message: error.message });
+      });
     return () => controller.abort();
   }, [project.id, retry]);
 
-  const layout = useMemo(() => state.status === 'ready' ? overviewLayout(state.nodes, state.edges) : null, [state]);
+  const reload = () => setRetry(value => value + 1);
+  // A generation change mid-load means the cached stats are stale. Stop and let the user retry rather than loop.
+  const stale = () => setState({ status: 'error', message: 'Graph changed while loading. Retry to reload.' });
   return (
     <section class={'graph-canvas project-graph' + (selected ? ' project-graph-focused' : '')} aria-label="Project graph">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="text-sm font-semibold">Project graph</h3>
-        {layout && <p class="font-mono text-xs text-muted">{layout.nodes.length} nodes · {state.edges.length} edges</p>}
+        {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted">{state.nodes} nodes · {state.edges} edges</p>}
       </div>
       {state.status === 'loading' && <p role="status" class="text-sm text-muted">Loading project graph…</p>}
       {state.status === 'missing' && <p role="status" class="text-sm text-muted">No published index for this project.</p>}
       {state.status === 'error' && <div role="alert" class="grid gap-2 text-sm text-danger">
         <p>Could not load project graph: {state.message}</p>
-        <button type="button" class="dashboard-control w-fit px-3 text-foreground" onClick={() => setRetry(value => value + 1)}>Retry graph</button>
+        <button type="button" class="dashboard-control w-fit px-3 text-foreground" onClick={reload}>Retry graph</button>
       </div>}
-      {layout && (layout.nodes.length ? <>
+      {state.status === 'empty' && <p role="status" class="text-sm text-muted">No nodes in the published graph.</p>}
+      {state.status === 'ready' && <>
         <ul class="project-graph-legend" aria-label="Node types">
-          {(layout.nodes.some(node => !GRAPH_KINDS.includes(node.kind)) ? COLORS : GRAPH_KINDS).map(kind => (
+          {COLORS.map(kind => (
             <li key={kind} style={{ '--node-color': `var(--color-node-${kind})` }}><i aria-hidden="true" />{kind}</li>
           ))}
         </ul>
-        <GraphCanvas layout={layout} selected={selected} onSelect={onSelect} />
-      </> : <p role="status" class="text-sm text-muted">No nodes in the published graph.</p>)}
+        <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
+          onSelect={onSelect} onStale={stale} />
+      </>}
     </section>
   );
 }

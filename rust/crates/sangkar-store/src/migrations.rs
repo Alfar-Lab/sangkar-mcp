@@ -1,4 +1,4 @@
-//! The two SQL streams, embedded from this crate's own `migrations/` directory
+//! The SQL streams, embedded from this crate's own `migrations/` directory
 //! (`TECH-SPEC.md` §5.4.4).
 //!
 //! The DDL is `drizzle-kit generate` output from `src/shared/store/schema.ts`, and the FTS5
@@ -21,7 +21,14 @@ pub const FTS_SQL: &str = include_str!("../migrations/raw/0001_fts.sql");
 
 /// Every migration in application order: the modeled stream first, the raw stream after it,
 /// because raw SQL may depend on a modeled table (`node_fts` needs `node_fts_state`).
-pub const MIGRATIONS: [(&str, &str); 2] = [("0000_init", INIT_SQL), ("raw/0001_fts", FTS_SQL)];
+pub const MIGRATIONS: [(&str, &str); 3] = [
+    ("0000_init", INIT_SQL),
+    ("raw/0001_fts", FTS_SQL),
+    (
+        "raw/0002_graph_layout",
+        include_str!("../migrations/raw/0002_graph_layout.sql"),
+    ),
+];
 
 /// Ledger table. Not modeled in `schema.ts` on purpose: it belongs to the runner, not the graph.
 pub const LEDGER_TABLE: &str = "schema_migration";
@@ -36,13 +43,7 @@ pub const fn schema_version() -> i64 {
     MIGRATIONS.len() as i64
 }
 
-/// What this build ships, pinned at compile time: a third `.sql` file that reaches the ledger
-/// without a second entry in [`MIGRATIONS`] is a version every existing `graph.db` would have to
-/// be rebuilt for, so it fails the build here instead of a database at runtime.
-const _: () = assert!(
-    schema_version() == 2,
-    "two migrations ship: 0000_init and raw/0001_fts, so schema_version() must be 2"
-);
+const _: () = assert!(schema_version() == 3);
 
 /// One `meta` value, `None` when there is no `meta` table, no such key, or the value is not text.
 ///

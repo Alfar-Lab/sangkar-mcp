@@ -205,47 +205,100 @@ test('graph: project overview opens one-hop details by keyboard without hiding t
   await assertClean(seen);
 });
 
-test('graph: overview follows all pages and a file circle opens file details', async ({ page, daemon }) => {
-  const { a } = daemon.repos;
-  const generation = 'test-generation';
-  const cursors = [];
-  await page.route(`**/projects/${a.id}/graph**`, route => {
-    const after = new URL(route.request().url()).searchParams.get('after');
-    cursors.push(after);
-    const first = { id: 1, kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', file: 'src/main.rs' };
-    const last = { id: 2, kind: 'function', name: 'helper', qn: MAIN_QN, file: 'src/main.rs' };
-    return route.fulfill({ json: after
-      ? { generation, nodes: [last], edges: [{ src: 1, dst: 2 }], next: null }
-      : { generation, nodes: [first], edges: [], next: 'page-2' } });
+const GENERATION = 'test-generation';
+const FILE_NODE = { id: '1', kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', path: 'src/main.rs', start_line: null, end_line: null, x: -100, y: 0, degree: 1 };
+const FN_NODE = { id: '2', kind: 'function', name: 'helper', qn: MAIN_QN, path: 'src/main.rs', start_line: 4, end_line: 4, x: 100, y: 0, degree: 1 };
+
+// Mocks the canonical graph routes. Viewport answers every request with the full node set; stats reports its bounds.
+async function mockGraph(page, repo, { stats, viewport, neighbors } = {}) {
+  const calls = { stats: 0, viewport: [], neighbors: [] };
+  await page.route(`**/projects/${repo.id}/graph/stats`, route => {
+    calls.stats += 1;
+    return route.fulfill({ json: stats ?? { total_nodes: 2, total_edges: 1, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION } });
   });
+  await page.route(`**/projects/${repo.id}/graph/viewport?**`, route => {
+    const url = new URL(route.request().url());
+    calls.viewport.push(url.searchParams);
+    if (viewport) return viewport(route);
+    return route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [{ source: '2', target: '1', weight: 1 }], truncated: false, edges_truncated: false } });
+  });
+  await page.route(`**/projects/${repo.id}/graph/node/*/neighbors`, route => {
+    const id = route.request().url().split('/node/')[1].split('/')[0];
+    calls.neighbors.push(id);
+    if (neighbors) return neighbors(route, id);
+    return route.fulfill({ json: { generation: GENERATION, node: FN_NODE, incoming: [{ node: FILE_NODE, weight: 1 }], outgoing: [] } });
+  });
+  return calls;
+}
+
+test('graph: stats initialise the canvas and the viewport request carries finite bounds and limit', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
-  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
-  // Both circles occupy one row. The first is left of center, 6 layout units above its label.
-  const { width, height } = await canvas.boundingBox();
-  await canvas.click({ position: { x: width / 2 - 46, y: height / 2 - 6 } });
-  await expect(page.getByRole('heading', { name: 'main.rs', exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Project graph' })).toBeVisible();
-  expect(cursors).toEqual([null, 'page-2']);
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  const params = calls.viewport.at(-1);
+  for (const key of ['min_x', 'max_x', 'min_y', 'max_y']) expect(Number.isFinite(Number(params.get(key)))).toBe(true);
+  expect(params.get('limit')).toBe('2000');
+  expect(Number(params.get('min_x'))).toBeLessThan(Number(params.get('max_x')));
 });
 
-test('graph: stale overview cursor discards earlier nodes and restarts once', async ({ page, daemon }) => {
+test('graph: empty bounds render the empty state without a viewport request', async ({ page, daemon }) => {
   const { a } = daemon.repos;
-  const cursors = [];
-  await page.route(`**/projects/${a.id}/graph**`, route => {
-    const after = new URL(route.request().url()).searchParams.get('after');
-    cursors.push(after);
-    if (after) return route.fulfill({ status: 409, json: { error: { code: 'stale_cursor', message: 'Graph changed' } } });
-    const node = { id: 1, kind: 'function', name: 'helper', qn: MAIN_QN, file: 'src/main.rs' };
-    if (cursors.length === 1) {
-      return route.fulfill({ json: { generation: 'old', nodes: [node], edges: [], next: 'stale-page' } });
-    }
-    return route.fulfill({ json: { generation: 'new', nodes: [node], edges: [], next: null } });
+  const calls = await mockGraph(page, a, { stats: { total_nodes: 0, total_edges: 0, bounds: null, generation: GENERATION } });
+  await openSangkar(page, daemon.origin, a);
+  await expect(page.getByRole('region', { name: 'Project graph' }).getByRole('status').filter({ hasText: 'No nodes in the published graph.' })).toBeVisible();
+  expect(calls.viewport).toEqual([]);
+});
+
+test('graph: a viewport from a different generation is discarded and the graph reloads stats', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  let served = 0;
+  const calls = await mockGraph(page, a, {
+    viewport: route => {
+      served += 1;
+      const generation = served === 1 ? 'other-generation' : GENERATION;
+      return route.fulfill({ json: { generation, nodes: [FILE_NODE], edges: [], truncated: false, edges_truncated: false } });
+    },
   });
   await openSangkar(page, daemon.origin, a);
-  await expect(page.getByRole('region', { name: 'Project graph' }).getByText('1 nodes · 0 edges')).toBeVisible();
-  expect(cursors).toEqual([null, 'stale-page', null]);
+  await expect(page.getByRole('region', { name: 'Project graph' }).getByRole('alert')).toContainText('Graph changed while loading');
+  expect(calls.stats).toBe(1);
+});
+
+test('graph: a click on a node inspects its one-hop neighbours and cancels the stale request', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  // Function node sits at world x=100 (right edge of the fit bounds); the canvas fits it with 24px padding.
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+  expect(calls.neighbors).toEqual(['2']);
+  await expect(overview.getByText(/1 in, 0 out/)).toBeVisible();
+});
+
+test('graph: a neighbours response from a different generation is ignored', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, {
+    neighbors: route => route.fulfill({ json: { generation: 'other', node: FN_NODE, incoming: [], outgoing: [] } }),
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  // Nodes arrive after the debounced viewport request; wait for them before clicking.
+  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await expect(overview.getByRole('alert')).toContainText('Graph changed while loading');
+  expect(calls.neighbors).toEqual(['2']);
 });
 
 test('graph: one-hop relationships render, switch views, and navigate to a neighbor', async ({ page, daemon }) => {
