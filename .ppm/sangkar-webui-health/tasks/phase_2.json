@@ -1,0 +1,98 @@
+{
+  "phase": "phase_2",
+  "title": "Health audit drawer",
+  "tasks": [
+    {
+      "id": "TASK-013",
+      "title": "Build the Health audit drawer component",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/sangkar/components/main_panel/HealthDrawer.jsx"
+      ],
+      "details": {
+        "goal": "Render cycles, hubs and orphans as one keyboard-accessible disclosure that never fetches on its own.",
+        "contract": "Add webui/src/pages/sangkar/components/main_panel/HealthDrawer.jsx. Props only: open, health (the /graph/health payload or null), state (idle, loading, missing, error, ready), error, orphans (the current page or null), orphansState, query, onQuery, onPage, onSelect, onHighlight, onClose. Layout: absolute inset-y-0 right-0 z-20 w-[22rem] max-w-[90%] overflow-y-auto border-l border-border bg-panel, labelled by its heading, with a close button. Tabs Cycles, Hubs and Orphans as role=tablist with role=tab (aria-selected, roving tabIndex) and role=tabpanel, switched by click and by ArrowLeft/ArrowRight; the active tab survives re-renders. Cycles: one row per cycle with size, a cross-file badge when crosses_files, and up to twelve member buttons (kind, symbol name, path:line) plus a more-members note when members_truncated. Hubs: rows with qn, I via instabilityText, Ca, blast_size and path:line, in the payload order. Orphans: a search input (value from props, change through onQuery), rows with qn, kind and path:start_line-end_line, the header total, and previous/next controls driven by onPage and the payload next. States: loading one line, missing or error with the message, empty per tab with a sentence, and a partial caption when health.basis.blast.complete is false or a relation is gte. Every row is a button that calls onSelect(symbol-shaped object) and onHighlight(intent) as appropriate. Theme tokens only; no fetch, no document-level listener, no new dependency.",
+        "steps": [
+          "Build the shell, heading, close control and tab strip with keyboard handling.",
+          "Add the three tab bodies and their empty/partial captions.",
+          "Add the orphan search input and paging controls as prop callbacks.",
+          "Check every interactive row is a button with a full accessible name."
+        ],
+        "verify": "npm --prefix webui run build exits 0 and ! rg -n \"fetch\\(|api\\(\" webui/src/pages/sangkar/components/main_panel/HealthDrawer.jsx succeeds (no matches). Done when the component renders from props alone, exposes the three tabs with roles and arrow keys, and uses only theme tokens (rg -n \"#[0-9a-fA-F]{3,6}\" prints nothing)."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:33:38Z"
+    },
+    {
+      "id": "TASK-014",
+      "title": "Wire the toolbar toggle, fetch and intent dispatch",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/sangkar/components/ProjectGraph.jsx",
+        "webui/src/pages/sangkar/components/main_panel/GraphHeader.jsx"
+      ],
+      "pre_request": [
+        "TASK-013"
+      ],
+      "details": {
+        "goal": "Open the drawer from the graph toolbar, load its payload once per generation, and turn a row click into a highlight intent.",
+        "contract": "In ProjectGraph.jsx own healthOpen, the health payload and its state, the orphan page/query state, and the highlight intent. Fetch /graph/health the first time the drawer opens and again whenever the graph generation changes while it is open (single AbortController, no polling, no refetch on tab switch). Fetch /graph/health/orphans with limit 100, q from the debounced (250 ms) query, and after from the page offset; abort the previous page request on a new one. A 409 not_indexed sets state missing with the existing sentence; other failures set error with the message and a retry action. Map a drawer row to the existing selection path: onSelect(symbol) plus an intent { seq, kind, ids, label }, where a cycle intent carries every member id and the label 'Cycle of N symbols', a hub or orphan carries its own id and the label from its qn. Pass health, orphans, states, query and the callbacks into HealthDrawer; pass intent into GraphBody (TASK-009 already applies it). In GraphHeader.jsx add one Health button (lucide Activity) in the filter row with aria-expanded, aria-controls pointing at the drawer region id and the same dashboard-tab styling; do not change filters, presets or counters. Keep the drawer mounted only while open. No payload shape changes, no new dependency.",
+        "steps": [
+          "Add the header toggle with its aria wiring.",
+          "Add the health and orphan fetches with abort, debounce and generation invalidation.",
+          "Add row-click selection plus intent construction and pass both children their props."
+        ],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" all exit 0. Done when opening the drawer issues exactly one health request, a generation change refetches it, and a cycle click produces a highlight caption without a new projection request."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:54:28Z"
+    },
+    {
+      "id": "TASK-015",
+      "title": "Spec the Health drawer",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "pre_request": [
+        "TASK-014"
+      ],
+      "details": {
+        "goal": "Prove the drawer opens, lists, filters, pages and drives the canvas from the real browser suite.",
+        "contract": "Add specs to webui/e2e/dashboard.spec.js with names prefixed health:. Cover: the toolbar toggle opens the drawer and issues exactly one /graph/health request for the generation; switching tabs does not refetch; ArrowLeft/ArrowRight move between tabs and aria-selected follows; clicking a cycle row sets the highlight caption and does not request a new projection; clicking a hub row selects it and the right-hand trace panel shows the same qn; the orphan search debounces to one request scoped by q, the next control pages with after, and the total is rendered; a payload with basis.blast.complete false renders the partial caption; a 409 not_indexed renders the missing sentence; Esc closes the drawer and clears the highlight; assertClean reports no console or page errors. Assert DOM and captions, not canvas pixels. Keep existing specs byte-identical.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"health:\" exits 0, then the whole suite (no grep) exits 0. Done when each new spec asserts a request count or a caption and no existing spec body changed."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:33:44Z"
+    },
+    {
+      "id": "TASK-016",
+      "title": "Verify the audit drawer",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-013",
+        "TASK-014",
+        "TASK-015"
+      ],
+      "details": {
+        "goal": "Prove the drawer is complete and the graph interaction still holds before parity and scale evidence.",
+        "contract": "No source writes. Confirm the whole browser suite passes, the unit suite still passes, and the canvas specs from phase 1 are unchanged.",
+        "steps": [],
+        "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e all exit 0. Done when the report names the total spec count, states that scope graph and health specs both passed, and shows no modified line in a pre-existing spec."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:54:39Z"
+    }
+  ],
+  "updated_at": "2026-12-04T10:33:44Z"
+}

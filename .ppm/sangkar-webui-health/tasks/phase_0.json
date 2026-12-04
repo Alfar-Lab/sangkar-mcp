@@ -1,0 +1,158 @@
+{
+  "phase": "phase_0",
+  "title": "Read model over published health",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Read blast adjacency, node facts and hub rows",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-store/src/read/blast.rs",
+        "rust/crates/sangkar-store/src/read/mod.rs",
+        "rust/crates/sangkar-store/tests/read_blast.rs"
+      ],
+      "details": {
+        "goal": "Publish only the reads the WebUI needs that `.ppm/graph-health` does not already provide: the calls/imports adjacency, node facts for reached ids, the ranked hub rows and a component size.",
+        "contract": "Prerequisite: `.ppm/graph-health` TASK-001..003 have landed, so `node_metrics` has `ca`, `ce`, `scc_id`, `in_cycle`, `NodeMetrics` exposes them plus `instability()`, and `read::health` exposes `health_census`, `cycles`, `orphan_candidates`, `scc_ids`. Do not modify `read/health.rs`, `read/metrics.rs`, `read/reader.rs` or any migration.\n\nAdd `sangkar_store::read::blast` (registered in `read/mod.rs`), prepared statements in the existing `reader.<area>.<name>` style, no SQL built at runtime, no per-node query:\n\n- `pub fn blast_nodes(conn: &Conn) -> Result<BlastNodes, AppError>`; `BlastNodes { rows: Vec<BlastNodeRow>, complete: bool }`; `BlastNodeRow { id: i64, qn: String, kind: String, path: String, start_line: i64, end_line: i64, is_test: bool }`. SQL joins `node` and `file`, ordered by `n.id`, `LIMIT MAX_BLAST_NODES + 1`.\n- `pub fn blast_edges(conn: &Conn) -> Result<BlastEdges, AppError>`; `BlastEdges { rows: Vec<BlastEdgeRow>, complete: bool }`; `BlastEdgeRow { src_id: i64, dst_id: i64, kind: String }`. SQL: `SELECT src_id, dst_id, kind FROM edge WHERE kind IN ('calls','imports') ORDER BY src_id, dst_id, kind LIMIT MAX_BLAST_EDGES + 1`.\n- `pub fn hub_rows(conn: &Conn, limit: i64) -> Result<Vec<HubRow>, AppError>`; `HubRow { id, qn, kind, path, start_line, in_degree, out_degree, ca, ce }`. Predicate `m.ca >= 25 AND CAST(m.ce AS REAL) / (m.ca + m.ce) <= 0.30`, ordered `ca DESC, ratio ASC, n.id ASC`, limit bound.\n- `pub fn hub_count(conn: &Conn) -> Result<i64, AppError>` with the same predicate, so a capped list still reports the true total.\n- `pub fn cycle_size(conn: &Conn, scc_id: i64) -> Result<i64, AppError>` counting `node_metrics` rows with that `scc_id`.\n\nConstants `MAX_BLAST_NODES = 60_000`, `MAX_BLAST_EDGES = 400_000`, `HUB_MIN_FAN_IN = 25`, `HUB_MAX_INSTABILITY = 0.30`, documented as the values `.ppm/graph-health` TASK-103 uses for the `hub` flag so the dashboard and `search --detail ranking` cannot drift. Missing `node_metrics` rows are excluded, never zero-filled.",
+        "steps": [
+          "Add the consts, row structs and the cap-and-flag helper.",
+          "Prepare the node and edge statements with deterministic ORDER BY.",
+          "Prepare the hub rows, hub count and cycle size statements.",
+          "Write tests on a temp store: kinds filter (no contains/tested_by), ordering, cap flags, hub predicate and order, count versus capped list, cycle size, missing metrics row."
+        ],
+        "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test read_blast && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test read_health && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-boundary` exit 0. Done when no file outside the three owned paths changed, `git status --porcelain rust/crates/sangkar-store/migrations` prints nothing, and the tests pin the kinds predicate, the cap flags and the hub ordering."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:30:39Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Implement the reverse blast walk",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-domain/src/blast.rs",
+        "rust/crates/sangkar-domain/src/lib.rs",
+        "rust/crates/sangkar-domain/tests/blast.rs"
+      ],
+      "details": {
+        "goal": "Provide the one algorithm `.ppm/graph-health` does not: an unbounded reverse walk over calls/imports with hops.",
+        "contract": "Add `sangkar_domain::blast` (pure: no rusqlite, no I/O, no clock, no env; SCC, instability and orphans are NOT here, they come from the published columns). Public surface:\n\n```rust\npub struct Fact { pub id: i64, pub is_test: bool }\npub struct EdgeFact { pub src: i64, pub dst: i64, pub kind: String }\npub struct Blast { pub members: Vec<(i64, u16)>, pub total: usize, pub truncated: bool, pub max_hop: u16 }\npub struct Snapshot;\nimpl Snapshot {\n  pub fn new(facts: Vec<Fact>, edges: Vec<EdgeFact>) -> Self;   // only calls and imports are retained\n  pub fn blast(&self, seed: i64, limit: usize) -> Blast;         // reverse BFS, seed at hop 0\n  pub fn reachable_tests(&self, blast: &Blast, limit: usize) -> Vec<(i64, u16)>;\n  pub fn hop_of(&self, blast: &Blast, id: i64) -> Option<u16>;\n  pub fn contains(&self, id: i64) -> bool;\n}\n```\n\nRules: iterative BFS with an explicit queue (no recursion); only `calls` and `imports` are edges; duplicate edges between the same pair do not change hops; unknown ids in edges are ignored; `members` sorted by hop then id; `total` is the true number of reached non-seed nodes even when `limit` truncates the list; `truncated` is set when it does; `max_hop` is the largest hop present; an unknown seed returns an empty blast with `total: 0`. Do not add methods for cycles, orphans or instability. Register the module in `src/lib.rs`; add no dependency.",
+        "steps": [
+          "Build reverse adjacency from the calls/imports edges plus an id-to-is_test map.",
+          "Implement the iterative BFS with hop tracking and deterministic ordering.",
+          "Add the list cap with true total and truncation flag, then reachable tests.",
+          "Write tests: diamond, long chain, 2-cycle, self-loop, duplicate edges, unknown seed, cap and truncated, and a 5 000-node chain that would overflow recursion."
+        ],
+        "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast` exits 0. Done when the tests pin hop values, order, cap/truncated/total, the seed-at-0 rule, the calls/imports-only filter (a `contains` or `tested_by` edge must not create a dependent) and deterministic output across two runs."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:30:47Z"
+    },
+    {
+      "id": "TASK-003",
+      "title": "Expose the three health read-model routes",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-cli/src/webui/health.rs",
+        "rust/crates/sangkar-cli/src/webui/api.rs",
+        "rust/crates/sangkar-cli/src/webui/service.rs",
+        "rust/crates/sangkar-cli/src/webui/mod.rs"
+      ],
+      "pre_request": [
+        "TASK-001",
+        "TASK-002"
+      ],
+      "details": {
+        "goal": "Serve cycles, hubs, orphans and a node blast radius from the published health columns plus one cached blast snapshot, touching no existing route.",
+        "contract": "Add `webui::health` and three GET routes under `/webui/api/projects/:id/` (no `/api/graph` alias). Reuse, do not reimplement: `ctx.reader.health_census()`, `cycles(limit)`, `orphan_candidates(limit)`, `metrics_for(id)` and `NodeMetrics::instability()` from `.ppm/graph-health`, and `read::blast::{blast_nodes, blast_edges, hub_rows, hub_count, cycle_size}` from TASK-001.\n\n1. `graph/health` → `{generation, basis:{schema:\"0004\", cycle_source:\"scc_id\", coupling_source:\"ca/ce\", hub_filter:{min_fan_in:25,max_instability:0.30}, blast:{nodes,edges,complete}}, totals:{cycles,cycle_nodes,orphans,hubs}, relations:{cycles,hubs,orphans}, limits:{cycles:100,hubs:50,members_per_cycle:12,orphan_candidates:2000}, cycles:[{scc_id,size,crosses_files,members:[{id,qn,kind,path,start_line}],members_truncated}], hubs:[{id,qn,kind,path,start_line,in_degree,out_degree,ca,ce,instability,blast_size}]}`. `totals` comes from `health_census` (cycles, cycle_nodes, orphans) and `hub_count`; `cycles` is `cycles(100)` with members sliced to 12 and `crosses_files` from the members' paths; `hubs` is `hub_rows(50)` with `instability = ce/(ca+ce)` and `blast_size` computed from the cached snapshot (50 BFS at most). `relations.*` is `eq` only when the list is not capped and the census is exact.\n2. `graph/health/orphans?q=&after=&limit=` → `{generation,total,relation,items:[{id,qn,kind,path,start_line,end_line}],next}`. `items` comes from `orphan_candidates(2000)` (their predicate, their order), filtered in memory by a trimmed case-insensitive `q` over qn or path, then sliced by `after`/`limit` (limit 1..=200, default 100); `total` is the filtered count; `relation` is `eq` when `orphan_candidates` returned fewer than 2000 rows, else `gte`.\n3. `graph/node/:id/blast?depth=all|1..=64&limit=1..=500` → `{generation, node:{id,qn,kind,name,path,start_line,end_line,is_test}, metrics:{in_degree,out_degree,ca,ce,instability,tested_depth,cycle:{scc_id,size}|null}, dependents:{items:[{id,qn,kind,path,start_line,hop,via,is_test}],total,relation,truncated,max_hop,kinds:[\"calls\",\"imports\"]}, tests:[{id,qn,path,start_line,hop}], entry_points:[], absence:{entry_points:\"no published entry-point rows: is_entry is unpopulated and no endpoint pass runs\"}}`. `metrics` is `metrics_for(id)` mapped 1:1 (instability `null` when absent); `cycle` is set when `in_cycle` and its `size` comes from `cycle_size(scc_id)`; `dependents` comes from the domain `blast()` over the cached snapshot; `via` is the edge kind that first reached the node. `node` metadata comes from `blast_nodes`/`nodes`. Unknown id → `404 not_found`; unpublished store → `409 not_indexed`.\n\nAdd `Route` variants + `parse_request` arms + `Handler` methods + `Service` impl; `mod.rs` exports `health`. Cache: `WebUiApi` gains `health: Mutex<HealthCache>` with at most 4 `(ProjectId, generation)` entries holding `Arc<Snapshot>` (blast facts only); build outside the lock, re-check the key, insert, evict FIFO, poison is a miss. Query rules: unknown or duplicate key, `limit`/`depth` out of range, `q` longer than 200 chars → `400 invalid_argument`. Do not change any existing payload, tool bridge, transport rule or the reader surface; no SQL text in this crate; no new dependency.",
+        "steps": [
+          "Add route variants, strict query structs and the three JSON builders.",
+          "Load or build the cached blast snapshot and map store rows into domain facts.",
+          "Implement the health, orphans and blast handlers over the reused reader methods.",
+          "Wire Service/Handler and register the module.",
+          "Add lib tests for query parsing, relation flags, cycle slicing and the absence string."
+        ],
+        "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::health && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::api` exit 0. Done when parsing rejects unknown/duplicate/out-of-range inputs, the three payloads carry the served generation and caps, and no existing route test changed."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:31:08Z"
+    },
+    {
+      "id": "TASK-004",
+      "title": "Pin the health routes against the tool answers",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/webui_api.rs"
+      ],
+      "pre_request": [
+        "TASK-003"
+      ],
+      "details": {
+        "goal": "Prove the three routes agree with the published columns and with summary and search, including cache reuse and generation changes.",
+        "contract": "Extend the existing webui_api.rs suite with its fixture helpers; publish through the indexer so .ppm/graph-health's pass has written ca, ce, scc_id, in_cycle. Cover: 200 plus generation on all three routes; 400 invalid_argument for an unknown query key, duplicate key, limit=0, depth=0, depth=65, over-long q; 404 not_found for an unknown node id; 409 not_indexed before a publish. Parity, asserted not assumed: /graph/health totals.cycles and totals.orphans equal the health block of summary with detail health; every cycles[].member.qn equals the circular_dependencies members for the same scc id; each hub row satisfies ca >= 25 and instability <= 0.30, and its node carries the hub flag in search with detail ranking when that node is returned; each blast metrics.in_degree/out_degree/instability equals search's degree.in/degree.out/instability for the same qn; every depth-1 dependent appears in /graph/node/:id/neighbors incoming; every blast member is either in impact's impacted ids or sits on a changed path. Also: orphan paging (limit, after, next, filtered total, case-insensitive q), entry_points empty with the documented absence string, two calls in one generation byte-identical, and a second publish changing generation and rebuilding the cache. If the new columns are missing the test must fail with a message naming .ppm/graph-health as the prerequisite, not skip. Do not modify production sources, call the real registry or index this repository.",
+        "steps": [
+          "Add the schema-column guard with the prerequisite message.",
+          "Add route shape, validation and paging cases.",
+          "Add the summary, search, neighbors and impact parity assertions.",
+          "Add generation and cache-reuse cases."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api exits 0. Done when the parity assertions fail if a hub, cycle or degree disagrees with the tool answer, and no pre-existing assertion was weakened."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:31:44Z"
+    },
+    {
+      "id": "TASK-005",
+      "title": "Document the health routes and their published source",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "docs/my-product/WEBUI.md"
+      ],
+      "pre_request": [
+        "TASK-003"
+      ],
+      "details": {
+        "goal": "Record the three routes, their caps and the fact that the metrics are published columns, not a second derivation.",
+        "contract": "Add three rows to the WEBUI.md route table: /graph/health, /graph/health/orphans with q, after and limit, and /graph/node/:id/blast with depth and limit. Record the top-level keys, the caps (100 cycles with 12 members each, 50 hubs, 500 dependents, orphan candidate bound 2000 with a 200-row page), the eq/gte rule, the absence strings and one sentence saying these routes have no /api/graph alias. State that ca, ce, scc_id, in_cycle, cycles, orphans and hubs come from the published node_metrics columns and read::health documented in DATABASE.md and planned in .ppm/graph-health, that instability is ce/(ca+ce) with null at zero, and that only the blast radius is computed by the dashboard (reverse calls/imports over a cached snapshot). Do not edit DATABASE.md, TOOLS-SPEC.md, DESIGN.md, README.md or AGENTS.md, and do not copy the schema section into this file.",
+        "steps": [],
+        "verify": "rg -n 'graph/health|graph/blast' docs/my-product/WEBUI.md lists all three routes and git diff --check exits 0. Done when the documented caps, relations and absence rules match TASK-003 JSON exactly and no other doc file changed."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:31:51Z"
+    },
+    {
+      "id": "TASK-006",
+      "title": "Verify the read model and its prerequisite",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003",
+        "TASK-004",
+        "TASK-005"
+      ],
+      "details": {
+        "goal": "Prove the read model works on the published health columns and that this plan added no schema of its own.",
+        "contract": "No source writes. Fail the gate if .ppm/graph-health has not landed: the four node_metrics columns, NodeMetrics::instability, read::health and the tool health blocks must all exist and pass their own suites.",
+        "steps": [],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test migrate --test read_health --test read_blast; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-index --test persist_finalize; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api --test mcp_surface; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-boundary. All must exit 0. Done when the report names the counts, confirms the only migration under rust/crates/sangkar-store/migrations/raw/ newer than the baseline is 0004_graph_health.sql from the other plan (unmodified here), and confirms tools/list is unchanged."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:31:57Z"
+    }
+  ],
+  "updated_at": "2026-12-04T10:31:57Z"
+}

@@ -1,0 +1,104 @@
+{
+  "phase": "phase_2",
+  "title": "Record and gate: docs, measured numbers, full verification",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "docs/my-product/TOOLS-SPEC.md",
+        "agent/SKILL.md"
+      ],
+      "id": "TASK-201",
+      "size": "M",
+      "title": "Document the new payload keys and summary's detail argument",
+      "details": {
+        "contract": "TOOLS-SPEC.md: extend the summary section with the `health` block (both keys, where it sits in the payload, that it is exact and not truncated in the compact answer) and with the `detail: \"health\"` argument (its payload keys, its 2500-token default, its two totals); extend the impact section with the multiplier terms, their constants (CYCLE_MULTIPLIER 0.25, HUB_MULTIPLIER 0.20), the direction statement (risk rises as the widest dependant's instability falls), the two new driver sentences and a recomputed worked example alongside the existing 0.62; extend the search section's `detail: \"ranking\"` rows with `instability` and `flags` and its closed flag vocabulary with the hub thresholds; extend the trace section with `cycle`. agent/SKILL.md restates the manifests and the budgets, so it moves in the same commit: add summary's `detail` argument and every payload key above, with the same wording used in the manifests. Write only what the code does; no aspirational field.",
+        "goal": "The per-tool contract documents every new key and argument, byte-consistent with what the handlers emit.",
+        "steps": [
+          "Extend the summary section with the health block and the detail argument.",
+          "Extend the impact section with the multipliers, the drivers and a recomputed example.",
+          "Extend the search and trace sections with the new row keys.",
+          "Mirror the argument and budget changes in agent/SKILL.md."
+        ],
+        "verify": "Read back both files against the handlers. Done when: every key named in TOOLS-SPEC.md and agent/SKILL.md exists in the emitted payload, every argument named exists in its manifest, no field is documented that the code does not produce, and the impact example's arithmetic reproduces against risk::score for the facts it states."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:44Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        ".agents/prompts/project-layout.md",
+        ".agents/prompts/test-map.md"
+      ],
+      "id": "TASK-202",
+      "size": "S",
+      "title": "Move the maintainer guidance: crate tree, data model, test map",
+      "details": {
+        "contract": "project-layout.md: the data-model-in-one-screen line for node_metrics gains ca/ce/scc_id/in_cycle with one clause each, the sangkar-index tree block gains persist/health.rs beside finalize.rs, the sangkar-store read block gains read/health.rs, and the 'Add a table or column' recipe keeps working unchanged (the 0004 file is a raw migration, so it is already covered — state that if it is not obvious). If the new module changes a recipe's step list, move the recipe. test-map.md: add rows for the new and moved tests — the whole-graph health pass and its cycle cases (rust/crates/sangkar-index/tests/persist_finalize.rs), the read surface's coupling/census queries (rust/crates/sangkar-store/tests/read_health.rs), the risk multipliers (rust/crates/sangkar-domain/tests/coverage_risk.rs), the amendment mechanism (rust/crates/sangkar-core/tests/golden_overlay.rs), the goldens replay's declared amendments (rust/tests/golden/amendments.json with rust/crates/sangkar-cli/tests/goldens.rs), and the schema_version 5 row that already points at tests/migrate.rs.",
+        "goal": "The maintainer guidance describes the new modules, the new columns and the new tests, so the next reader does not rediscover them.",
+        "steps": [
+          "Extend the data model line and the two crate tree blocks in project-layout.md.",
+          "Add or amend the recipes only where a step actually changed.",
+          "Add the five new test-map rows."
+        ],
+        "verify": "Read back both files against the tree. Done when: every path named in them exists, the data model lists all four new columns, and each new test file has a test-map row naming the change it guards."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:44Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        ".agents/prompts/gaps-n-future-works.md"
+      ],
+      "id": "TASK-203",
+      "size": "S",
+      "title": "Re-measure the known-gaps numbers against a fresh index",
+      "details": {
+        "contract": "gaps-n-future-works.md carries counts taken from a real index of this tree, and rules.md forbids writing a number you did not just measure. First produce a fresh graph: cargo build --release -p sangkar-cli, then ./rust/target/release/sangkar index --repo-root . --data-dir /tmp/<unique> --mode full, then query the new columns. Then record, in the section that already tracks measured gaps: the cycle count and cycle-node count, the orphan-candidate count with the exclusion set applied, the coupling-degree distribution that justifies the hub thresholds (p50/p90/p99 of ca), the class-with-no-coupling-inbound count and the missing-instantiation-edge reason, and the removal of 'binding recall' style caveats if the measurement contradicts a line already there. Re-measure anything the new pass changes; never keep a number whose basis moved. Do not edit the section's prose about the four gaps unless a measurement changes it.",
+        "goal": "The known-gaps record carries freshly measured graph-health numbers instead of stale or estimated ones.",
+        "steps": [
+          "Build the release binary and index this tree into a throwaway data dir.",
+          "Query the new columns for cycles, cycle nodes, orphans and the ca distribution.",
+          "Rewrite the affected lines with the numbers just measured, naming the query.",
+          "Leave a line naming the generation the numbers came from."
+        ],
+        "verify": "Every number written is reproducible by the query printed beside it, the file names the generation id it was measured at, and no line remains that asserts a count whose basis this change moved. Done when: re-running the printed queries at the same generation returns the written numbers exactly."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:44Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-204",
+      "pre_request": [
+        "TASK-201",
+        "TASK-202",
+        "TASK-203"
+      ],
+      "size": "M",
+      "title": "Phase 2 gate: full workspace, oracle intact, scope confirmed",
+      "details": {
+        "contract": "Final gate, read-only. Do not edit anything; report a defect instead of fixing it. This runs the whole workspace, not a subset, plus the formatting, lint and boundary gates, and the WebUI build to prove the out-of-scope surface did not move. Record the exact commands and their counts; do not paraphrase.",
+        "goal": "The plan is done: the whole workspace is green, the oracle is intact, and nothing outside the declared scope moved.",
+        "steps": [
+          "Run fmt, clippy and the boundary gate.",
+          "Run the whole workspace test suite and record the pass count against the 1,054 baseline.",
+          "Run the goldens replay and record compared and amended counts.",
+          "Build the WebUI and confirm the dashboard suite's inputs are unchanged.",
+          "Re-index this repository and run the five Done-when commands from plan.objective.md."
+        ],
+        "verify": "cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test -p sangkar-boundary && cd .. && npm --prefix webui run build. Done when: every command exits 0, the suite count is at least the baseline 1,054 plus the new tests, no file under rust/tests/golden/ other than amendments.json or rust/tests/vectors/ was modified, and the five observations in plan.objective.md's Done-when section each reproduce."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:44Z"
+    }
+  ],
+  "updated_at": "2026-12-04T09:53:44Z"
+}

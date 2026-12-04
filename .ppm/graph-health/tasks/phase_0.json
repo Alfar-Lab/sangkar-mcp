@@ -1,0 +1,170 @@
+{
+  "phase": "phase_0",
+  "title": "Contract: schema, index-time health, read surface, risk formula",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-store/migrations/raw/0004_graph_health.sql",
+        "rust/crates/sangkar-store/src/migrations.rs",
+        "rust/crates/sangkar-store/tests/migrate.rs",
+        "docs/my-product/DATABASE.md"
+      ],
+      "id": "TASK-001",
+      "size": "S",
+      "title": "Add migration 0004: coupling degrees, SCC id, cycle flag",
+      "details": {
+        "contract": "Write rust/crates/sangkar-store/migrations/raw/0004_graph_health.sql as hand-written SQL (the 0000 drizzle stream is immutable) containing exactly: ALTER TABLE node_metrics ADD COLUMN ca INTEGER NOT NULL DEFAULT 0; ADD COLUMN ce INTEGER NOT NULL DEFAULT 0; ADD COLUMN scc_id INTEGER; ADD COLUMN in_cycle INTEGER NOT NULL DEFAULT 0; CREATE INDEX idx_metrics_ca ON node_metrics(ca); CREATE INDEX idx_metrics_cycle ON node_metrics(in_cycle). The file header states why hand-written DDL was needed (a column addition that drizzle-kit cannot generate into the immutable 0000 capture), following the convention of raw/0002 and raw/0003. Append (\"raw/0004_graph_health\", include_str!(...)) to MIGRATIONS in migrations.rs, so it becomes [(&str,&str); 5], and raise the const assertion `schema_version() == 4` to 5. Do not touch 0000_init.sql, 0001_fts.sql, 0002, 0003, src/schema.rs TABLES (no new table), or any fixture graph.db. In DATABASE.md extend the node_metrics row of the data-model section with ca/ce/scc_id/in_cycle (one line each, what writes them), add both indexes to the index plan, and note schema_version 5 in the migration history section.",
+        "goal": "node_metrics carries coupling degrees and strongly-connected-component membership, applied by one forward-only raw migration at schema_version 5.",
+        "steps": [
+          "Write raw/0004_graph_health.sql with the four ALTER TABLE statements and two CREATE INDEX statements.",
+          "Register it in MIGRATIONS and raise the schema_version const assertion to 5.",
+          "Extend tests/migrate.rs: a v4 database migrates forward to 5 with the four columns present, and a v5 database opened by a reader pinned at 4 refuses with schema_too_new.",
+          "Move the node_metrics row, the index plan and the schema_version note in DATABASE.md."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-store --test migrate && cargo test -p sangkar-boundary. Done when: the migrate suite passes, `SELECT name FROM pragma_table_info('node_metrics')` on a freshly migrated database lists ca, ce, scc_id and in_cycle, and schema_version() returns 5."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-index/src/persist/health.rs",
+        "rust/crates/sangkar-index/src/persist/mod.rs",
+        "rust/crates/sangkar-index/src/persist/finalize.rs",
+        "rust/crates/sangkar-index/tests/persist_finalize.rs"
+      ],
+      "id": "TASK-002",
+      "pre_request": [
+        "TASK-001"
+      ],
+      "size": "M",
+      "title": "Whole-graph health pass in the publish transaction (Tarjan)",
+      "details": {
+        "contract": "New module rust/crates/sangkar-index/src/persist/health.rs (re-exported from persist/mod.rs) owning: `pub const COUPLING_KINDS: [&str; 4] = [\"calls\", \"imports\", \"inherits\", \"implements\"]` as the single source of the subgraph definition; `pub struct HealthReport { pub nodes: i64, pub coupling_edges: i64, pub cycles: i64, pub cycle_nodes: i64, pub orphans: i64 }` with Debug/PartialEq derives and no serde; and `pub fn derive_health(tx: &Transaction) -> Result<HealthReport, AppError>`. Implementation: one statement `SELECT src_id, dst_id, kind FROM edge WHERE kind IN (...)` with the IN list built from COUPLING_KINDS (never from caller input), accumulated into a Vec plus an id->index map exactly as rebuild_graph_layout already does; iterative Tarjan with an explicit stack and no recursion (the graph can exceed the default 8 MiB thread stack) producing an scc id and a component size per node; set scc_id for every node, in_cycle = 1 where the component has more than one member OR the node has a self-loop edge (src_id == dst_id), else 0; set ca (rows landing on the node) and ce (rows leaving it) from the same edge list; write all four with `UPDATE ... WHERE node_id IN (...)` batches of at most 400 ids, reusing the ID_BATCH convention in the same crate. Call derive_health from finalize_generation after the degree/FTS steps and before the generation row is inserted, record it as a new `pub health: HealthReport` field on GenerationResult, and extend finalize.rs's module doc: is_entry/reachable_count remain unwritten, but the health columns are now write-path derivations. The pass is unconditional — it must NOT be scoped by `touched` or `scope_all`, because a cycle can form or break anywhere. Do not add a rusqlite dependency to this crate and do not open a connection: everything goes through the sangkar_store Transaction already in hand.",
+        "goal": "Every publish writes ca, ce, scc_id and in_cycle for every node, from one whole-graph pass over the coupling subgraph, inside the caller's transaction.",
+        "steps": [
+          "Write persist/health.rs with COUPLING_KINDS, HealthReport and derive_health.",
+          "Implement iterative Tarjan over the coupling subgraph with self-loop handling.",
+          "Write ca, ce, scc_id and in_cycle in bounded batches.",
+          "Call it from finalize_generation between the FTS step and the generation insert, and add the health field to GenerationResult.",
+          "Update the finalize.rs module doc's step list to name the new pass."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-index --test persist_finalize && cargo test -p sangkar-index --test census && cargo test -p sangkar-boundary. Done when: a three-node cycle fixture reports one cycle of three members; a node with only contains edges reports ca=0, ce=0, scc_id set, in_cycle=0; a self-call reports in_cycle=1; a second publish that adds one edge closing a cycle reports the new cycle while the first publish reported none; the census suite passes unchanged."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-store/src/read/metrics.rs",
+        "rust/crates/sangkar-store/src/read/reader.rs",
+        "rust/crates/sangkar-store/src/read/health.rs",
+        "rust/crates/sangkar-store/tests/read_health.rs"
+      ],
+      "id": "TASK-003",
+      "pre_request": [
+        "TASK-001"
+      ],
+      "size": "M",
+      "title": "Read surface: NodeMetrics fields, instability, cycle and orphan queries",
+      "details": {
+        "contract": "Extend NodeMetrics (read/metrics.rs) with `pub ca: i64`, `pub ce: i64`, `pub scc_id: Option<i64>`, `pub in_cycle: bool`, extend FOR_NODE_SQL's column list in the same declaration order, and add `pub fn instability(&self) -> Option<f64>` returning None when ca + ce == 0 and ce/(ca+ce) otherwise; document that None is 'not measured', never 0.0. New module read/health.rs (registered in read/mod.rs) with prepared statements keyed in the existing `reader.<area>.<name>` style: `pub struct CycleRow { pub scc_id: i64, pub size: i64, pub members: Vec<CycleMember> }`, `pub struct CycleMember { pub id: i64, pub qn: String, pub kind: String, pub file: String, pub line: i64 }`, `pub struct OrphanRow { pub id: i64, pub qn: String, pub kind: String, pub file: String, pub line: i64 }`, `pub struct HealthCensus { pub cycles: i64, pub cycle_nodes: i64, pub orphans: i64, pub coupling_nodes: i64 }`. Expose four GraphReader methods on the trait and on SqliteReader: `health_census()`, `cycles(limit: i64)` (components with more than one member, ordered by size DESC then smallest member id ASC, members ordered by qn), `orphan_candidates(limit: i64)` (kind IN ('function','method') AND is_test = 0 AND ca = 0, excluding the names main/index/init/setup/run/new, ordered by qn), and `scc_ids(ids: &[i64])` returning Vec<(i64, Option<i64>)> over the existing arity ladder. Every list is bounded by a statement bound, not a product knob. reader_golden.rs compares the TypeScript reader's own answers and must NOT be edited: the four new NodeMetrics fields are Rust-only, so exclude them from `metrics_text` exactly as GraphMeta already excludes schema_version/generation_seq/embed_dim, and say so in that module's 'What the projection leaves out' list.",
+        "goal": "Tools can read coupling degrees, a derived instability, cycle memberships and orphan candidates through the existing reader boundary.",
+        "steps": [
+          "Extend NodeMetrics, its SQL and add instability().",
+          "Write read/health.rs with the row types and their fixed-shape SQL.",
+          "Add the four methods to the GraphReader trait and to SqliteReader.",
+          "Exclude the new fields from reader_golden's metrics projection and update its exclusion list.",
+          "Write tests/read_health.rs over a hand-built database with a known cycle, a self-loop, a contains-only node and three orphans."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-store --test read_health && cargo test -p sangkar-store --test read_reader && cargo test -p sangkar-store --test read_nodes_edges && cargo test -p sangkar-boundary. Done when: read_health passes, instability() returns None for a contains-only node and 0.05 for a node with ca=19, ce=1, health_census counts self-loops as cycles, and read_reader/read_nodes_edges are untouched and still pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-domain/src/risk.rs",
+        "rust/crates/sangkar-domain/tests/coverage_risk.rs"
+      ],
+      "id": "TASK-004",
+      "size": "S",
+      "title": "Risk formula: cycle and stable-hub multipliers in one place",
+      "details": {
+        "contract": "Extend ImpactedFacts with `pub widest_instability: Option<f64>`, `pub cycle_nodes: usize`, `pub in_cycle: bool`, keeping the Default derive so every existing construction site compiles. Keep the six Term values and weights byte-identical: the base still sums to 1 and a fact set with no cycle and no measured instability scores exactly as today. Add `pub const CYCLE_MULTIPLIER: f64 = 0.25` and `pub const HUB_MULTIPLIER: f64 = 0.20` with doc comments stating the direction: risk rises when the change reaches a cycle, and rises as the widest dependant's instability FALLS, because a stable hub (low instability, high fan-in) is what breaks dependants when it moves. Score = round2(clamp(base * (1.0 + CYCLE_MULTIPLIER * u8::from(in_cycle) as f64) * (1.0 + HUB_MULTIPLIER * (1.0 - widest_instability) * fan_in_share), 0.0, 1.0)) where fan_in_share = min(max_indegree as f64 / DEPENDENTS.scale, 1.0) and a None widest_instability contributes nothing (factor 1.0). Extend drivers_of, in this fixed order after the widest-dependant sentence: when in_cycle, `the change reaches {cycle_nodes} symbols inside a dependency cycle`; when widest_instability is Some and max_indegree > 0, extend the widest-dependant sentence itself to `the widest single impact is {top_qn} with {n} direct dependents (instability {i:.2})` rather than adding a second sentence, so a change with neither fact keeps its exact driver list. No band constant moves: MEDIUM_FROM stays 0.34, HIGH_FROM stays 0.67, and RISK_BANDS stays the three-element array (there is no critical band).",
+        "goal": "risk::score accounts for cycle participation and for the widest dependant's instability, as multipliers on its existing six-term base, so summary and impact stay in agreement.",
+        "steps": [
+          "Extend ImpactedFacts with the three fields, keeping Default.",
+          "Add the two multiplier constants with their direction documented.",
+          "Apply the multipliers to the clamped base and round once.",
+          "Extend drivers_of with the cycle sentence and the hub facts.",
+          "Extend coverage_risk.rs with the new cases."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-domain --test coverage_risk. Done when: a fact set with Default impact facts scores exactly the pre-change value; in_cycle alone lifts a 0.40 base to 0.50; widest_instability 0.05 with max_indegree 42 scores above the same facts at 0.95; the clamp holds at 1.0; the driver order is asserted; and the existing band-boundary tests at 0.33/0.66 pass unchanged."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-core/src/golden_overlay.rs",
+        "rust/crates/sangkar-core/src/lib.rs",
+        "rust/crates/sangkar-core/tests/golden_overlay.rs"
+      ],
+      "id": "TASK-005",
+      "size": "S",
+      "title": "Golden amendment mechanism in sangkar-core",
+      "details": {
+        "contract": "New module sangkar_core::golden_overlay (registered in lib.rs), dependency-free beyond serde_json which core already uses. Contents: `pub struct Amendment { pub pointer: String, pub value: serde_json::Value }`; `pub fn amendments_from(text: &str) -> Result<Vec<(String, Vec<Amendment>)>, String>` parsing the JSON shape {\"<fixture>/<tool>.json\": [{\"pointer\": \"/payload/health\", \"value\": {...}}]} where each top-level key is a golden's file name; and `pub fn apply(expected: &mut serde_json::Value, amendments: &[Amendment]) -> Result<(), String>`, which walks or creates the parent object at an RFC 6901 pointer, appends the key when absent (last position, matching serde's declaration-order output), and returns Err when the site already carries the key — the same 'the capture already carries it; the overlay would hide drift' guard support/tools_list.rs uses. Provide `pub fn added_keys(expected: &serde_json::Value, actual: &serde_json::Value) -> Vec<String>` returning dotted paths of keys present in actual and absent in expected. Keep the module doc short and factual: why a capture is never edited (rust/tests/parity/README.md), and that an amendment must be applied AFTER the golden's round-trip gate or the byte comparison silently skips.",
+        "goal": "A declared, reviewable table of expected payload additions that lets the goldens suite compare a deliberately extended payload without editing a captured byte.",
+        "steps": [
+          "Write golden_overlay.rs with Amendment, the parser, apply and added_keys.",
+          "Register the module in lib.rs.",
+          "Write tests/golden_overlay.rs.",
+          "Document the round-trip ordering requirement in the module doc."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-core --test golden_overlay && cargo test -p sangkar-boundary. Done when: apply() inserts an absent key at the end of an object and the result re-serialises with that key last; apply() errors naming the pointer when the key is already present; added_keys reports a dotted path for a key the expected document lacks; and no dependency was added to Cargo.toml."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-006",
+      "pre_request": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003",
+        "TASK-004",
+        "TASK-005"
+      ],
+      "size": "S",
+      "title": "Phase 0 gate: contract compiles and its crate suites pass",
+      "details": {
+        "contract": "Read-only gate. Do not edit source, tests or docs; report a failure instead of fixing it. The goldens suite (sangkar-cli) is expected to fail at this point and must NOT be run: no payload has moved yet. cargo fmt --check, clippy and the boundary gate are in scope.",
+        "goal": "The phase-0 contract is coherent: the five crates build, their suites pass, and the boundary gate is still green before the four tools build on it.",
+        "steps": [
+          "Run cargo fmt --all --check.",
+          "Run cargo clippy --workspace --all-targets -- -D warnings.",
+          "Run the five crate suites, the census suite and the boundary gate."
+        ],
+        "verify": "cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p sangkar-core -p sangkar-store -p sangkar-domain -p sangkar-index -p sangkar-boundary && cargo test -p sangkar-index --test census. Done when: all of the above exits 0 and git status shows only task-owned paths (no fixture database modified)."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:51:23Z"
+    }
+  ],
+  "updated_at": "2026-12-04T09:51:23Z"
+}
