@@ -9,6 +9,16 @@ one. The daemon serves a loopback dashboard with a project explorer, an interact
 tool console with JSON and TOON output, and live telemetry; `SANGKAR_PASSWORD` puts the same
 dashboard behind a password for a tunnel.
 
+![The Sangkar page of the dashboard: the call graph around one symbol of an indexed repository, with
+the file explorer, the symbol's incoming and outgoing relationships, and the tool console](assets/sangkar-symbol-graph.png)
+
+![The Telemetry page of the dashboard: totals, per-tool call counts and latency, coverage, and the
+execution log](assets/telemetry.png)
+
+The dashboard as the daemon serves it, against this repository's own graph: the `open_store` function
+of the CLI crate, its callers and callees, and the tool console beside it. Both pages answer from the
+same seven tools the shell and the MCP client call.
+
 ## Installation & Requirements
 
 ### Requirements
