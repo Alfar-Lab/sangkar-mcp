@@ -3,7 +3,9 @@
 
 use sangkar_core::config::AppConfig;
 use sangkar_core::errors::{AppError, ErrorCode};
-use sangkar_store::read::graph::{Bounds, GraphStats, Neighbor, Neighbors, Viewport};
+use sangkar_store::read::graph::{
+    Bounds, GraphStats, Neighbor, Neighbors, Projection, Viewport, ViewportEdge, ViewportNode,
+};
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::SqliteReader;
 use serde_json::{Value, json};
@@ -44,6 +46,12 @@ pub fn stats(config: &AppConfig) -> Result<Value, ApiError> {
     Ok(stats_json(&stats))
 }
 
+/// Every drawn node and every edge, so the dashboard filters by kind and lays the result out itself.
+pub fn projection(config: &AppConfig) -> Result<Value, ApiError> {
+    let page = with_store(config, |reader| reader.graph_projection())?;
+    Ok(projection_json(&page))
+}
+
 pub fn neighbors(config: &AppConfig, id: i64) -> Result<Value, ApiError> {
     let found = with_store(config, |reader| reader.graph_neighbors(id))?;
     found.as_ref().map(neighbors_json).ok_or(ApiError::NotFound)
@@ -54,28 +62,35 @@ fn bounds_json(bounds: &Bounds) -> Value {
 }
 
 fn viewport_json(page: &Viewport) -> Value {
-    let nodes: Vec<Value> = page
-        .nodes
-        .iter()
-        .map(|n| {
-            json!({
-                "id": n.id, "kind": n.kind, "name": n.name, "qn": n.qn, "path": n.path,
-                "start_line": n.start_line, "end_line": n.end_line, "x": n.x, "y": n.y,
-                "degree": n.degree,
-            })
-        })
-        .collect();
-    let edges: Vec<Value> = page
-        .edges
-        .iter()
-        .map(
-            |e| json!({"source": e.source, "target": e.target, "kind": e.kind, "weight": e.weight}),
-        )
-        .collect();
     json!({
-        "nodes": nodes, "edges": edges, "generation": page.generation,
+        "nodes": page.nodes.iter().map(node_json).collect::<Vec<_>>(),
+        "edges": page.edges.iter().map(edge_json).collect::<Vec<_>>(),
+        "generation": page.generation,
         "truncated": page.truncated, "edges_truncated": page.edges_truncated,
     })
+}
+
+fn projection_json(page: &Projection) -> Value {
+    json!({
+        "generation": page.generation,
+        "nodes": page.nodes.iter().map(node_json).collect::<Vec<_>>(),
+        "edges": page.edges.iter().map(edge_json).collect::<Vec<_>>(),
+        "nodes_truncated": page.nodes_truncated,
+        "edges_truncated": page.edges_truncated,
+    })
+}
+
+/// One node of a graph payload; the viewport and the projection share it so the two stay identical.
+fn node_json(node: &ViewportNode) -> Value {
+    json!({
+        "id": node.id, "kind": node.kind, "name": node.name, "qn": node.qn, "path": node.path,
+        "start_line": node.start_line, "end_line": node.end_line, "x": node.x, "y": node.y,
+        "degree": node.degree,
+    })
+}
+
+fn edge_json(edge: &ViewportEdge) -> Value {
+    json!({"source": edge.source, "target": edge.target, "kind": edge.kind, "weight": edge.weight})
 }
 
 fn stats_json(stats: &GraphStats) -> Value {

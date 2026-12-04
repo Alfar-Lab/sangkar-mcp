@@ -55,6 +55,7 @@ payload that moves on purpose moves its golden in the same commit.
 | execution telemetry: config precedence, immediate CLI/MCP append, and argument-name privacy | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-cli/tests/dispatch.rs`; `rust/crates/sangkar-cli/tests/mcp_surface.rs` |
 | the report's arithmetic: mixed execution/v1 JSONL, time windows, counts, percentiles, ratios, torn lines | `rust/crates/sangkar-telemetry/tests/report.rs` |
 | the dashboard: project isolation, automatic file pagination, fixed desktop panel sizing and scroll boundaries, whole-graph pagination and one-hop navigation, impact prefill, indexing confirmation, JSON/TOON switching without another tool call, live telemetry, and hostile text escaping | `webui/e2e/dashboard.spec.js` |
+| the graph filter pipeline end to end: preset and chip clicks, hide-disconnected, the active-subgraph counters and summary, the filtered-empty notes, and a single projection request per generation | `webui/e2e/dashboard.spec.js` (the `graph:` tests) |
 | the WebUI loopback transport: the listener, the admission gate, the static dashboard and `/webui/api` routes | `rust/crates/sangkar-cli/src/webui/server.rs` lib tests; the loopback double in `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the daemon's pid lock, start, stop, status against real processes | `rust/crates/sangkar-daemon/tests/lifecycle.rs` |
 | one reconcile pass: missing, unwatched, retuned, forgotten | `rust/crates/sangkar-daemon/src/reconcile.rs`; the registry walk end to end in `rust/crates/sangkar-daemon/tests/integration.rs` |
@@ -69,6 +70,7 @@ payload that moves on purpose moves its golden in the same commit.
 | the MCP handshake, the framing, an in-band error, stdout discipline | `rust/crates/sangkar-cli/tests/mcp_surface.rs`, over `rust/tests/vectors/mcp_session.ndjson` and `rust/tests/vectors/mcp_session_ts_only.json`; the server itself in `rust/crates/sangkar-cli/src/mcp.rs` |
 | WebUI project scoping, route validation, telemetry, tree and project graph paging, and tool responses | `rust/crates/sangkar-cli/tests/webui_api.rs`; unit tests in `rust/crates/sangkar-cli/src/webui/` |
 | WebUI telemetry polling and schema-driven tool forms | `npm --prefix webui test`, covering `webui/tests/telemetry-poll.test.js` and `webui/tests/tool-form.test.js`; `npm --prefix webui run build` checks page wiring |
+| the dashboard's edge-type filter and weighted layout: family mapping, presets, `subgraph()` extraction, and the Barnes-Hut layout with its warm start and normalization | `npm --prefix webui test`, covering `webui/tests/graph-subgraph.test.js` and `webui/tests/graph-layout.test.js` |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
 | the release installer and its systemd user service | `sh scripts/test-install.sh`, with a simulated user manager and a local release fixture |
 

@@ -1,18 +1,24 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
-import { isGraphStats } from '../helper.ts';
+import { EDGE_FAMILIES, isGraphStats } from '../helper.ts';
 import GraphBody from './main_panel/GraphBody.jsx';
 import GraphHeader from './main_panel/GraphHeader.jsx';
 
 const EMPTY = { status: 'loading' };
+// All Relations with disconnected nodes hidden: every published relation, and nothing that has none of them.
+const DEFAULT_FILTER = { families: [...EDGE_FAMILIES], hideDisconnected: true };
 
 export default function MainPanelComponent({ project, symbol, previous, selectionKey, onSelect, onClear, lockMessage, onDismissLock,
   generation, complete, stale: staleIndex }) {
   const [state, setState] = useState(EMPTY);
+  const [filter, setFilter] = useState(DEFAULT_FILTER);
+  // What the canvas actually draws, reported up so the header counts the filtered graph, not the totals.
+  const [active, setActive] = useState(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setState(EMPTY);
+    setActive(null);
     api(projectPath(project.id, '/graph/stats'), { signal: controller.signal })
       .then(stats => {
         if (controller.signal.aborted) return;
@@ -33,8 +39,10 @@ export default function MainPanelComponent({ project, symbol, previous, selectio
   return (
     <section data-slot="main-panel" aria-labelledby="project-graph-title" class="flex min-h-0 min-w-0 flex-col">
       <GraphHeader state={state} symbol={symbol} previous={previous} onSelect={onSelect} onClear={onClear} generation={generation}
-        complete={complete} staleIndex={staleIndex} lockMessage={lockMessage} onDismissLock={onDismissLock} />
-      <GraphBody state={state} project={project} symbol={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} onRetry={reload} />
+        complete={complete} staleIndex={staleIndex} lockMessage={lockMessage} onDismissLock={onDismissLock}
+        filter={filter} onFilterChange={setFilter} active={active} />
+      <GraphBody state={state} project={project} symbol={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} onRetry={reload}
+        filter={filter} onActive={setActive} />
     </section>
   );
 }

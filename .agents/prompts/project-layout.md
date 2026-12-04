@@ -136,7 +136,16 @@ webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
   <pagename>.jsx                    page entry; filename matches its directory
   components/                      page-specific components; Sangkar groups panel children in
                                     `left_panel/`, `main_panel/`, and `right_panel/`
-  helper.ts                        functions used only by this page and its components
+  components/main_panel/GraphFilters.jsx  the graph filter bar: relation presets, relation chips and
+                                    "Hide disconnected nodes"; the active-subgraph counter line
+  helper.ts                        functions used only by this page and its components; Sangkar's also
+                                    exports the edge filter — `EDGE_FAMILIES`, `edgeFamily`,
+                                    `GRAPH_PRESETS`, `presetId` and `subgraph()` — and `isGraphProjection`
+  layout.ts                        Sangkar only: deterministic Barnes-Hut weighted layout (containment 1.0,
+                                    inheritance 0.6, calls 0.4, imports 0.15), warm-started from the published
+                                    coordinates, normalized into 0..10000; pure, so Node tests it directly
+  graph-layout.worker.ts           Sangkar only: the module worker around `layout.ts` — one request of
+                                    `{ requestId, nodes, edges }`, one answer of positions plus bounds or an error
 webui/e2e/                          Playwright suite (`dashboard.spec.js`, `fixtures.js`): boots a debug
                                     `sangkar daemon run` on isolated temp homes
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,

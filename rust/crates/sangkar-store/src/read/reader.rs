@@ -279,6 +279,10 @@ impl SqliteReader {
         super::graph::viewport(&self.conn, bounds, limit, types)
     }
 
+    pub fn graph_projection(&self) -> Result<super::graph::Projection, AppError> {
+        super::graph::projection(&self.conn)
+    }
+
     pub fn graph_stats(&self) -> Result<super::graph::GraphStats, AppError> {
         super::graph::stats(&self.conn)
     }

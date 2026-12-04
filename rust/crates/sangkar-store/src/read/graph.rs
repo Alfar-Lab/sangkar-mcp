@@ -10,6 +10,10 @@ use crate::migrations::{read_schema_version, schema_version};
 
 pub const MAX_NODES: usize = 5_000;
 pub const MAX_EDGES: usize = 10_000;
+/// Caps for the whole published projection. High enough for every edge of one kind plus its
+/// endpoints on the reference index, low enough that a defensive bound still exists.
+pub const MAX_PROJECTION_NODES: usize = 25_000;
+pub const MAX_PROJECTION_EDGES: usize = 80_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -48,6 +52,17 @@ pub struct Viewport {
     pub edges: Vec<ViewportEdge>,
     pub generation: Option<String>,
     pub truncated: bool,
+    pub edges_truncated: bool,
+}
+
+/// The whole published projection: every laid-out node and every aggregated edge, so a client can
+/// filter edges by kind and recompute the layout itself instead of asking for a world rectangle.
+#[derive(Debug)]
+pub struct Projection {
+    pub nodes: Vec<ViewportNode>,
+    pub edges: Vec<ViewportEdge>,
+    pub generation: Option<String>,
+    pub nodes_truncated: bool,
     pub edges_truncated: bool,
 }
 
@@ -105,6 +120,18 @@ const VIEWPORT_EDGES: &str = "WITH visible(id) AS MATERIALIZED (SELECT value FRO
     ORDER BY CASE e.kind WHEN 'calls' THEN 0 ELSE 1 END, e.weight DESC, e.kind, e.source, e.target
     LIMIT ?2";
 
+// Unbounded reads for the client-side layout: one row order each, so two calls against the same
+// generation differ by nothing but the rows the publisher changed. The `+1` lookahead is bound by
+// the caller, exactly as `viewport` does.
+const PROJECTION_NODES: &str =
+    "SELECT n.id, n.kind, n.name, n.qn, f.path, n.start_line, n.end_line,
+    l.x, l.y, l.degree FROM node_layouts l
+    JOIN node n ON n.id = l.id JOIN file f ON f.id = n.file_id
+    ORDER BY l.id LIMIT ?1";
+
+const PROJECTION_EDGES: &str = "SELECT source, target, kind, weight FROM graph_edges
+    ORDER BY source, target, kind LIMIT ?1";
+
 const STATS: &str = "SELECT count(*), (SELECT count(*) FROM graph_edges),
     min(x), max(x), min(y), max(y) FROM node_layouts";
 const NODE: &str = concat!(
@@ -161,20 +188,7 @@ pub fn viewport(
             (limit + 1) as i64
         ],
         "viewport nodes",
-        |r| {
-            Ok(ViewportNode {
-                id: r.get::<_, i64>(0)?.to_string(),
-                kind: r.get(1)?,
-                name: r.get(2)?,
-                qn: r.get(3)?,
-                path: r.get(4)?,
-                start_line: r.get(5)?,
-                end_line: r.get(6)?,
-                x: r.get(7)?,
-                y: r.get(8)?,
-                degree: r.get(9)?,
-            })
-        },
+        viewport_node,
     )?;
     let truncated = nodes.len() > limit;
     nodes.truncate(limit);
@@ -192,14 +206,7 @@ pub fn viewport(
         })?,
         params![ids, (MAX_EDGES + 1) as i64],
         "viewport edges",
-        |r| {
-            Ok(ViewportEdge {
-                source: r.get::<_, i64>(0)?.to_string(),
-                target: r.get::<_, i64>(1)?.to_string(),
-                kind: r.get(2)?,
-                weight: r.get(3)?,
-            })
-        },
+        viewport_edge,
     )?;
     let edges_truncated = edges.len() > MAX_EDGES;
     edges.truncate(MAX_EDGES);
@@ -209,6 +216,66 @@ pub fn viewport(
         generation,
         truncated,
         edges_truncated,
+    })
+}
+
+/// Every laid-out node and every aggregated edge, with one flag per list saying whether its cap cut
+/// it. A node without a published layout cannot be drawn, so `node_layouts` drives the node read.
+pub fn projection(conn: &Conn) -> Result<Projection, AppError> {
+    let generation = generation(conn)?;
+    let mut nodes = collect(
+        conn.prepared("graph.projection.nodes", |db| {
+            db.prepare_cached(PROJECTION_NODES)
+        })?,
+        params![(MAX_PROJECTION_NODES + 1) as i64],
+        "projection nodes",
+        viewport_node,
+    )?;
+    let nodes_truncated = nodes.len() > MAX_PROJECTION_NODES;
+    nodes.truncate(MAX_PROJECTION_NODES);
+    let mut edges = collect(
+        conn.prepared("graph.projection.edges", |db| {
+            db.prepare_cached(PROJECTION_EDGES)
+        })?,
+        params![(MAX_PROJECTION_EDGES + 1) as i64],
+        "projection edges",
+        viewport_edge,
+    )?;
+    let edges_truncated = edges.len() > MAX_PROJECTION_EDGES;
+    edges.truncate(MAX_PROJECTION_EDGES);
+    Ok(Projection {
+        nodes,
+        edges,
+        generation,
+        nodes_truncated,
+        edges_truncated,
+    })
+}
+
+/// The ten columns [`PROJECTION_NODES`] and [`VIEWPORT_NODES`] select, in that order; one mapper so
+/// the two payloads cannot drift apart.
+fn viewport_node(row: &rusqlite::Row<'_>) -> rusqlite::Result<ViewportNode> {
+    Ok(ViewportNode {
+        id: row.get::<_, i64>(0)?.to_string(),
+        kind: row.get(1)?,
+        name: row.get(2)?,
+        qn: row.get(3)?,
+        path: row.get(4)?,
+        start_line: row.get(5)?,
+        end_line: row.get(6)?,
+        x: row.get(7)?,
+        y: row.get(8)?,
+        degree: row.get(9)?,
+    })
+}
+
+/// The four columns [`PROJECTION_EDGES`] and [`VIEWPORT_EDGES`] select, in that order.
+fn viewport_edge(row: &rusqlite::Row<'_>) -> rusqlite::Result<ViewportEdge> {
+    Ok(ViewportEdge {
+        source: row.get::<_, i64>(0)?.to_string(),
+        target: row.get::<_, i64>(1)?.to_string(),
+        kind: row.get(2)?,
+        weight: row.get(3)?,
     })
 }
 
@@ -317,4 +384,112 @@ fn generation(conn: &Conn) -> Result<Option<String>, AppError> {
     .map_err(|err| AppError::internal(format!("reading graph generation: {err}")))?
     .map(Some)
     .ok_or_else(not_ready)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{ErrorCode, projection};
+    use crate::db::{Conn, open_reader};
+    use crate::migrate::migrate;
+    use crate::publish::stage_path;
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Two laid-out symbols and three relations of two kinds, migrated through the same runner a
+    /// published store uses. The layout rows are inserted in descending id order so an answer that
+    /// skipped `ORDER BY l.id` would come back reversed.
+    fn fixture() -> (Fixture, Conn) {
+        let path = stage_path(&std::env::temp_dir().join("sangkar-graph-projection.db"))
+            .expect("unique fixture path");
+        let fixture = Fixture(path);
+        let mut writer = rusqlite::Connection::open(&fixture.0).expect("open fixture writer");
+        migrate(&mut writer).expect("migrate the fixture");
+        writer
+            .execute_batch(
+                "INSERT INTO meta (key, value) VALUES ('graph_layout_generation', 'gen-1');
+                 INSERT INTO file (id, path, language, sha256, size, line_count, parse_status, indexed_generation)
+                 VALUES (1, 'src/a.rs', 'rust', 'hash', 40, 9, 'ok', 'gen-1');
+                 INSERT INTO node (id, file_id, kind, name, qn, start_line, end_line) VALUES
+                     (1, 1, 'function', 'main', 'src/a.rs::main', 1, 3),
+                     (2, 1, 'function', 'helper', 'src/a.rs::helper', 5, 9);
+                 INSERT INTO node_layouts (id, x, y, degree) VALUES
+                     (2, 3.5, 4.5, 1),
+                     (1, -1.5, 2.25, 2);
+                 INSERT INTO graph_edges (source, target, kind, weight) VALUES
+                     (2, 1, 'calls', 1),
+                     (1, 2, 'imports', 2),
+                     (1, 2, 'calls', 3);",
+            )
+            .expect("seed the fixture");
+        writer.close().expect("close the fixture writer");
+        let reader = open_reader(&fixture.0).expect("open the fixture reader");
+        (fixture, reader)
+    }
+
+    fn edges(rows: &[super::ViewportEdge]) -> Vec<(&str, &str, &str, i64)> {
+        rows.iter()
+            .map(|e| {
+                (
+                    e.source.as_str(),
+                    e.target.as_str(),
+                    e.kind.as_str(),
+                    e.weight,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn projection_returns_every_node_and_edge_in_its_published_order() {
+        let (_fixture, conn) = fixture();
+        let found = projection(&conn).expect("read the projection");
+
+        assert_eq!(found.generation.as_deref(), Some("gen-1"));
+        assert!(!found.nodes_truncated);
+        assert!(!found.edges_truncated);
+
+        let nodes: Vec<_> = found
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.name.as_str()))
+            .collect();
+        assert_eq!(nodes, [("1", "main"), ("2", "helper")]);
+        let first = &found.nodes[0];
+        assert_eq!(first.kind, "function");
+        assert_eq!(first.qn, "src/a.rs::main");
+        assert_eq!(first.path, "src/a.rs");
+        assert_eq!((first.start_line, first.end_line), (1, 3));
+        assert_eq!((first.x, first.y, first.degree), (-1.5, 2.25, 2));
+
+        assert_eq!(
+            edges(&found.edges),
+            [
+                ("1", "2", "calls", 3),
+                ("1", "2", "imports", 2),
+                ("2", "1", "calls", 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unpublished_layout_is_not_ready() {
+        let path = stage_path(&std::env::temp_dir().join("sangkar-graph-projection-empty.db"))
+            .expect("unique fixture path");
+        let fixture = Fixture(path);
+        let mut writer = rusqlite::Connection::open(&fixture.0).expect("open fixture writer");
+        migrate(&mut writer).expect("migrate the fixture");
+        writer.close().expect("close the fixture writer");
+        let conn = open_reader(&fixture.0).expect("open the fixture reader");
+
+        let error = projection(&conn).expect_err("a store with no layout has no projection");
+        assert_eq!(error.code, ErrorCode::BOOTSTRAPPING);
+    }
 }

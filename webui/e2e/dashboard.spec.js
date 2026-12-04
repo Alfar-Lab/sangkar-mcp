@@ -234,14 +234,15 @@ test('graph: project overview opens one-hop details by keyboard without hiding t
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toHaveCount(0);
   expect(seen.requests.filter(url => url.endsWith('/tools/trace'))).toEqual([]);
 
-  // Wait for the viewport payload and one painted frame, or the first arrow press lands on an empty
-  // node list and is swallowed.
-  await expect.poll(() => seen.requests.filter(url => url.includes('/graph/viewport')).length).toBeGreaterThan(0);
+  // Wait for the projection and one painted frame, or the first arrow press lands on an empty node list
+  // and is swallowed.
+  await expect.poll(() => seen.requests.filter(url => url.includes('/graph/projection')).length).toBeGreaterThan(0);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
-  // With keyboard focus, arrows traverse circles in layout order and Enter opens the node.
+  // With keyboard focus, arrows traverse circles in layout order and Enter opens the node. The worker
+  // computes that order, so the bound is larger than the node count: every node is visited at most once.
   await canvas.focus();
-  for (let i = 0; i < 4 && !(await overview.getByText('function: src/main.rs::helper', { exact: true }).count()); i++) {
+  for (let i = 0; i < 16 && !(await overview.getByText('function: src/main.rs::helper', { exact: true }).count()); i++) {
     await canvas.press('ArrowRight');
   }
   await expect(overview.getByText('function: src/main.rs::helper', { exact: true })).toBeVisible();
@@ -258,21 +259,23 @@ test('graph: project overview opens one-hop details by keyboard without hiding t
 const GENERATION = 'test-generation';
 const FILE_NODE = { id: '1', kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', path: 'src/main.rs', start_line: null, end_line: null, x: -100, y: 0, degree: 1 };
 const FN_NODE = { id: '2', kind: 'function', name: 'helper', qn: MAIN_QN, path: 'src/main.rs', start_line: 4, end_line: 4, x: 100, y: 0, degree: 1 };
+const CALL_EDGE = { source: '2', target: '1', kind: 'calls', weight: 1 };
 
-const span = params => Number(params.get('max_x')) - Number(params.get('min_x'));
+const projectionOf = (nodes, edges) => ({ generation: GENERATION, nodes, edges, nodes_truncated: false, edges_truncated: false });
 
-// Mocks the canonical graph routes. Viewport answers every request with the full node set; stats reports its bounds.
-async function mockGraph(page, repo, { stats, viewport, neighbors } = {}) {
-  const calls = { stats: 0, viewport: [], neighbors: [] };
+// Mocks the canonical graph routes. The projection answers with the whole published graph and its laid-out
+// coordinates; stats reports its bounds, as the server does. Filtering happens in the browser, so the
+// projection is the only graph request the canvas makes.
+async function mockGraph(page, repo, { stats, projection, neighbors } = {}) {
+  const calls = { stats: 0, projection: [], neighbors: [] };
   await page.route(`**/projects/${repo.id}/graph/stats`, route => {
     calls.stats += 1;
     return route.fulfill({ json: stats ?? { total_nodes: 2, total_edges: 1, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION } });
   });
-  await page.route(`**/projects/${repo.id}/graph/viewport?**`, route => {
-    const url = new URL(route.request().url());
-    calls.viewport.push(url.searchParams);
-    if (viewport) return viewport(route);
-    return route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [{ source: '2', target: '1', kind: 'calls', weight: 1 }], truncated: false, edges_truncated: false } });
+  await page.route(`**/projects/${repo.id}/graph/projection`, route => {
+    calls.projection.push(new URL(route.request().url()).pathname);
+    if (projection) return projection(route);
+    return route.fulfill({ json: projectionOf([FILE_NODE, FN_NODE], [CALL_EDGE]) });
   });
   await page.route(`**/projects/${repo.id}/graph/node/*/neighbors`, route => {
     const id = route.request().url().split('/node/')[1].split('/')[0];
@@ -283,35 +286,42 @@ async function mockGraph(page, repo, { stats, viewport, neighbors } = {}) {
   return calls;
 }
 
-test('graph: stats initialise the canvas and the viewport request carries finite bounds and limit', async ({ page, daemon }) => {
+test('graph: stats initialise the canvas and the projection is fetched once', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
-  const params = calls.viewport.at(-1);
-  for (const key of ['min_x', 'max_x', 'min_y', 'max_y']) expect(Number.isFinite(Number(params.get(key)))).toBe(true);
-  expect(params.get('limit')).toBe('2000');
-  expect(Number(params.get('min_x'))).toBeLessThan(Number(params.get('max_x')));
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+
+  // The canvas holds the whole projection, so a wheel notch zooms client-side and asks for nothing.
+  const { width, height } = await canvas.boundingBox();
+  await canvas.hover({ position: { x: width / 2, y: height / 2 } });
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(400);
+  expect(calls.projection).toHaveLength(1);
+  expect(calls.stats).toBe(1);
+  expect(await canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
 });
 
-test('graph: empty bounds render the empty state without a viewport request', async ({ page, daemon }) => {
+test('graph: empty bounds render the empty state without a projection request', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a, { stats: { total_nodes: 0, total_edges: 0, bounds: null, generation: GENERATION } });
   await openSangkar(page, daemon.origin, a);
   await expect(page.getByRole('region', { name: 'Project graph' }).getByRole('status').filter({ hasText: 'No nodes in the published graph.' })).toBeVisible();
-  expect(calls.viewport).toEqual([]);
+  expect(calls.projection).toEqual([]);
 });
 
-test('graph: a viewport from a different generation is discarded and the graph reloads stats', async ({ page, daemon }) => {
+test('graph: a projection from a different generation is discarded and the graph reloads stats', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   let served = 0;
   const calls = await mockGraph(page, a, {
-    viewport: route => {
+    projection: route => {
       served += 1;
       const generation = served === 1 ? 'other-generation' : GENERATION;
-      return route.fulfill({ json: { generation, nodes: [FILE_NODE], edges: [], truncated: false, edges_truncated: false } });
+      return route.fulfill({ json: { ...projectionOf([FILE_NODE], []), generation } });
     },
   });
   await openSangkar(page, daemon.origin, a);
@@ -321,15 +331,18 @@ test('graph: a viewport from a different generation is discarded and the graph r
 
 test('graph: a click on a node inspects its one-hop neighbours and cancels the stale request', async ({ page, daemon }) => {
   const { a } = daemon.repos;
-  const calls = await mockGraph(page, a);
+  // One node and no edges: the layout keeps the published place and the fit centres it, so the click lands
+  // on the circle whether or not the worker has answered yet.
+  const calls = await mockGraph(page, a, { projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }) });
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(canvas).toBeVisible();
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
-  // Function node sits at world x=100 (right edge of the fit bounds); the canvas fits it with 24px padding.
+  // A node with no selected relation is hidden by default; keep it so there is a circle to click.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
-  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
   expect(calls.neighbors).toEqual(['2']);
   await expect(overview.getByText(/1 in, 0 out/)).toBeVisible();
@@ -342,16 +355,16 @@ test('graph: a click on a node opens its file and marks the same symbol in the S
   const helper = tree.entries.find(entry => entry.qn === MAIN_QN);
   expect(helper).toBeTruthy();
   const node = { ...FN_NODE, id: String(helper.id) };
-  const calls = await mockGraph(page, a, {
-    viewport: route => route.fulfill({ json: { generation: GENERATION, nodes: [node], edges: [], truncated: false, edges_truncated: false } }),
-  });
+  const calls = await mockGraph(page, a, { projection: route => route.fulfill({ json: projectionOf([node], []) }) });
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(canvas).toBeVisible();
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  // The only node has no relation, so it is hidden by default; keep it, then the fit centres it alone.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
-  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
 
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
   const symbols = page.getByRole('region', { name: 'Symbols in src/main.rs' });
@@ -360,19 +373,27 @@ test('graph: a click on a node opens its file and marks the same symbol in the S
   await expect(symbols.locator('button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
 });
 
-test('graph: a view whose symbols share no relation says why it has no lines', async ({ page, daemon }) => {
+test('graph: a projection whose symbols share no relation hides the isolated nodes and says why', async ({ page, daemon }) => {
   const { a } = daemon.repos;
-  // Structure is drawn too, so an empty edge list means the symbols in view share nothing at all;
-  // the canvas says so instead of looking broken.
   await mockGraph(page, a, {
     stats: { total_nodes: 2, total_edges: 0, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION },
-    viewport: route => route.fulfill({ json: { generation: GENERATION, nodes: [FILE_NODE, FN_NODE], edges: [], truncated: false, edges_truncated: false } }),
+    projection: route => route.fulfill({ json: projectionOf([FILE_NODE, FN_NODE], []) }),
   });
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
 
+  // Defaults hide disconnected nodes, so an edge-free projection has nothing to draw at all.
+  await expect(overview.getByText('0 nodes · 0 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('No nodes match this filter. Enable disconnected nodes to see all 2.', { exact: true })).toBeVisible();
+
+  // Keeping them draws both circles and says the selected relations connect none of them.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
   await expect(overview.getByText('2 nodes · 0 edges', { exact: true })).toBeVisible();
-  await expect(overview.getByText('No relations among the symbols in view. Zoom out to reach their calls and containment.', { exact: true })).toBeVisible();
+  await expect(overview.getByText('The active nodes share no selected relation.', { exact: true })).toBeVisible();
+  const { width, height } = await canvas.boundingBox();
+  await canvas.hover({ position: { x: width - 24, y: height / 2 } });
+  await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('pointer');
 });
 
 test('tree: a graph selection opens its file once and the Explorer stays on the file browsed next', async ({ page, daemon }) => {
@@ -381,7 +402,7 @@ test('tree: a graph selection opens its file once and the Explorer stays on the 
   await openSangkar(page, daemon.origin, a);
   const canvas = page.getByRole('region', { name: 'Project graph' }).getByRole('application', { name: 'Project graph canvas' });
   await expect(canvas).toBeVisible();
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
   await canvas.click({ position: { x: width - 24, y: height / 2 } });
   await expect(page.locator('#index-symbols-title')).toHaveText('Symbols in src/main.rs');
@@ -392,22 +413,25 @@ test('tree: a graph selection opens its file once and the Explorer stays on the 
   await expect(page.locator('button[title="src/extra.rs::spare"]')).toBeVisible();
 });
 
-test('graph: the wheel zooms in around the pointer so the viewport request narrows', async ({ page, daemon }) => {
+test('graph: the wheel zooms around the pointer without refetching the projection', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
-  const wide = span(calls.viewport.at(-1));
-
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
+
+  // One of the two nodes sits 24 px from the right edge at the fit zoom; one strong notch around the centre
+  // pushes it off the canvas, so the same point stops being a node. Nothing was fetched in between.
+  await canvas.hover({ position: { x: width - 24, y: height / 2 } });
+  await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('pointer');
   await canvas.hover({ position: { x: width / 2, y: height / 2 } });
   await page.mouse.wheel(0, -600);
-
-  await expect.poll(() => span(calls.viewport.at(-1))).toBeLessThan(wide / 2);
-  expect(await canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
+  await canvas.hover({ position: { x: width - 24, y: height / 2 } });
+  await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
+  expect(calls.projection).toHaveLength(1);
 });
 
 test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) => {
@@ -416,10 +440,11 @@ test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) =
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
 
-  // FN_NODE sits at world x=100, the right edge of the fit bounds, 24 px from the canvas edge.
+  // One node sits on the right edge of the fit bounds, 24 px from the canvas edge, whatever the worker's
+  // layout puts there.
   await canvas.hover({ position: { x: width - 24, y: height / 2 } });
   await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('pointer');
 
@@ -428,43 +453,92 @@ test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) =
   await expect.poll(() => canvas.evaluate(node => getComputedStyle(node).cursor)).toBe('grab');
 });
 
-test('graph: selecting a symbol in the Explorer centres the graph on its node', async ({ page, daemon }) => {
+test('graph: selecting a symbol in the Explorer focuses its node without a second projection', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  const fetched = calls.projection.length;
 
   await page.locator('button[aria-label="src/main.rs"]').click();
   await page.locator('button[title="src/main.rs::helper"]').click();
 
-  // The neighbours response carries the layout position, so the camera recentres on world x=100 at a
-  // zoom above the fit: the next viewport request is narrow and starts right of the origin.
+  // The selection loads the node's neighbours and recentres the camera on it; the camera move is client-side,
+  // so the projection is still the one request the canvas made.
   await expect.poll(() => calls.neighbors.length).toBeGreaterThan(0);
-  await expect.poll(() => calls.viewport.some(params => span(params) < 100)).toBe(true);
-  const focused = calls.viewport.at(-1);
-  expect(Number(focused.get('min_x'))).toBeGreaterThan(0);
-  expect(Number(focused.get('min_x'))).toBeLessThan(100);
+  expect(calls.neighbors).toHaveLength(1);
+  await expect(overview.locator('#project-graph-help')).toContainText(`function: ${MAIN_QN}`);
+  await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
+  expect(calls.projection).toHaveLength(fetched);
   await expect(canvas).toBeVisible();
 });
 
 test('graph: a neighbours response from a different generation is ignored', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a, {
+    stats: { total_nodes: 1, total_edges: 0, bounds: { min_x: 100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION },
+    projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }),
     neighbors: route => route.fulfill({ json: { generation: 'other', node: FN_NODE, incoming: [], outgoing: [] } }),
   });
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(canvas).toBeVisible();
-  // Nodes arrive after the debounced viewport request; wait for them before clicking.
-  await expect.poll(() => calls.viewport.length).toBeGreaterThan(0);
-  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  // Nodes arrive with the projection; keep the relation-free node, then wait before clicking.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  await expect(overview.getByText('1 nodes · 0 edges', { exact: true })).toBeVisible();
   const { width, height } = await canvas.boundingBox();
-  await canvas.click({ position: { x: width - 24, y: height / 2 } });
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
   await expect(overview.getByRole('alert')).toContainText('Graph changed while loading');
   expect(calls.neighbors).toEqual(['2']);
+});
+
+// A file containing two functions that call each other, plus a symbol reachable only by an import.
+const PIPELINE_NODES = [
+  { id: '10', kind: 'file', name: 'main.rs', qn: 'src/main.rs::main.rs', path: 'src/main.rs', start_line: null, end_line: null, x: 0, y: 0, degree: 3 },
+  { id: '11', kind: 'function', name: 'run', qn: 'src/main.rs::run', path: 'src/main.rs', start_line: 1, end_line: 3, x: 100, y: 100, degree: 2 },
+  { id: '12', kind: 'function', name: 'helper', qn: MAIN_QN, path: 'src/main.rs', start_line: 4, end_line: 4, x: 200, y: 100, degree: 2 },
+  { id: '20', kind: 'module', name: 'ext', qn: 'src/ext.rs::ext', path: 'src/ext.rs', start_line: null, end_line: null, x: 300, y: 0, degree: 1 },
+];
+const PIPELINE_EDGES = [
+  { source: '10', target: '11', kind: 'contains', weight: 1 },
+  { source: '10', target: '12', kind: 'contains', weight: 1 },
+  { source: '11', target: '12', kind: 'calls', weight: 1 },
+  { source: '20', target: '10', kind: 'imports', weight: 1 },
+];
+
+test('graph: every filter change re-extracts and re-lays out the subgraph', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, {
+    stats: { total_nodes: 4, total_edges: 4, bounds: { min_x: 0, max_x: 300, min_y: 0, max_y: 100 }, generation: GENERATION },
+    projection: route => route.fulfill({ json: projectionOf(PIPELINE_NODES, PIPELINE_EDGES) }),
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+
+  // Defaults: All Relations with disconnected nodes hidden keeps the whole published graph.
+  await expect(overview.getByText('4 nodes · 4 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('Showing 4 of 4 nodes · 4 of 4 edges', { exact: true })).toBeVisible();
+  await expect.poll(() => calls.projection.length).toBe(1);
+
+  // Execution Flow keeps only the call, so the file and the import-only symbol leave the layout.
+  await overview.getByRole('button', { name: 'Execution Flow', exact: true }).click();
+  await expect(overview.getByRole('button', { name: 'Execution Flow', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('Showing 2 of 4 nodes · 1 of 4 edges', { exact: true })).toBeVisible();
+
+  // Keeping disconnected nodes brings them back without their unselected lines.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect(overview.getByText('4 nodes · 1 edges', { exact: true })).toBeVisible();
+
+  await overview.getByRole('button', { name: 'All Relations', exact: true }).click();
+  await expect(overview.getByText('4 nodes · 4 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('Showing 4 of 4 nodes · 4 of 4 edges', { exact: true })).toBeVisible();
+  await assertClean(seen);
 });
 
 test('graph: one-hop relationships render, switch views, and navigate to a neighbor', async ({ page, daemon }) => {

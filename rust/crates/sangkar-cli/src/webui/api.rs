@@ -90,6 +90,9 @@ pub enum Route {
     GraphStats {
         project_id: ProjectId,
     },
+    GraphProjection {
+        project_id: ProjectId,
+    },
     GraphNeighbors {
         project_id: ProjectId,
         id: i64,
@@ -368,6 +371,8 @@ pub trait Handler {
         query: &ViewportQuery,
     ) -> Result<Value, ApiError>;
     fn graph_stats(&mut self, project_id: &ProjectId) -> Result<Value, ApiError>;
+    /// The whole published projection, which a dashboard filters and lays out itself.
+    fn graph_projection(&mut self, project_id: &ProjectId) -> Result<Value, ApiError>;
     /// `NotFound` when the node is not in the published graph.
     fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError>;
     fn tool(
@@ -396,6 +401,9 @@ pub fn route(request: Request<'_>, handler: &mut impl Handler) -> Response {
             .map(|page| Response::json(200, page)),
         Ok(Route::GraphStats { project_id }) => handler
             .graph_stats(&project_id)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphProjection { project_id }) => handler
+            .graph_projection(&project_id)
             .map(|page| Response::json(200, page)),
         Ok(Route::GraphNeighbors { project_id, id }) => handler
             .graph_neighbors(&project_id, id)
@@ -488,6 +496,12 @@ pub fn parse_request(request: Request<'_>) -> Result<Route, ApiError> {
             let project_id = ProjectId::parse(id)?;
             graph_fields(query, &[])?;
             Ok(Route::GraphStats { project_id })
+        }
+        ["projects", id, "graph", "projection"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            graph_fields(query, &[])?;
+            Ok(Route::GraphProjection { project_id })
         }
         ["projects", id, "graph", "node", node, "neighbors"] if !id.is_empty() => {
             require_request(&request, "GET")?;
@@ -637,6 +651,13 @@ fn parse_graph_alias(request: &Request<'_>, path: &str, query: &str) -> Result<R
             require_request(request, "GET")?;
             let fields = graph_fields(query, &["project_id"])?;
             Ok(Route::GraphStats {
+                project_id: project_field(&fields)?,
+            })
+        }
+        ["projection"] => {
+            require_request(request, "GET")?;
+            let fields = graph_fields(query, &["project_id"])?;
+            Ok(Route::GraphProjection {
                 project_id: project_field(&fields)?,
             })
         }
@@ -845,6 +866,19 @@ mod tests {
             self.answer(json!({"total_nodes": 0}))
         }
 
+        fn graph_projection(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(json!({
+                "generation": "gen-1",
+                "nodes": [{"id": "1", "kind": "function", "name": "main",
+                    "qn": "src/a.rs::main", "path": "src/a.rs", "start_line": 1, "end_line": 3,
+                    "x": 1.5, "y": -2.0, "degree": 2}],
+                "edges": [{"source": "1", "target": "2", "kind": "calls", "weight": 3}],
+                "nodes_truncated": false,
+                "edges_truncated": false,
+            }))
+        }
+
         fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError> {
             assert_eq!(project_id.as_str(), ID);
             if id == 404 {
@@ -1006,6 +1040,50 @@ mod tests {
         );
         let denied = fake.request("POST", &format!("{base}/stats"), b"{}");
         assert_eq!(denied.allow, Some("GET"));
+    }
+
+    #[test]
+    fn graph_projection_route_serves_the_whole_graph_on_canonical_and_alias() {
+        let mut fake = Fake::default();
+        let canonical = format!("/webui/api/projects/{ID}/graph/projection");
+        let ok = fake.request("GET", &canonical, b"");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body["generation"], "gen-1");
+        assert_eq!(ok.body["nodes"][0]["id"], "1");
+        assert_eq!(ok.body["nodes"][0]["degree"], 2);
+        assert_eq!(ok.body["edges"][0]["kind"], "calls");
+        assert_eq!(ok.body["nodes_truncated"], false);
+        assert_eq!(ok.body["edges_truncated"], false);
+        let aliased = fake.request(
+            "GET",
+            &format!("/api/graph/projection?project_id={ID}"),
+            b"",
+        );
+        assert_eq!(aliased.status, 200);
+        assert_eq!(aliased.body, ok.body);
+        check_error(
+            fake.request("GET", "/api/graph/projection", b""),
+            400,
+            "invalid_argument",
+        );
+        check_error(
+            fake.request(
+                "GET",
+                &format!("/api/graph/projection?project_id={ID}&x=1"),
+                b"",
+            ),
+            400,
+            "invalid_argument",
+        );
+        check_error(
+            fake.request("GET", &format!("{canonical}?limit=1"), b""),
+            400,
+            "invalid_argument",
+        );
+        let denied = fake.request("POST", &canonical, b"{}");
+        assert_eq!(denied.allow, Some("GET"));
+        check_error(denied, 405, "method_not_allowed");
+        assert_eq!(fake.calls, 2);
     }
 
     #[test]
