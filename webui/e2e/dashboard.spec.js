@@ -12,7 +12,7 @@ function observe(page) {
   page.on('pageerror', error => seen.problems.push(`pageerror: ${error.message}`));
   page.on('console', message => {
     if (message.type() !== 'error') return;
-    // The browser asks for /favicon.ico by default; index.html declares no icon.
+    // A browser may still ask for /favicon.ico; index.html declares the Sangkar mark instead.
     if (message.location().url.endsWith('/favicon.ico')) return;
     if (message.text().startsWith('Failed to load resource')) seen.resourceErrors += 1;
     else seen.problems.push(`console error: ${message.text()}`);

@@ -1,4 +1,5 @@
-import { FolderGit2, RefreshCw, Share2 } from 'lucide-preact';
+import { FolderGit2, RefreshCw } from 'lucide-preact';
+import logo from '../assets/logo.webp';
 
 export default function DashboardHeader({ views, activeView, registry, project, onSelect, onRefresh }) {
   const { projects, loading, error } = registry;
@@ -10,9 +11,7 @@ export default function DashboardHeader({ views, activeView, registry, project, 
     <header class="shrink-0 border-b border-border bg-panel">
       <div class="flex min-h-14 flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2">
         <a href="#sangkar" class="flex shrink-0 items-center gap-2" aria-label="Sangkar home">
-          <span class="grid size-8 place-items-center rounded-lg border border-accent-border bg-accent-soft text-accent">
-            <Share2 aria-hidden="true" class="size-4" />
-          </span>
+          <img src={logo} alt="" width="36" height="36" class="size-9 shrink-0" decoding="async" />
           <span>
             <span class="flex items-center gap-1.5 text-sm font-semibold leading-tight">
               Sangkar <span class="rounded bg-accent-soft px-1 font-mono text-[10px] text-accent">MCP</span>

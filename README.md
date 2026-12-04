@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.webp" alt="Sangkar: a call graph medallion" width="160" />
+</p>
+
 ## sangkar-mcp
 
 A read-only MCP server over one repository's call graph, and the `sangkar` command that serves the
