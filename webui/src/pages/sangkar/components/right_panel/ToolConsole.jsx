@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, projectPath } from '../../../lib/helper.ts';
+import { api, projectPath } from '../../../../lib/helper.ts';
 import {
   buildArguments,
   fieldsFromSchema,
@@ -8,7 +8,7 @@ import {
   isEnvelope,
   payloadText,
   replayArguments,
-} from '../helper.ts';
+} from '../../helper.ts';
 
 const LABEL = 'text-[13px] font-semibold text-foreground';
 const MUTED = 'text-[13px] text-muted';
