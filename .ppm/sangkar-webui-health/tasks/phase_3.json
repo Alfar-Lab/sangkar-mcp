@@ -1,0 +1,87 @@
+{
+  "phase": "phase_3",
+  "title": "Parity, scale evidence and delivery gate",
+  "tasks": [
+    {
+      "id": "TASK-017",
+      "title": "Pin cross-surface parity in the browser suite",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "details": {
+        "goal": "Prove the dashboard answers the same facts as the tools over the same published graph.",
+        "contract": "Add one spec prefixed parity: to webui/e2e/dashboard.spec.js running against the real fixture daemon with page.request and no route mocks. Assert: /graph/health totals.cycles, totals.orphans and every cycle member qn equal the health block of /tools/summary with detail health; every /graph/health hub row satisfies ca >= 25 and instability <= 0.30 and appears among /tools/search results carrying detail ranking with the hub flag when that node is returned; for three fixture symbols (src/main.rs::run, src/main.rs::helper, src/extra.rs::spare) resolve the id with /tools/trace, then assert /graph/node/<id>/blast metrics.in_degree, out_degree and instability equal the matching search result's degree.in, degree.out and instability; every depth-1 dependent id appears in /graph/node/<id>/neighbors incoming and its via is calls or imports; every blast member is either in /tools/impact (paths: src/main.rs, depth 4) impacted ids or has path src/main.rs, with a comment explaining that impact seeds a changed file's own symbols. Keep existing specs byte-identical and add no helper outside this file.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep parity: exits 0. Done when the spec fails if any displayed metric disagrees with the tool answer and the fixture repo is unmodified."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:32:09Z"
+    },
+    {
+      "id": "TASK-018",
+      "title": "Prove the blast walk at 15k nodes and 130k edges",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-domain/tests/blast_scale.rs"
+      ],
+      "details": {
+        "goal": "Show the only algorithm this plan owns finishes, stays deterministic and respects its caps at the dashboard target scale.",
+        "contract": "Add rust/crates/sangkar-domain/tests/blast_scale.rs building a synthetic graph in memory: 15 000 nodes and 130 000 calls/imports edges, made of one 5 000-node reverse chain, 200 hubs with heavy fan-in, 50 small cycles, isolates and duplicate edges between some pairs. Assert: the 5 000-node chain terminates without stack overflow and reports the true total and increasing hops; a hub blast respects limit and sets truncated while total stays exact; duplicate edges do not change hops; an unknown seed returns an empty blast; two runs over the same input produce identical vectors. Do not assert wall-clock time in the test; record the observed duration in the task progress. No new dependency, no changes outside this file.",
+        "steps": [
+          "Generate the synthetic facts and edges deterministically.",
+          "Assert chain totals/hops, hub cap and truncation, duplicate-edge stability and the unknown seed.",
+          "Re-run from a fresh Snapshot and compare outputs exactly."
+        ],
+        "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast_scale exits 0 and the same command with --test blast still exits 0. Done when the test completes in a normal run, reports no stack overflow on the 5 000-node chain, and the progress entry records the measured duration."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:32:16Z"
+    },
+    {
+      "id": "TASK-019",
+      "title": "Register the blast modules and UI tests in the agent maps",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        ".agents/prompts/test-map.md",
+        ".agents/prompts/project-layout.md"
+      ],
+      "details": {
+        "goal": "Keep the routing documents true without duplicating the health rows the other plan adds.",
+        "contract": "Apply after .ppm/graph-health TASK-202 has written its rows; append, never rewrite, its entries. In .agents/prompts/test-map.md add rows in the existing two-column shape for the blast store read (read_blast.rs), the domain walk (blast.rs and blast_scale.rs), the three WebUI routes (webui_api.rs), the browser helpers (graph-health test) and the browser interaction plus parity specs (dashboard.spec.js). In .agents/prompts/project-layout.md add one line per new module (sangkar-store read blast, sangkar-domain blast, sangkar-cli webui health) and name the three routes beside the other WebUI routes. Do not edit AGENTS.md, README.md, docs/maintainers.md or any production source, and do not restate the graph-health columns as if this plan owned them.",
+        "steps": [],
+        "verify": "git diff --check exits 0 and rg -n 'read_blast|blast_scale|graph-health' .agents/prompts/test-map.md finds the new rows after the other plan's rows. Done when both files keep their existing structure and no claim contradicts the seven-tool surface."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:32:22Z"
+    },
+    {
+      "id": "TASK-020",
+      "title": "Run the delivery gate",
+      "agent": "verify",
+      "size": "M",
+      "files": [],
+      "pre_request": [
+        "TASK-017",
+        "TASK-018",
+        "TASK-019"
+      ],
+      "details": {
+        "goal": "Run every gate once on the integrated tree and report the evidence.",
+        "contract": "No source writes. Fail if .ppm/graph-health has not landed. Verify no migration owned by this plan, no tool-surface drift, then run the Rust workspace, the unit suite, the bundled build and the browser suite on the same tree.",
+        "steps": [],
+        "verify": "export PATH=\"$(echo ~/.rustup/toolchains/1.100.0-*/bin):$PATH\"; npm --prefix webui test; npm --prefix webui run build; cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets; npm --prefix webui run test:e2e; cargo test --locked --manifest-path rust/Cargo.toml --workspace; git diff --check. All must exit 0. Done when the report names the workspace and spec counts and confirms tools/list and the migrations owned by .ppm/graph-health are unchanged by this plan."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:32:28Z"
+    }
+  ],
+  "updated_at": "2026-12-04T10:32:28Z"
+}

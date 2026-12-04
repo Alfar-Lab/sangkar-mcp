@@ -1,0 +1,148 @@
+{
+  "phase": "phase_1",
+  "title": "Canvas highlight and node inspector",
+  "tasks": [
+    {
+      "id": "TASK-007",
+      "title": "Add pure health and blast helpers",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/sangkar/health.ts",
+        "webui/tests/graph-health.test.js"
+      ],
+      "details": {
+        "goal": "Put every browser-side health and blast calculation behind one testable module before any component uses it.",
+        "contract": "Add webui/src/pages/sangkar/health.ts, a pure module with no DOM, network, clock or randomness, and webui/tests/graph-health.test.js importing it directly (the existing node --test convention). Exports: isGraphHealth, isOrphanPage, isGraphBlast shape checks that reject a missing generation, limits/basis, absence, or wrongly typed rows, and tolerate unknown extra keys (follow isGraphProjection in helper.ts); CLOSURE_KINDS frozen to calls and imports; blastDerived(edges, blast, seedId) returning seedId, hops Map, nodes Set, edges Set, truncated and maxHop, where hops holds the seed at 0 and every dependents item at its hop, nodes is the highlighted set (seed plus items), and edges keys are source>target:kind for projection edges whose kind is in CLOSURE_KINDS, both endpoints are in nodes, and hops.get(target) < hops.get(source) (the target is nearer the changed symbol), skipping unknown endpoints and never throwing; cycleEdgeKeys(edges, ids) with the same key shape for edges inside the cycle set; instabilityText(value) returning text (4dp or an em dash), basis (Ca x · Ce y) and stable, with null rendering the em dash and stable false; hopCaption(dependents) returning the count sentence and the truncated form showing X of Y; orphanMatches(item, query) trimmed case-insensitive on qn or path, empty query matches all. Do not import state from helper.ts, do not fetch, add no npm dependency.",
+        "steps": [
+          "Add the three validators mirroring the frozen JSON shapes.",
+          "Implement blastDerived with hop-oriented edge keys in a single pass over the edges.",
+          "Add cycle edge keys, instability and hop captions, and orphan matching.",
+          "Write tests for truncation, a seed missing from the edge list, unknown endpoints, an edge pointing the wrong way, case-insensitive orphan search and null instability."
+        ],
+        "verify": "npm --prefix webui test exits 0. Done when graph-health.test.js passes and its cases assert the hop orientation rule, the highlight sets under truncation, and that the validators reject a payload missing generation, absence or dependents."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:35Z"
+    },
+    {
+      "id": "TASK-008",
+      "title": "Stub health and blast routes in the browser fixture",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "details": {
+        "goal": "Teach the browser fixture the new routes so later client code lands against a deterministic double instead of a real index.",
+        "contract": "Extend mockGraph in webui/e2e/dashboard.spec.js so the fixture can answer the three new routes before any client code calls them. Add an optional options bag { health, orphans, blast } next to the existing { stats, projection, neighbors }; default fixtures must be consistent with the mocked GENERATION, the fixture repo content (src/main.rs defines run, helper and sink; src/extra.rs defines spare) and the existing projection. Stub **/projects/<repo.id>/graph/health, **/projects/<repo.id>/graph/health/orphans* (honour limit, after and q from the URL so paging can be asserted) and **/projects/<repo.id>/graph/node/*/blast*. Record the request URLs in the returned calls object (health, orphans, blast arrays). Do not change any existing assertion, spec name or default stub, and add no helper outside this file.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0. Done when the existing graph specs pass unchanged and the new stubs are inert (no spec asserts them yet)."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:43Z"
+    },
+    {
+      "id": "TASK-009",
+      "title": "Dim and highlight the blast radius on the canvas",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/sangkar/components/main_panel/GraphBody.jsx",
+        "webui/src/pages/sangkar/components/ProjectGraph.jsx",
+        "webui/src/pages/sangkar/helper.ts"
+      ],
+      "pre_request": [
+        "TASK-007",
+        "TASK-008"
+      ],
+      "details": {
+        "goal": "Make a click dim the graph to the blast radius and give the drawer a single intent prop that moves the camera.",
+        "contract": "In GraphBody.jsx, inspect(node) starts /graph/node/:id/blast in parallel with the existing /graph/node/:id/neighbors call under one AbortController per selection; a blast reply whose generation differs calls onStale(); a failed blast keeps the 1-hop rendering and reports the failure in the status line. Derive highlight state with blastDerived in one useMemo keyed by the blast payload and rendered.edges. Add one draw pass: unrelated nodes at globalAlpha 0.16, unrelated edges at 0.06, highlighted closure edges in --color-accent (width 1.6 for hop 1, 1.0 beyond), highlighted nodes keep their kind fill plus an --color-accent-border ring, and the seed keeps the existing --color-foreground ring. In dim mode only forced labels are measured (seed, hop <= 2, hoverId, activeId). Add the status sentence 'Blast radius of <name> · <hopCaption> · Esc to clear' to the existing aria-live line. Accept a new intent prop { seq, kind, ids, label }: on seq change set the highlighted id set and fit the camera over the known positions with animateTo, without fetching and without re-running the layout. Esc clears selection and highlight through the existing onClear path. In ProjectGraph.jsx pass intent through (there is no producer yet) and keep the existing selection state unchanged. In helper.ts export CLOSURE_KINDS only if health.ts does not already; never duplicate the constant. Preserve: one projection request per generation, no layout on selection, existing pan/zoom/hover/keyboard behaviour and filter counters.",
+        "steps": [
+          "Add the parallel blast fetch with abort and generation checks.",
+          "Add the derived memo and the second draw pass with the label policy.",
+          "Add intent application (highlight plus camera) and the Esc handler.",
+          "Thread the prop through ProjectGraph and keep the existing tests green."
+        ],
+        "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" all exit 0. Done when the existing graph specs pass unchanged, the projection is still requested once per generation, and no selection triggers a layout request."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:50Z"
+    },
+    {
+      "id": "TASK-010",
+      "title": "Add the Node Inspector card",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/sangkar/components/main_panel/NodeInspector.jsx",
+        "webui/src/pages/sangkar/components/main_panel/GraphBody.jsx"
+      ],
+      "pre_request": [
+        "TASK-009"
+      ],
+      "details": {
+        "goal": "Give the selected symbol a compact, accessible metrics card that reads from the blast payload.",
+        "contract": "Add webui/src/pages/sangkar/components/main_panel/NodeInspector.jsx, a props-only card rendered inside the graph body, taking open, inspect, dependents, onSelect, onHighlight, onClose and onToggle, where inspect is the blast payload the canvas already fetched. Layout: absolute left-2 top-8 z-10 w-[min(20rem,60%)], bg-panel, border-border, role=region with aria-labelledby, collapsible through aria-expanded on its header button. Content: kind chip, qn, path:line, a description list with In and Out from metrics.in_degree and metrics.out_degree, Ca and Ce with I through instabilityText, a cycle badge (size, a button calling onHighlight; when size is 1 label it 'recursive' because in_cycle also marks a self-call), tested_depth or the words not tested, the dependents count using the truncation form, the first five dependents as buttons calling onSelect, the reachable-test count, and absence.entry_points verbatim when present. Loading and error states are one line each; never render 0 for an absent degree. Mount it in GraphBody.jsx beside the canvas, driven by the existing inspect state, outside the canvas pointer area. Theme tokens only, no fetch, no new dependency.",
+        "steps": [
+          "Build the card with its header, metric list, badges and action rows.",
+          "Wire the mount and the open/collapse state in GraphBody.",
+          "Keep the card out of the canvas hit-testing and keyboard path."
+        ],
+        "verify": "npm --prefix webui run build exits 0 and npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0 after the bundled build. Done when the card renders only from props, uses no hard-coded colour (rg -n \"#[0-9a-fA-F]{3,6}\" on the new file prints nothing) and an absent degree renders as a dash rather than 0."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T10:34:15Z"
+    },
+    {
+      "id": "TASK-011",
+      "title": "Spec the blast highlight and inspector",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "pre_request": [
+        "TASK-010"
+      ],
+      "details": {
+        "goal": "Cover the highlight and inspector interaction end to end in the real browser suite.",
+        "contract": "Add specs to webui/e2e/dashboard.spec.js using the fixture stubs from TASK-008. Assert: clicking a canvas node renders the inspector with the fixture's In, Out and I values plus the blast status caption; Esc clears selection, caption and card; a blast reply tagged with a different generation is discarded and the previous canvas state survives; a click issues exactly one neighbors request and one blast request for the same node; assertClean reports no console or page errors. Assert the DOM and the caption text, not canvas pixels. Keep every existing spec byte-identical and prefix new spec names with 'graph:'.",
+        "steps": [],
+        "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0. Done when the new specs pass and git diff shows no changed line inside an existing test body."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:54:04Z"
+    },
+    {
+      "id": "TASK-012",
+      "title": "Verify the canvas interaction",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-007",
+        "TASK-008",
+        "TASK-009",
+        "TASK-010",
+        "TASK-011"
+      ],
+      "details": {
+        "goal": "Prove the canvas interaction is complete and regression-free before the drawer is built.",
+        "contract": "No source writes. Confirm the browser suite drives the bundled binary, the unit suite covers the new pure module, and no pre-existing browser spec was modified.",
+        "steps": [],
+        "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e all exit 0, then cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api exits 0. Done when the report names the unit and spec counts and states that no existing spec was modified."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:54:09Z"
+    }
+  ],
+  "updated_at": "2026-12-04T10:34:15Z"
+}

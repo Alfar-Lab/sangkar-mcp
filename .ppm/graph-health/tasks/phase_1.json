@@ -1,0 +1,166 @@
+{
+  "phase": "phase_1",
+  "title": "Fan-out: the four tool payloads",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-tools/src/summary/handler.rs",
+        "rust/crates/sangkar-tools/src/summary/manifest.rs",
+        "rust/crates/sangkar-tools/src/registry.rs",
+        "rust/crates/sangkar-tools/tests/summary.rs"
+      ],
+      "id": "TASK-101",
+      "size": "M",
+      "title": "summary: health counts on every scope plus detail:\"health\"",
+      "details": {
+        "contract": "manifest.rs: add `pub const DETAIL_HEALTH: &str = \"health\";`, `pub const HEALTHS: [&str; 1] = [DETAIL_HEALTH];`, `pub const HEALTH_DEFAULT_BUDGET_TOKENS: u64 = 2_500;` and a seventh Param appended LAST (after `repo`, as status and search already order it): name \"detail\", ty ParamType::Enum(&HEALTHS), required false, default None, description \"Set to health to list the circular dependency chains and orphan symbol candidates. Absent returns the counts only.\" Add `pub detail: Option<String>` to SummaryArgs plus `pub fn health(&self) -> bool` (exact match on DETAIL_HEALTH; any other value is the compact answer) and make `budget_or_default` return HEALTH_DEFAULT_BUDGET_TOKENS when health() and the caller passed no budget. handler.rs: a `HealthBlock { cycles: i64, orphans: i64 }` appended LAST to ChangePayload, RepoPayload and AreaPayload, so the field serialises after every captured key, filled from ctx.reader.health_census() once per call. Under detail health the same key widens to a `HealthDetail { cycles, cycle_nodes, orphans, ref_classes: i64, circular_dependencies: Vec<CycleView>, orphan_symbols: Vec<OrphanView> }` where CycleView { scc_id, size, members: Vec<{qn, kind, file, line}> } and OrphanView { qn, kind, file, line }. ref_classes is the count of class nodes with ca = 0, reported as a number only (never a list) with a doc note that no instantiates edge exists so a class reached only by contains reads as zero. Add `args_hash_with_detail` mirroring search/handler.rs:236 so a cursor minted without detail hashes byte-identically to today, and `totals` gains `cycles_total` and `orphans_total` ONLY under detail health (the compact block already carries exact counts). Refuse an impossible ceiling with BUDGET_TOO_LARGE using budget_floor_of, as status/handler.rs:471 does. registry.rs: pass `detail: text_of(args, \"detail\")` into SummaryArgs.",
+        "goal": "summary reports cycle and orphan counts in every scope's default payload, and a detail:\"health\" mode lists them with locations.",
+        "steps": [
+          "Add the manifest constant, the seventh Param, the args field and the detail-aware budget default.",
+          "Add HealthBlock and append it last to all three payload structs.",
+          "Add HealthDetail plus the two viewer structs and the detail branch.",
+          "Add args_hash_with_detail and the detail-gated totals.",
+          "Wire detail through registry.rs's summary args constructor.",
+          "Extend tests/summary.rs for the block, the detail branch, the budget and the cursor."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-tools --test summary -- --skip matches_the_captured_answer --skip page_golden_mints_the_same_next_token. Done when: every summary call carries health last, detail=health lists cycles and orphans with file/line and raises the default budget to 2500, a cursor minted without detail still verifies, and a budget of 1 refuses with budget_too_large. The four capture-comparison tests are skipped here on purpose: their expected keys arrive in TASK-105, whose replay is the gate."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-tools/src/impact/handler.rs",
+        "rust/crates/sangkar-tools/tests/impact.rs"
+      ],
+      "id": "TASK-102",
+      "size": "S",
+      "title": "impact: cycle and hub facts in the risk drivers",
+      "details": {
+        "contract": "While impact walks the change set it already reads each impacted node's metrics for `tested`; from the same values collect the three new ImpactedFacts fields: in_cycle = any impacted node has in_cycle, cycle_nodes = the count of those nodes, and widest_instability = the instability() of the node that already supplies max_indegree/top_qn (None when that node has ca + ce == 0). No second query: reuse the existing per-node metrics read, and do not read metrics for a node the walk did not otherwise visit. RiskPayload keeps its shape (score, band, and drivers present only when the band is not low). Do not touch impact/manifest.rs: impact gains no argument. The payload's impacted rows gain no new key — the cycle fact is a property of the change set, not of one row, and adding it per row would multiply the payload.",
+        "goal": "impact's risk score reflects cycle participation and the widest dependant's instability, and its existing driver sentences carry the numbers.",
+        "steps": [
+          "Collect in_cycle, cycle_nodes and widest_instability from the metrics the walk already reads.",
+          "Populate the three new ImpactedFacts fields at the risk::score call site.",
+          "Extend tests/impact.rs with a cycle-reaching change set and a hub-shaped change set."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-tools --test impact -- --skip matches_the_captured_answer && cargo test -p sangkar-domain --test coverage_risk. Done when: a change set that reaches no cycle keeps the pre-change score for the same facts, a change set that reaches one reports the score uplift and the 'inside a dependency cycle' driver, and the widest-dependant sentence carries the instability when it is measured. The two capture-comparison tests are skipped here on purpose: their expected values arrive in TASK-105."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-tools/src/search/handler.rs",
+        "rust/crates/sangkar-tools/tests/search.rs"
+      ],
+      "id": "TASK-103",
+      "size": "S",
+      "title": "search: instability and hub/cycle/orphan flags under detail:\"ranking\"",
+      "details": {
+        "contract": "SearchResult gains `pub instability: Option<f64>` declared immediately after `degree` and `pub flags: Option<Vec<&'static str>>` declared LAST (after `signature`), both #[serde(default, skip_serializing_if = \"Option::is_none\")] so the compact answer stays byte-identical. Both are populated only when the call carries detail ranking, in the same branch that already joins metrics for degree/score — no extra query and no metrics read for a non-ranking call. instability comes from NodeMetrics::instability() and is omitted when it is None. flags is the closed set [\"hub\", \"cycle\", \"orphan\"] in that order: hub when ca >= 25 and instability <= 0.30 (constants HUB_MIN_FAN_IN / HUB_MAX_INSTABILITY in the handler, with a doc comment recording that ca >= 25 is this repository's p90 and yields 47 hubs of 5,056 nodes), cycle when the node's in_cycle is set, orphan when ca == 0 and kind is function or method and the node is not a test and its name is not one of main/index/init/setup/run/new. The array is empty-omitted, never present as []. The bucket spelling carries no brackets: the wire form is a JSON array of the three names.",
+        "goal": "search --detail ranking shows each hit's instability and its hub/cycle/orphan flags, with the compact answer untouched.",
+        "steps": [
+          "Add the two fields in wire order.",
+          "Populate them in the ranking branch from the metrics row already fetched.",
+          "Add the hub thresholds with their measured justification.",
+          "Move the pinned wire-order array and add flag cases in tests/search.rs."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-tools --test search. Done when: all existing search tests pass unchanged, including the byte-for-byte polyglot capture and its next token, a ranking call on a hub-shaped row shows instability 0.05 and flags [\"hub\"], a ca = 0 function row shows [\"orphan\"], and a row with neither shows no flags key."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-tools/src/trace/handler.rs",
+        "rust/crates/sangkar-tools/tests/trace.rs"
+      ],
+      "id": "TASK-104",
+      "size": "M",
+      "title": "trace: cycle flag on the edges that close a loop",
+      "details": {
+        "contract": "TraceItem gains `pub cycle: Option<bool>` declared after `is_test`, set with .then_some(true) — present only on a cycle-closing item. An item's edge is cycle-closing when the traced node and the neighbour have the same in_cycle component (equal scc_id, both Some) or the neighbour id equals the traced node id (a self-loop). Fetch the neighbour scc ids with one GraphReader::scc_ids call over the page's distinct neighbour ids; the traced node's own scc_id comes from the metrics_for call the handler already makes. Add `CYCLE_FLAG_BYTES: u64 = r#\",\\\"cycle\\\":true\"#.len() as u64` beside IS_TEST_FLAG_BYTES and charge it in item_bytes only when the item carries the flag, so page sizing stays exact; group_bytes/GroupTemplate need no change because the flag is per item. Do not touch trace/manifest.rs: trace gains no argument. No summary-sentence change: the group header already says which relation it is, and a cycle count in the sentence would break every captured trace summary.",
+        "goal": "trace marks the exact edges that close a dependency cycle, inside the existing grouped tiers, with page sizing still byte-exact.",
+        "steps": [
+          "Add the cycle field and the byte constant.",
+          "Resolve the traced node's scc_id and the page's neighbour scc ids with one call.",
+          "Set the flag on matching items and charge its bytes in item_bytes.",
+          "Extend tests/trace.rs with a cycle edge, a self-loop and a non-cycle page."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-tools --test trace. Done when: an item whose edge closes a cycle carries cycle: true and its siblings do not, a self-call does, a page with no cycle-closing edge is byte-identical to the captured trace.page golden (its next token included), and the page boundary shifts by exactly one row when a flagged item no longer fits."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/tests/golden/amendments.json",
+        "rust/crates/sangkar-cli/tests/goldens.rs",
+        "rust/crates/sangkar-cli/tests/support/tools_list.rs"
+      ],
+      "id": "TASK-105",
+      "pre_request": [
+        "TASK-101",
+        "TASK-102",
+        "TASK-103",
+        "TASK-104"
+      ],
+      "size": "M",
+      "title": "Oracle: declared amendments claim the new payload keys",
+      "details": {
+        "contract": "Author rust/tests/golden/amendments.json with one entry per capture whose expected payload now carries keys the capture never had. The shape is the one sangkar_core::golden_overlay parses: {\"<fixture>/<name>.json\": [{\"pointer\": \"/payload/health\", \"value\": {\"cycles\": N, \"orphans\": M}}, ...]}. Expected values must come from a real run of the built binary against that fixture, never from arithmetic: build, index each fixture with --mode fast into a temp data dir, run the affected tool with --json, and copy the value the payload actually carries. Entries are needed for <fixture>/summary.json, summary.change.json, summary.area.json and summary.page.json (each gains /payload/health) and for the impact captures whose payload/risk score or drivers move. A capture that does not change gets no entry — an amendment for an unchanged site would be a lie the guard cannot catch. In rust/crates/sangkar-cli/tests/goldens.rs apply the table inside the replay: parse the capture, run the existing round-trip gate against the UNamended document, then apply the amendments, then IMPRECISE masking, then the byte comparison — the order is mandatory, because amending before the gate makes byte_compare return false and silently skip every byte assertion for that golden. Print the number of amended sites so a run that amends nothing says so. Add `SUMMARY_DETAIL` plus a summary arm to rust/crates/sangkar-cli/tests/support/tools_list.rs, mirroring its existing status/search arms and keeping its 'the capture already carries detail' assertion. Never edit anything under rust/tests/golden/ except the new amendments.json, and never edit rust/tests/vectors/.",
+        "goal": "The goldens replay passes with newly declared payload keys while every captured byte stays unedited.",
+        "steps": [
+          "Build the binary and index each of the three fixtures into a temp data dir.",
+          "Run the affected tools and record the exact health/risk values each fixture produces.",
+          "Write amendments.json with one entry per site that actually moved.",
+          "Apply the table in goldens.rs after the round-trip gate and report the amended count.",
+          "Add the summary detail property to support/tools_list.rs."
+        ],
+        "verify": "cd rust && cargo test -p sangkar-cli --test goldens --test mcp_surface --test args_render. Done when: the goldens suite compares every capture, reports a non-zero amended-site count, and passes; git status shows no modification under rust/tests/golden/ other than the new amendments.json; and mcp_surface accepts the seven-tool surface with summary's detail property overlaid."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-106",
+      "pre_request": [
+        "TASK-101",
+        "TASK-102",
+        "TASK-103",
+        "TASK-104",
+        "TASK-105"
+      ],
+      "size": "S",
+      "title": "Phase 1 gate: four tools, goldens replay, MCP surface",
+      "details": {
+        "contract": "Read-only gate. Do not edit source, tests, docs or the amendment table; report a defect instead of fixing it. The whole workspace is in scope here, including the goldens replay, because every default payload has now moved. Confirm no fixture database and no captured golden was modified, and that tools/list still publishes seven tools.",
+        "goal": "Phase 1 is green end to end: the four tool payloads, their suites, the goldens replay and the MCP surface all agree.",
+        "steps": [
+          "Run the four tool suites in full, without skips.",
+          "Run the goldens replay and record the compared and amended counts.",
+          "Run the MCP surface and args/render suites.",
+          "Check git status for edited captures or fixture databases."
+        ],
+        "verify": "cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p sangkar-tools && cargo test -p sangkar-cli --test goldens --test mcp_surface --test args_render && cargo test -p sangkar-boundary. Done when: everything exits 0, the goldens run reports zero differences, `git status --porcelain rust/tests/golden` lists only amendments.json, and the tools/list answer still carries exactly seven tools."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-04T09:53:19Z"
+    }
+  ],
+  "updated_at": "2026-12-04T09:53:19Z"
+}
