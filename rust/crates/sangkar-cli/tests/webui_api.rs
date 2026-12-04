@@ -321,3 +321,83 @@ fn tools_list_and_run_for_the_selected_project_only() {
     assert_eq!(unknown.status, 404);
     assert_eq!(unknown.body["error"]["code"], "not_found");
 }
+
+/// Adds the drawn graph to a published generation: two laid-out symbols and two relations of
+/// different kinds, so the projection route reads through the same store the canvas does.
+fn publish_graph(root: &Path, generation: &str) {
+    let data = root.join(".sangkar");
+    let conn = open_writer(data.join(DATABASE_FILE)).unwrap();
+    let sql = format!(
+        "INSERT INTO meta (key, value) VALUES ('graph_layout_generation', '{generation}');\n\
+         INSERT INTO node (id, file_id, parent_id, kind, subkind, name, qn, start_line, end_line, \
+           signature, docstring, is_test, props) \
+         VALUES (2, 1, NULL, 'function', NULL, 'helper', 'src/a.rs::helper', 3, 4, NULL, NULL, 0, '{{}}');\n\
+         INSERT INTO node_layouts (id, x, y, degree) VALUES (2, 4.5, -1.0, 1), (1, -2.0, 3.25, 1);\n\
+         INSERT INTO graph_edges (source, target, kind, weight) VALUES \
+           (2, 1, 'calls', 1), (1, 2, 'imports', 4);"
+    );
+    conn.connection().execute_batch(&sql).unwrap();
+    conn.close().unwrap();
+}
+
+#[test]
+fn projection_route_returns_every_drawn_node_and_edge() {
+    let fx = Fixture::new();
+    let a = fx.repo("a");
+    let b = fx.repo("b");
+    let c = fx.repo("c");
+    publish(&a, "gen-a", "src/a.rs");
+    publish_graph(&a, "gen-a");
+    publish(&c, "gen-c", "src/c.rs");
+    let api = WebUiApi::new(fx.startup(&[&a, &b, &c]));
+    let id_a = id_of(&a);
+
+    let (status, body) = get(
+        &api,
+        &format!("/webui/api/projects/{id_a}/graph/projection"),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(body["generation"], "gen-a");
+    assert_eq!(body["nodes_truncated"], false);
+    assert_eq!(body["edges_truncated"], false);
+    let nodes = body["nodes"].as_array().unwrap();
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|node| node["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "2"],
+        "nodes come back in node_layouts.id order"
+    );
+    assert_eq!(
+        nodes[0],
+        json!({"id": "1", "kind": "function", "name": "main", "qn": "src/a.rs::main",
+            "path": "src/a.rs", "start_line": 1, "end_line": 1, "x": -2.0, "y": 3.25, "degree": 1})
+    );
+    assert_eq!(nodes[1]["qn"], "src/a.rs::helper");
+    assert_eq!(
+        body["edges"],
+        json!([{"source": "1", "target": "2", "kind": "imports", "weight": 4},
+            {"source": "2", "target": "1", "kind": "calls", "weight": 1}])
+    );
+
+    let (status, aliased) = get(&api, &format!("/api/graph/projection?project_id={id_a}"));
+    assert_eq!(status, 200);
+    assert_eq!(aliased, body);
+
+    // A registered repository with no published store answers 409, not an empty graph...
+    let (status, unindexed) = get(
+        &api,
+        &format!("/webui/api/projects/{}/graph/projection", id_of(&b)),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(unindexed["error"]["code"], "not_indexed");
+
+    // ...and so does a published store whose graph layout was never written.
+    let (status, unlaid) = get(
+        &api,
+        &format!("/webui/api/projects/{}/graph/projection", id_of(&c)),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(unlaid["error"]["code"], "not_indexed");
+}

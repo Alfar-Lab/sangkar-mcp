@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  GRAPH_FOCUS_ZOOM, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, hitNode, toScreen, viewRect, zoomAt,
+  GRAPH_FOCUS_ZOOM, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, hitNode, toScreen, zoomAt,
 } from '../src/pages/sangkar/helper.ts';
 
 // A 1000 x 600 canvas over a 2000 x 1000 world, roughly the shape of a real precomputed layout.
@@ -21,14 +21,6 @@ describe('graph camera zoom', () => {
     assert.ok(Math.abs(after.x - before.x) < 1e-9);
     assert.ok(Math.abs(after.y - before.y) < 1e-9);
     assert.equal(zoomed.zoom, fit.zoom * 4);
-  });
-
-  it('scales the view rect down as the camera zooms in', () => {
-    const fit = fitCamera(BOUNDS, WIDTH, HEIGHT);
-    const wide = viewRect(fit, WIDTH, HEIGHT);
-    const tight = viewRect(zoomAt(fit, WIDTH, HEIGHT, WIDTH / 2, HEIGHT / 2, fit.zoom * 8), WIDTH, HEIGHT);
-    assert.ok(tight.max_x - tight.min_x < wide.max_x - wide.min_x);
-    assert.ok(tight.max_x - tight.min_x > 0);
   });
 
   it('a wheel notch of 100 px changes the zoom by about 16 percent', () => {

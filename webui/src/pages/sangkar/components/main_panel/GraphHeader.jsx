@@ -1,16 +1,23 @@
 import { LockKeyhole } from 'lucide-preact';
 import { GRAPH_KINDS, symbolName } from '../../helper.ts';
+import GraphFilters from './GraphFilters.jsx';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
 
-export default function GraphHeader({ state, symbol, previous, onSelect, onClear, generation, complete, staleIndex, lockMessage, onDismissLock }) {
+export default function GraphHeader({ state, symbol, previous, onSelect, onClear, generation, complete, staleIndex, lockMessage, onDismissLock,
+  filter, onFilterChange, active }) {
+  // The counter reads the filtered graph; until the projection is counted, the stats totals stand in.
+  const totals = { nodes: state.nodes ?? 0, edges: state.edges ?? 0 };
+  const shown = active ? { nodes: active.nodes, edges: active.edges } : totals;
   return (
     <header class="grid shrink-0 gap-2 border-b border-border bg-panel px-3 py-2">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="project-graph-title" class="text-sm font-semibold">Project graph</h2>
-        {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted">{state.nodes} nodes · {state.edges} edges</p>}
+        {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted"
+          title={`Published graph: ${totals.nodes} nodes · ${totals.edges} edges`}>{shown.nodes} nodes · {shown.edges} edges</p>}
       </div>
       {state.status === 'ready' && <>
+        <GraphFilters filter={filter} onChange={onFilterChange} active={active} />
         <ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted" aria-label="Node types">
           {COLORS.map(kind => (
             <li key={kind} class="flex items-center gap-1.5">
@@ -18,7 +25,7 @@ export default function GraphHeader({ state, symbol, previous, onSelect, onClear
             </li>
           ))}
         </ul>
-        <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports.</p>
+        <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports — filter them above.</p>
       </>}
       <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2 font-mono text-xs text-muted">

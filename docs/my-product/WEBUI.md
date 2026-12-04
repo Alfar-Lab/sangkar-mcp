@@ -61,6 +61,7 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/projects/:id/tree` | `{"project_id","generation","entries","next"}` |
 | GET | `/webui/api/projects/:id/graph` | `{"project_id","generation","nodes","edges","next"}` (legacy) |
 | GET | `/webui/api/projects/:id/graph/viewport` | Visible nodes with `x`, `y`, `degree`; directed edges with `source`, `target`, `kind`, `weight` |
+| GET | `/webui/api/projects/:id/graph/projection` | The whole published graph in one object: every laid-out node (`id`, `kind`, `name`, `qn`, `path`, `start_line`, `end_line`, `x`, `y`, `degree`), every aggregated edge (`source`, `target`, `kind`, `weight`), `nodes_truncated`, `edges_truncated`, and the `generation` of `/graph/stats` |
 | GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and its strongest incoming/outgoing relation per neighbour (`kind`, `weight`, symbol metadata); each carries `x`, `y`, `degree` when it is in the layout, so a 1-hop line reaches a node outside the viewport |
 | GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
 | POST | `/webui/api/projects/:id/tools/:tool` | `{"envelope":<Envelope<Value>>,"toon":"<the payload as TOON>"}`, whatever the envelope status |
@@ -91,6 +92,8 @@ It accepts comma-separated `types` and `limit` (default 2,000, maximum 5,000). N
 which counts every drawn relation; at most 10,000 edges are returned — `calls` first, then heaviest
 first — and both endpoints must be in the response. A neighbour named by two relations (a call and an
 import, say) appears once, with the heavier relation; `kind` names it.
+`/graph/projection` takes no arguments and serves the same graph unfiltered, so a client can filter and
+lay it out itself. The dashboard uses it and no longer polls the viewport, which stays for API consumers.
 The new endpoints include the graph generation. They are also available under `/api/graph/`
 with a required `project_id` query parameter. Reindex an existing project once to publish its layout.
 
@@ -123,7 +126,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
 - **Workspace.** On desktop (64 rem and wider), Sangkar fills the space below the dashboard header
   without page scrolling. The left and right columns each take 20% of the width; the project graph
-  fills the rest. Its header holds the legend and index status, and the canvas fills the body edge
+  fills the rest. Its header holds the filter bar, the legend and index status, and the canvas fills the body edge
   to edge. Narrower screens stack the panels and allow page scrolling. Inside
   `webui/src/pages/sangkar/components/`, panel children live in `left_panel/` (files and symbols),
   `main_panel/` (graph header and body), and `right_panel/` (workbench and one-hop detail).
@@ -133,18 +136,35 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   height evenly and scroll independently. A selection made outside the Tree (a graph node click or a
   neighbour) opens that symbol's file once and marks the row, scrolling it into view; the pane is not
   pinned there, so browsing to another file afterwards stays on that file.
-- **Project graph.** `main_panel/GraphBody.jsx` fits its camera to `/graph/stats`, renders server-computed
-  coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
-  pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
+- **Project graph.** `ProjectGraph.jsx` owns the filter — `{ families, hideDisconnected }`, default All
+  Relations with disconnected nodes hidden. `main_panel/GraphHeader.jsx` renders `main_panel/GraphFilters.jsx`:
+  four one-click presets (`GRAPH_PRESETS` — All Relations, Execution Flow, Architecture & Hierarchy, Module
+  Dependencies), four multi-select relation chips drawn with the same solid (calls) and dotted (the rest)
+  lines the canvas uses, and a "Hide disconnected nodes" checkbox; the empty selection is allowed. The canvas
+  (`main_panel/GraphBody.jsx`) fetches the whole `/graph/projection` once per generation. Every filter change
+  re-extracts the subgraph client-side (`subgraph()` in `helper.ts`), paints it at once on the published
+  coordinates, and posts only those nodes and edges to `pages/sangkar/graph-layout.worker.ts` — never an edge
+  the filter dropped. The worker runs `pages/sangkar/layout.ts`, the weighted force layout (containment 1.0,
+  inheritance 0.6, calls 0.4, imports 0.15) warm-started from the published coordinates and normalized into the
+  same `0..10000` world, so a panned camera stays valid across filters. The fit frames the nodes actually drawn,
+  so a filter that keeps one cluster fills the canvas; a manual pan or zoom is kept as it is. Only the latest
+  request's answer is installed: a superseded reply is dropped, and the canvas keeps the active subgraph on
+  its published coordinates with an "Updating layout…" status until the worker answers. The header counter is the active graph ("X nodes ·
+  Y edges", with the published totals in its `title`), a muted "Showing X of T nodes · Y of E edges" line sits
+  under the filters, and the canvas discloses `nodes_truncated`/`edges_truncated` and reloads the stats on a
+  generation mismatch. A filter that keeps no node says "No nodes match this filter. Enable disconnected nodes
+  to see all N."; kept nodes with no selected relation say so instead of leaving a blank canvas.
+  Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
   claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. The
-  canvas draws every published relation: `calls` as solid lines and the structural kinds (`contains`,
+  canvas draws every relation the filter keeps: `calls` as solid lines and the structural kinds (`contains`,
   `inherits`, `implements`, `imports`) as fainter dotted lines under them, so a file and its symbols stay
-  connected even when nothing calls across them. A view whose symbols share no relation says so instead of
-  looking broken.
+  connected even when nothing calls across them. It holds the whole projection, so the draw loop culls nodes and
+  edges to the canvas and the label budget counts the in-view nodes.
   Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
   neighbour, recentres the graph on that node at eight times the fit zoom — including the symbol already focused.
+  A node the filter removed keeps its detail card but draws no ring and no hop line.
   A recentre glides the camera over 320 ms (eased, zoom interpolated geometrically) instead of jumping, so the
   move stays traceable; a drag or a wheel notch takes the camera over immediately, and `prefers-reduced-motion`
   lands it in one frame.

@@ -155,13 +155,71 @@ export function groupTools(tools) {
 }
 
 export const GRAPH_KINDS = Object.freeze(['file', 'module', 'class', 'function', 'method', 'test', 'endpoint']);
-export const GRAPH_VIEWPORT_LIMIT = 2000;
-export const GRAPH_DEBOUNCE_MS = 150;
 export const GRAPH_MAX_ZOOM = 64;
 // A symbol picked outside the canvas centres at this multiple of the fit zoom, past the overview.
 export const GRAPH_FOCUS_ZOOM = 8;
 const FIT_PAD = 24;
-const VIEW_MARGIN = 0.2;
+
+// The relation families a filter can select. An edge whose kind maps to none of them is `other`.
+export const EDGE_FAMILIES = Object.freeze(['calls', 'containment', 'inheritance', 'imports']);
+const OTHER_FAMILY = 'other';
+// Server edge kinds to display family. Inheritance has two spellings; `contains` is the containment
+// relation. An unmapped kind is `other`, so a new relation cannot slip past a filter unnoticed.
+const FAMILY_OF_KIND = Object.freeze({
+  calls: 'calls',
+  contains: 'containment',
+  inherits: 'inheritance',
+  implements: 'inheritance',
+  imports: 'imports',
+});
+
+export function edgeFamily(kind) {
+  return typeof kind === 'string' && Object.hasOwn(FAMILY_OF_KIND, kind) ? FAMILY_OF_KIND[kind] : OTHER_FAMILY;
+}
+
+// The preset ids are the four family sets the toolbar offers; `all` is also the only set that keeps
+// the `other` family, so an unmapped relation is reachable by one click, not by editing the URL.
+export const GRAPH_PRESETS = Object.freeze([
+  { id: 'all', label: 'All Relations', families: ['calls', 'containment', 'inheritance', 'imports'] },
+  { id: 'flow', label: 'Execution Flow', families: ['calls'] },
+  { id: 'structure', label: 'Architecture & Hierarchy', families: ['containment', 'inheritance'] },
+  { id: 'deps', label: 'Module Dependencies', families: ['imports'] },
+]);
+
+// Only the four known families count, so a stale URL value cannot widen the selection.
+function activeFamilies(families) {
+  const picked = Array.isArray(families) ? families : [];
+  return new Set(picked.filter(family => EDGE_FAMILIES.includes(family)));
+}
+
+// The preset whose family set equals `families` (order-insensitive), or null for a custom set.
+export function presetId(families) {
+  const active = activeFamilies(families);
+  const match = GRAPH_PRESETS.find(preset => preset.families.length === active.size
+    && preset.families.every(family => active.has(family)));
+  return match ? match.id : null;
+}
+
+// Edge-type filter over a full projection. Edges keep input order and object identity; the caller adds
+// the computed coordinates, so the same node objects must come back. An edge with an endpoint outside
+// `nodes` cannot be drawn and is dropped, which also decides which nodes are connected.
+export function subgraph(nodes, edges, { families = [], hideDisconnected = false } = {}) {
+  const active = activeFamilies(families);
+  const keepOther = active.size === EDGE_FAMILIES.length;
+  const nodeIds = new Set(nodes.map(node => node.id));
+  const keptEdges = [];
+  const endpoints = new Set();
+  for (const edge of edges) {
+    const family = edgeFamily(edge.kind);
+    if (family === OTHER_FAMILY ? !keepOther : !active.has(family)) continue;
+    if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) continue;
+    keptEdges.push(edge);
+    endpoints.add(edge.source);
+    endpoints.add(edge.target);
+  }
+  const keptNodes = hideDisconnected === true ? nodes.filter(node => endpoints.has(node.id)) : nodes.slice();
+  return { nodes: keptNodes, edges: keptEdges };
+}
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const isObject = value => value !== null && typeof value === 'object';
@@ -173,17 +231,23 @@ export function isGraphStats(value) {
     && (value.bounds === null || (isObject(value.bounds) && ['min_x', 'max_x', 'min_y', 'max_y'].every(key => finite(value.bounds[key]))));
 }
 
+// `start_line` and `end_line` are nullable because a file has no single line span.
 function isGraphNode(value) {
   return isObject(value) && typeof value.id === 'string' && typeof value.kind === 'string'
-    && typeof value.qn === 'string' && finite(value.x) && finite(value.y);
+    && typeof value.qn === 'string' && typeof value.path === 'string'
+    && finite(value.x) && finite(value.y) && Number.isInteger(value.degree)
+    && (value.start_line === null || Number.isInteger(value.start_line))
+    && (value.end_line === null || Number.isInteger(value.end_line));
 }
 
-export function isGraphViewport(value) {
+// The whole published graph, not a viewport: filtering happens client-side, so a missing node field or
+// truncation flag is a contract violation, not a render state.
+export function isGraphProjection(value) {
   return isObject(value) && typeof value.generation === 'string' && Array.isArray(value.nodes)
     && value.nodes.every(isGraphNode) && Array.isArray(value.edges)
     && value.edges.every(edge => isObject(edge) && typeof edge.source === 'string'
       && typeof edge.target === 'string' && typeof edge.kind === 'string' && finite(edge.weight))
-    && typeof value.truncated === 'boolean' && typeof value.edges_truncated === 'boolean';
+    && typeof value.nodes_truncated === 'boolean' && typeof value.edges_truncated === 'boolean';
 }
 
 export function isGraphNeighbors(value) {
@@ -235,13 +299,6 @@ export function glideCamera(from, to, progress) {
 // Camera centred on a node at a readable zoom: the fit zoom times `factor`, capped by the max zoom.
 export function focusCamera(node, fit, factor = GRAPH_FOCUS_ZOOM) {
   return { zoom: Math.min(fit.zoom * factor, fit.zoom * GRAPH_MAX_ZOOM), cx: node.x, cy: node.y };
-}
-
-// World rectangle for the viewport request: the canvas plus a margin so small pans need no refetch.
-export function viewRect(view, width, height) {
-  const halfX = (width / 2 / view.zoom) * (1 + VIEW_MARGIN);
-  const halfY = (height / 2 / view.zoom) * (1 + VIEW_MARGIN);
-  return { min_x: view.cx - halfX, max_x: view.cx + halfX, min_y: view.cy - halfY, max_y: view.cy + halfY };
 }
 
 // The 1-hop segments a focused symbol draws: one per incoming and outgoing call whose far end has a

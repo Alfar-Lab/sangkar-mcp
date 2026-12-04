@@ -2,8 +2,8 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import {
-  GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel,
-  graphSymbol, hitNode, hopSegments, isGraphNeighbors, isGraphViewport, toScreen, viewRect, zoomAt,
+  GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol, hitNode,
+  hopSegments, isGraphNeighbors, isGraphProjection, subgraph, toScreen, zoomAt,
 } from '../../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -21,12 +21,35 @@ const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is a
 const DRAG_THRESHOLD = 4;
 // Long enough to read as a move, short enough not to lag behind a click.
 const FOCUS_GLIDE_MS = 320;
+// The canvas holds the whole projection, so the draw loop culls to its own bounds. The margin keeps a
+// circle or a label that straddles an edge from popping in a frame late.
+const CULL_MARGIN = 32;
+// Stand-in camera while no layout is on screen, so the handlers stay total without drawing anything.
+const NO_VIEW = { zoom: 1, cx: 0, cy: 0 };
+const IDLE_PROJECTION = { status: 'loading', nodes: null, edges: [], nodesTruncated: false, edgesTruncated: false, error: null };
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
 // Reading order, so Arrow keys walk nodes predictably.
 const byPosition = (a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSelect, onStale }) {
+// The fit frames the nodes actually drawn: a filter that keeps one cluster fills the canvas instead of
+// inheriting the whole published frame.
+function boundsOf(nodes) {
+  if (!nodes.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const node of nodes) {
+    if (node.x < minX) minX = node.x;
+    if (node.x > maxX) maxX = node.x;
+    if (node.y < minY) minY = node.y;
+    if (node.y > maxY) maxY = node.y;
+  }
+  return { min_x: minX, max_x: maxX, min_y: minY, max_y: maxY };
+}
+
+function GraphCanvas({ project, generation, filter, selected, selectionKey, onSelect, onStale, onActive }) {
   const canvasRef = useRef(null);
   const drag = useRef(null);
   const frame = useRef(0);
@@ -37,10 +60,19 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   // The id this canvas itself selected; a selection echo must not recentre the camera under the pointer.
   const emitted = useRef(null);
   const wheel = useRef(null);
+  const layoutWorker = useRef(null);
+  // A worker that threw cannot be trusted with a later request; the canvas keeps the published frame.
+  const workerFailed = useRef(false);
+  const requestSeq = useRef(0);
+  // The request whose answer may still be installed; a superseded filter's reply is dropped.
+  const pendingLayout = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0, ratio: 1 });
   // Camera: `zoom` screen px per world unit; (cx, cy) is the world point at the canvas centre. Null = fit.
   const [camera, setCamera] = useState(null);
-  const [viewport, setViewport] = useState({ nodes: null, edges: [], truncated: false, edgesTruncated: false, error: null });
+  const [projection, setProjection] = useState(IDLE_PROJECTION);
+  // The worker's answer, tagged with the active set it was computed for.
+  const [layout, setLayout] = useState(null);
+  const [workerReady, setWorkerReady] = useState(false);
   const [focus, setFocus] = useState(null);
   const [activeId, setActiveId] = useState(null);
   // Mirrors activeId for the key handler: two arrow presses inside one render would otherwise both
@@ -53,13 +85,6 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   const [hover, setHover] = useState(false);
   const [panning, setPanning] = useState(false);
   const { width, height, ratio } = size;
-  const fit = useMemo(() => fitCamera(bounds, width, height), [bounds, width, height]);
-  const view = camera ?? fit;
-  const { zoom, cx, cy } = view;
-  const nodes = viewport.nodes ?? [];
-  const ordered = useMemo(() => [...nodes].sort(byPosition), [viewport.nodes]);
-  const active = ordered.find(node => node.id === activeId) ?? null;
-  const focusNode = active ?? focus?.node ?? null;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -75,6 +100,50 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     };
   }, []);
 
+  // One module worker per canvas: the weighted layout runs off the main thread, and a filter change while
+  // it works cancels nothing — the reply for a superseded request is simply ignored.
+  useEffect(() => {
+    let thread;
+    try {
+      thread = new Worker(new URL('../../graph-layout.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      // Without a worker the published coordinates stay on screen; the canvas is still usable.
+      setWorkerReady(false);
+      return undefined;
+    }
+    layoutWorker.current = thread;
+    setWorkerReady(true);
+    thread.onmessage = ({ data }) => {
+      const request = pendingLayout.current;
+      if (!request || request.requestId !== data.requestId) return;
+      const nodes = request.active.nodes;
+      const positions = data.positions;
+      if (data.error || !(positions instanceof Float64Array) || positions.length !== nodes.length * 2) {
+        setLayout({ active: request.active, byId: null, bounds: null, error: data.error ? String(data.error) : 'Unexpected layout result.' });
+        return;
+      }
+      const byId = new Map();
+      for (let i = 0; i < nodes.length; i += 1) byId.set(nodes[i].id, { x: positions[2 * i], y: positions[2 * i + 1] });
+      setLayout({ active: request.active, byId, bounds: data.bounds ?? null, error: null });
+    };
+    // A worker that dies before answering must not leave the canvas saying "Updating layout…" forever;
+    // the published coordinates stay, and the note explains why they did not move.
+    thread.onerror = event => {
+      const request = pendingLayout.current;
+      event.preventDefault();
+      workerFailed.current = true;
+      setWorkerReady(false);
+      if (!request) return;
+      pendingLayout.current = null;
+      setLayout({ active: request.active, byId: null, bounds: null, error: 'The layout worker stopped.' });
+    };
+    return () => {
+      pendingLayout.current = null;
+      thread.terminate();
+      layoutWorker.current = null;
+    };
+  }, []);
+
   // Wheel listeners are passive by default in some browsers, so register one that can preventDefault.
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -83,10 +152,99 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     return () => canvas.removeEventListener('wheel', onWheel);
   }, []);
 
+  // The whole published graph, once per generation: filtering, layout and culling all happen here.
+  useEffect(() => {
+    const controller = new AbortController();
+    setProjection(IDLE_PROJECTION);
+    api(projectPath(project.id, '/graph/projection'), { signal: controller.signal })
+      .then(payload => {
+        if (controller.signal.aborted) return;
+        if (!isGraphProjection(payload)) throw new TypeError('Unexpected project graph projection.');
+        // A different generation means the stats are stale; reload them instead of mixing generations.
+        if (payload.generation !== generation) {
+          onStale();
+          return;
+        }
+        setProjection({
+          status: 'ready', nodes: payload.nodes, edges: payload.edges, nodesTruncated: payload.nodes_truncated,
+          edgesTruncated: payload.edges_truncated, error: null,
+        });
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setProjection({ status: 'error', nodes: null, edges: [], nodesTruncated: false, edgesTruncated: false, error: error.message });
+      });
+    return () => controller.abort();
+  }, [project.id, generation]);
+
+  // The active subgraph: the filter decides which relations exist, and which nodes are drawn with them.
+  const active = useMemo(
+    () => (projection.nodes === null ? null : subgraph(projection.nodes, projection.edges, filter)),
+    [projection, filter],
+  );
+  // Positions belong to the active set they were computed for, so a filter change falls back to the
+  // published coordinates immediately instead of mixing two layouts.
+  const answered = layout !== null && layout.active === active;
+  const current = answered ? layout : null;
+  const computing = workerReady && active !== null && active.nodes.length > 0 && !answered;
+  const rendered = useMemo(() => {
+    const drawn = active?.nodes ?? [];
+    const edges = active?.edges ?? [];
+    if (!current?.byId) return { nodes: drawn, edges, bounds: boundsOf(drawn) };
+    const moved = drawn.map(node => {
+      const point = current.byId.get(node.id);
+      return point ? { ...node, x: point.x, y: point.y } : node;
+    });
+    return { nodes: moved, edges, bounds: current.bounds ?? boundsOf(moved) };
+  }, [active, current]);
+
+  const nodes = rendered.nodes;
+  const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
+  const view = camera ?? fit ?? NO_VIEW;
+  const { zoom, cx, cy } = view;
+  const ordered = useMemo(() => [...nodes].sort(byPosition), [nodes]);
+  const activeNode = ordered.find(node => node.id === activeId) ?? null;
+  const focusNode = activeNode ?? focus?.node ?? null;
+
+  // Every filter change re-extracts and re-lays out: only the active nodes and only the active edges reach
+  // the worker, so a removed relation cannot keep pulling its endpoints.
+  useEffect(() => {
+    const thread = layoutWorker.current;
+    if (!thread || workerFailed.current || active === null || active.nodes.length === 0) return;
+    requestSeq.current += 1;
+    const requestId = requestSeq.current;
+    pendingLayout.current = { requestId, active };
+    thread.postMessage({
+      requestId,
+      nodes: active.nodes.map(node => ({ id: node.id, x: node.x, y: node.y })),
+      edges: active.edges.map(edge => ({ source: edge.source, target: edge.target, kind: edge.kind, weight: edge.weight })),
+    });
+  }, [active]);
+
+  // The counts belong to the active set, not the published totals, so the header reads the filtered graph.
+  useEffect(() => {
+    if (projection.nodes === null || active === null) {
+      onActive(null);
+      return;
+    }
+    onActive({
+      nodes: active.nodes.length,
+      edges: active.edges.length,
+      loading: computing,
+      totalNodes: projection.nodes.length,
+      totalEdges: projection.edges.length,
+      truncated: projection.nodesTruncated || projection.edgesTruncated,
+    });
+  }, [active, computing, projection, onActive]);
+
+  // A canvas that goes away (retry, new generation) must not leave its counts in the header.
+  useEffect(() => () => onActive(null), [onActive]);
+
   // Reassigned every render so the listener above always reads the current camera.
   useEffect(() => {
     wheel.current = event => {
       event.preventDefault();
+      if (!fit) return;
       const { left, top } = canvasRef.current.getBoundingClientRect();
       // Firefox reports lines (1) or pages (2) instead of pixels.
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
@@ -97,49 +255,29 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     };
   });
 
-  // Viewport fetch: debounced, and the previous request is aborted whenever the camera or size moves again.
-  useEffect(() => {
-    if (!width || !height) return undefined;
-    const controller = new AbortController();
-    const rect = viewRect({ zoom, cx, cy }, width, height);
-    const params = new URLSearchParams({
-      min_x: rect.min_x, max_x: rect.max_x, min_y: rect.min_y, max_y: rect.max_y, limit: GRAPH_VIEWPORT_LIMIT,
-    });
-    const timer = setTimeout(async () => {
-      try {
-        const payload = await api(projectPath(project.id, '/graph/viewport?' + params), { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        if (!isGraphViewport(payload)) throw new TypeError('Unexpected project graph viewport.');
-        // A different generation means the stats are stale; reload them instead of mixing generations.
-        if (payload.generation !== generation) {
-          onStale();
-          return;
-        }
-        setViewport({
-          nodes: payload.nodes, edges: payload.edges, truncated: payload.truncated,
-          edgesTruncated: payload.edges_truncated, error: null,
-        });
-      } catch (error) {
-        if (!controller.signal.aborted) setViewport(prev => ({ ...prev, error: error.message }));
-      }
-    }, GRAPH_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [project.id, generation, width, height, zoom, cx, cy]);
-
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas.getContext('2d');
-    if (!context || !width || !height || viewport.nodes === null) return;
+    if (!context || !width || !height) return;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    if (!nodes.length) return;
     const vars = getComputedStyle(canvas);
     const color = token => vars.getPropertyValue('--color-' + token).trim();
     const palette = new Map(COLORS.map(kind => [kind, color('node-' + kind)]));
     const at = node => toScreen(view, width, height, node.x, node.y);
-    const byId = new Map(nodes.map(node => [node.id, node]));
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    context.clearRect(0, 0, width, height);
+    const near = point => point.x >= -CULL_MARGIN && point.x <= width + CULL_MARGIN
+      && point.y >= -CULL_MARGIN && point.y <= height + CULL_MARGIN;
+
+    // The canvas holds the whole projection, so every screen point is computed once and the draw loop
+    // culls to the canvas: an edge is drawn only when both of its ends are near it.
+    const screen = new Map();
+    const inView = [];
+    for (const node of nodes) {
+      const point = at(node);
+      screen.set(node.id, point);
+      if (near(point)) inView.push(node);
+    }
 
     // Structure first, so a call line stays readable where both connect the same pair.
     for (const [structure, { dash, alpha, width: lineWidth }] of [
@@ -147,13 +285,11 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
       [false, { dash: [], alpha: EDGE_ALPHA, width: 0.65 }],
     ]) {
       context.beginPath();
-      for (const edge of viewport.edges) {
+      for (const edge of rendered.edges) {
         if ((edge.kind !== 'calls') !== structure) continue;
-        const a = byId.get(edge.source);
-        const b = byId.get(edge.target);
-        if (!a || !b) continue;
-        const pa = at(a);
-        const pb = at(b);
+        const pa = screen.get(edge.source);
+        const pb = screen.get(edge.target);
+        if (!pa || !pb || !near(pa) || !near(pb)) continue;
         context.moveTo(pa.x, pa.y);
         context.lineTo(pb.x, pb.y);
       }
@@ -165,13 +301,24 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     }
     context.setLineDash([]);
 
-    // 1-hop highlight from the neighbours endpoint. A neighbour carries its published position,
-    // so the line still reaches a node the viewport does not hold.
-    const positions = new Map(byId);
-    for (const { node } of focus ? [...focus.incoming, ...focus.outgoing] : []) {
-      if (Number.isFinite(node.x) && Number.isFinite(node.y)) positions.set(String(node.id), node);
+    // 1-hop highlight from the neighbours endpoint. A focused node the filter removed keeps its detail
+    // card but is not on the canvas, so it draws no ring and no hop line; a neighbour the filter removed
+    // is not drawn either, or the line would point at a world slot nothing occupies. The map is only
+    // built for a focus, so panning the whole projection allocates nothing per frame.
+    let positions = null;
+    let hopFocus = null;
+    if (focus) {
+      positions = new Map(nodes.map(node => [node.id, node]));
+      const inGraph = node => positions.has(String(node?.id));
+      if (positions.has(focus.id)) {
+        hopFocus = {
+          ...focus,
+          incoming: focus.incoming.filter(entry => inGraph(entry.node)),
+          outgoing: focus.outgoing.filter(entry => inGraph(entry.node)),
+        };
+      }
     }
-    const hops = hopSegments(focus, positions);
+    const hops = hopFocus ? hopSegments(hopFocus, positions) : [];
     const related = new Set(hops.map(hop => hop.related));
     if (hops.length) {
       context.beginPath();
@@ -190,11 +337,11 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
 
     context.textAlign = 'center';
     context.font = '11px monospace';
-    const labels = nodes.length <= LABEL_LIMIT;
+    // Only the nodes the canvas shows compete for a label, so a big projection still names a small view.
+    const labels = inView.length <= LABEL_LIMIT;
     const placed = [];
-    for (const node of nodes) {
-      const { x, y } = at(node);
-      if (x < -NODE_RADIUS || x > width + NODE_RADIUS || y < -NODE_RADIUS || y > height + NODE_RADIUS) continue;
+    for (const node of inView) {
+      const { x, y } = screen.get(node.id);
       context.beginPath();
       context.arc(x, y, NODE_RADIUS, 0, Math.PI * 2);
       context.fillStyle = palette.get(kindOf(node));
@@ -212,9 +359,10 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         if (placeLabel(placed, [x - half, y + 5, x + half, y + 19])) context.fillText(text, x, y + 16);
       }
     }
-  }, [viewport, focus, activeId, width, height, ratio, zoom, cx, cy]);
+  }, [rendered, view, focus, activeId, width, height, ratio]);
 
   function zoomBy(factor) {
+    if (!fit) return;
     const next = clamp(view.zoom * factor, fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM);
     setCamera({ zoom: next, cx: view.cx, cy: view.cy });
   }
@@ -237,9 +385,12 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     motion.current = requestAnimationFrame(step);
   }
 
-  // Centres on a node at a readable zoom, falling back to the viewport copy when the payload has no layout.
+  // Centres on a node at a readable zoom. A node on the canvas wins over the neighbours payload's
+  // published position, so a recentre lands on the circle that is actually drawn.
   function focusOn(node) {
-    const target = Number.isFinite(node?.x) && Number.isFinite(node?.y) ? node : nodes.find(candidate => candidate.id === node?.id);
+    if (!node || !fit) return;
+    const drawn = nodes.find(candidate => candidate.id === String(node.id));
+    const target = drawn ?? (Number.isFinite(node.x) && Number.isFinite(node.y) ? node : null);
     if (!target) return;
     const next = focusCamera(target, fit);
     animateTo({
@@ -295,18 +446,18 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      const target = ordered.find(node => node.id === activeRef.current) ?? active;
+      const target = ordered.find(node => node.id === activeRef.current) ?? activeNode;
       if (target) inspect(target);
       return;
     }
     if (!ordered.length || (!(event.key in steps) && event.key !== 'Home' && event.key !== 'End')) return;
     event.preventDefault();
-    const current = ordered.findIndex(node => node.id === (activeRef.current ?? focus?.id));
+    const currentIndex = ordered.findIndex(node => node.id === (activeRef.current ?? focus?.id));
     const last = ordered.length - 1;
     let index;
     if (event.key === 'Home') index = 0;
     else if (event.key === 'End') index = last;
-    else index = current < 0 ? 0 : clamp(current + steps[event.key], 0, last);
+    else index = currentIndex < 0 ? 0 : clamp(currentIndex + steps[event.key], 0, last);
     const node = ordered[index];
     setActive(node.id);
     const p = toScreen(view, width, height, node.x, node.y);
@@ -316,16 +467,19 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
   }
 
   const notes = [];
-  if (viewport.truncated) notes.push(`Showing the first ${GRAPH_VIEWPORT_LIMIT} nodes in view. Zoom in for more.`);
-  if (viewport.edgesTruncated) notes.push('Some edges in view are not shown.');
-  if (viewport.error) notes.push(`Could not load nodes: ${viewport.error}`);
-  // Structure is drawn too, so an empty edge list means the symbols in view share nothing at all;
-  // say so instead of leaving an empty-looking canvas.
-  if (!viewport.error && viewport.nodes?.length && !viewport.edges?.length) {
-    notes.push('No relations among the symbols in view. Zoom out to reach their calls and containment.');
+  const total = projection.nodes?.length ?? 0;
+  const shown = active?.nodes.length ?? 0;
+  if (projection.status === 'error') notes.push(`Could not load the graph: ${projection.error}`);
+  if (projection.nodesTruncated) notes.push('The published graph was truncated: some nodes are not shown.');
+  if (projection.edgesTruncated) notes.push('Some published relations are not shown.');
+  if (current?.error) notes.push(`Could not lay out this filter: ${current.error}`);
+  // A filter that keeps no node has an empty canvas: say which control brings them back instead of
+  // looking broken. With disconnected nodes kept, the nodes are there and only the lines are missing.
+  if (projection.nodes !== null && total > 0 && shown === 0) {
+    notes.push(`No nodes match this filter. Enable disconnected nodes to see all ${total}.`);
+  } else if (projection.nodes !== null && shown > 0 && !active.edges.length && !filter.hideDisconnected) {
+    notes.push('The active nodes share no selected relation.');
   }
-
-  if (viewport.nodes !== null && !nodes.length && !viewport.error) notes.push('No nodes in this view. Fit the graph or pan.');
 
   return (
     <>
@@ -376,24 +530,28 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
       />
       <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-panel/90 px-2 py-1 text-[11px] text-muted">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">
-          {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : viewport.nodes === null ? 'Loading nodes…'
+          {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : projection.nodes === null ? 'Loading nodes…'
             : 'Drag to pan, scroll to zoom. Arrow keys move; Enter opens details.'}
-          {focus && !active && focus.loading ? ' · loading neighbours…' : ''}
-          {focus && !active && focus.error ? ` · neighbours: ${focus.error}` : ''}
-          {focus && !active && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
+          {focus && !activeNode && focus.loading ? ' · loading neighbours…' : ''}
+          {focus && !activeNode && focus.error ? ` · neighbours: ${focus.error}` : ''}
+          {focus && !activeNode && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
         </p>
         <div class="pointer-events-auto flex shrink-0 gap-1">
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom in" disabled={view.zoom >= fit.zoom * GRAPH_MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={!fit || view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
+          <button type="button" class="dashboard-control px-2" aria-label="Zoom in" disabled={!fit || view.zoom >= fit.zoom * GRAPH_MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
           <button type="button" class="dashboard-control px-2" aria-label="Fit graph" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
         </div>
       </div>
+      {(computing || projection.status === 'loading') && <p role="status" aria-live="polite"
+        class="pointer-events-none absolute bottom-8 left-2 rounded border border-border bg-panel/90 px-2 py-1 text-[11px] text-muted">
+        {projection.status === 'loading' ? 'Loading graph…' : 'Updating layout…'}
+      </p>}
       {notes.length > 0 && <p role="status" class="pointer-events-none absolute inset-x-0 top-0 bg-panel/90 px-2 py-1 text-xs text-muted">{notes.join(' ')}</p>}
     </>
   );
 }
 
-export default function GraphBody({ state, project, symbol, selectionKey, onSelect, onStale, onRetry }) {
+export default function GraphBody({ state, project, symbol, selectionKey, onSelect, onStale, onRetry, filter, onActive }) {
   return (
     <div data-slot="graph-body" class="relative min-h-[clamp(16rem,56dvh,46rem)] min-w-0 flex-1 bg-panel bg-[radial-gradient(var(--color-grid-dot)_1px,transparent_1px)] bg-size-[18px_18px] lg:min-h-0">
       {state.status === 'loading' && <p role="status" class="p-3 text-sm text-muted">Loading project graph…</p>}
@@ -403,8 +561,8 @@ export default function GraphBody({ state, project, symbol, selectionKey, onSele
         <button type="button" class="dashboard-control w-fit px-3 text-foreground" onClick={onRetry}>Retry graph</button>
       </div>}
       {state.status === 'empty' && <p role="status" class="p-3 text-sm text-muted">No nodes in the published graph.</p>}
-      {state.status === 'ready' && <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
-        selected={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={onStale} />}
+      {state.status === 'ready' && <GraphCanvas key={state.generation} project={project} generation={state.generation}
+        filter={filter} selected={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={onStale} onActive={onActive} />}
     </div>
   );
 }

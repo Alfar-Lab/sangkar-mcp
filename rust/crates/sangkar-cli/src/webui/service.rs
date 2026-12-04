@@ -192,6 +192,11 @@ impl Handler for Service<'_> {
         graph::stats(&config)
     }
 
+    fn graph_projection(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        graph::projection(&config)
+    }
+
     fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError> {
         let config = self.project(project_id)?;
         graph::neighbors(&config, id)
