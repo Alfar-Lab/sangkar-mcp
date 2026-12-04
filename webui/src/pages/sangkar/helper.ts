@@ -343,6 +343,36 @@ export function graphSymbol(node) {
 const CALLABLE_KINDS = new Set(['function', 'method', 'test', 'endpoint']);
 const LABEL_MAX = 28;
 
+const endpointOf = value => (value === undefined || value === null ? null : String(value));
+
+// Every node one hop from `id` in either direction: the neighbourhood a hovered label has to keep.
+// A self edge adds nothing, a half-written edge is skipped, and a missing list answers an empty set.
+export function neighbourIds(edges, id): Set<string> {
+  const subject = endpointOf(id);
+  const found = new Set<string>();
+  if (subject === null) return found;
+  for (const edge of Array.isArray(edges) ? edges : []) {
+    const source = endpointOf(edge?.source);
+    const target = endpointOf(edge?.target);
+    if (source === null || target === null || source === target) continue;
+    if (source === subject) found.add(target);
+    else if (target === subject) found.add(source);
+  }
+  return found;
+}
+
+// Degree first, then reading order and finally the id, so two frames of the same view always agree on
+// which name is offered the space. A node without a degree ranks last instead of scrambling the sort.
+const byLabelPriority = (a, b) => (Number.isFinite(b.degree) ? b.degree : 0) - (Number.isFinite(a.degree) ? a.degree : 0)
+  || a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// The order the draw loop places labels in: the `forced` nodes come first, so the labels the eye is on
+// claim their box before anything else can take it, and the rest compete by degree. A new array: the
+// caller's node list, which the culling pass built, is never reordered.
+export function labelOrder<T extends { id: string }>(nodes: T[], forced: Set<string> = new Set()): T[] {
+  return nodes.slice().sort((a, b) => (forced.has(b.id) ? 1 : 0) - (forced.has(a.id) ? 1 : 0) || byLabelPriority(a, b));
+}
+
 // The node's own name on the canvas: a file shows its basename, a callable its name with `()`, any
 // other symbol its plain name. The kind stays legible through the colour and the legend.
 /**

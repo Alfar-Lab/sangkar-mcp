@@ -227,7 +227,13 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   coordinates, and posts only those nodes and edges to `pages/sangkar/graph-layout.worker.ts` — never an edge
   the filter dropped. The worker runs `pages/sangkar/layout.ts`, the weighted force layout (containment 1.0,
   inheritance 0.6, calls 0.4, imports 0.15) warm-started from the published coordinates and normalized into the
-  same `0..10000` world, so a panned camera stays valid across filters. The fit frames the nodes actually drawn,
+  same `0..10000` world, so a panned camera stays valid across filters. A subgraph with more than one connected
+  component lays each component out in its own frame and shelf-packs the component boxes (largest first, gap
+  `0.15 * sqrt(totalArea / components)`), so disconnected pieces fill the canvas instead of settling on a shared
+  radius; a single component keeps the one global pass. After normalization up to eight deterministic collision
+  sweeps keep node centres at least `minimumSeparation(n)` apart — one padded node footprint at a 900 px reference
+  canvas, capped by the frame's density (`1.15 * 10000 / sqrt(n)`) — and the result is translated or scaled back
+  inside the frame, so a dense cluster never draws a solid blob. The fit frames the nodes actually drawn,
   so a filter that keeps one cluster fills the canvas; a manual pan or zoom is kept as it is. Only the latest
   request's answer is installed: a superseded reply is dropped, and the canvas keeps the active subgraph on
   its published coordinates with an "Updating layout…" status until the worker answers. The header counter is the active graph ("X nodes ·
@@ -238,7 +244,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
-  claimed greedily in high-degree order, so a name is dropped rather than overprinted when space runs out. The
+  claimed greedily in `degree` order (then y, x, id), so a crowded view drops low-degree names instead of
+  overprinting them; the hovered node, its one-hop neighbours, the keyboard-active node and the focused node with
+  its neighbours are placed first and painted last over a panel patch, so the name the pointer is on is always
+  readable even when the in-view budget is exceeded. The
   canvas draws every relation the filter keeps: `calls` as solid lines and the structural kinds (`contains`,
   `inherits`, `implements`, `imports`) as fainter dotted lines under them, so a file and its symbols stay
   connected even when nothing calls across them. It holds the whole projection, so the draw loop culls nodes and

@@ -75,7 +75,7 @@ payload that moves on purpose moves its golden in the same commit.
 | WebUI project scoping, route validation, telemetry, tree and project graph paging, and tool responses | `rust/crates/sangkar-cli/tests/webui_api.rs`; unit tests in `rust/crates/sangkar-cli/src/webui/` |
 | WebUI telemetry polling and schema-driven tool forms | `npm --prefix webui test`, covering `webui/tests/telemetry-poll.test.js` and `webui/tests/tool-form.test.js`; `npm --prefix webui run build` checks page wiring |
 | session storage: the `sangkar.session` key, the two stored fields, the expiry boundary in Unix seconds, missing/corrupt/wrongly shaped values, and a storage that throws | `npm --prefix webui test`, covering `webui/tests/session.test.js` |
-| the dashboard's edge-type filter and weighted layout: family mapping, presets, `subgraph()` extraction, and the Barnes-Hut layout with its warm start and normalization | `npm --prefix webui test`, covering `webui/tests/graph-subgraph.test.js` and `webui/tests/graph-layout.test.js` |
+| the dashboard's edge-type filter and weighted layout: family mapping, presets, `subgraph()` extraction, the Barnes-Hut layout with its warm start and normalization, per-component packing, overlap relaxation, and label priority/hover forcing | `npm --prefix webui test`, covering `webui/tests/graph-subgraph.test.js`, `webui/tests/graph-layout.test.js` and `webui/tests/graph-label.test.js` |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
 | the release installer and its systemd user service | `sh scripts/test-install.sh`, with a simulated user manager and a local release fixture |
 

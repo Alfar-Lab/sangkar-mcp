@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import {
   GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol, hitNode,
-  hopSegments, isGraphNeighbors, isGraphProjection, subgraph, toScreen, zoomAt,
+  hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, toScreen, zoomAt,
 } from '../../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -12,6 +12,17 @@ const MIN_ZOOM = 0.25; // Fraction of the fit zoom.
 const NODE_RADIUS = 4;
 const HIT_RADIUS = 8;
 const LABEL_LIMIT = 400;
+// The box a label claims under its circle, and the text baseline inside it. The padding belongs to the
+// claim, not to the glyphs, so two neighbouring names never touch.
+const LABEL_TOP = 5;
+const LABEL_BOTTOM = 19;
+const LABEL_BASELINE = 16;
+const LABEL_PAD_X = 2;
+const LABEL_PAD_Y = 1;
+// A forced label sits on a panel patch, so a line or a crowded neighbour cannot bury the name in focus.
+const BACKED_ALPHA = 0.85;
+const BACKED_PAD = 3;
+const BACKED_RADIUS = 2;
 const EDGE_ALPHA = 0.5;
 // Containment, inheritance and imports are the skeleton of a cluster, so they are drawn fainter and
 // dotted under the solid calls: a file and its symbols connect even when nothing calls across them.
@@ -31,6 +42,13 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
 // Reading order, so Arrow keys walk nodes predictably.
 const byPosition = (a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// The background patch under a forced label. `roundRect` is optional, and a missing one must not throw.
+function roundedBox(context, x, y, width, height, radius) {
+  context.beginPath();
+  if (typeof context.roundRect === 'function') context.roundRect(x, y, width, height, radius);
+  else context.rect(x, y, width, height);
+}
 
 // The fit frames the nodes actually drawn: a filter that keeps one cluster fills the canvas instead of
 // inheriting the whole published frame.
@@ -83,6 +101,8 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     setActiveId(id);
   };
   const [hover, setHover] = useState(false);
+  // Which node the pointer is on, not just whether it is on one: a hovered name must never be dropped.
+  const [hoverId, setHoverId] = useState(null);
   const [panning, setPanning] = useState(false);
   const { width, height, ratio } = size;
 
@@ -205,6 +225,22 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   const ordered = useMemo(() => [...nodes].sort(byPosition), [nodes]);
   const activeNode = ordered.find(node => node.id === activeId) ?? null;
   const focusNode = activeNode ?? focus?.node ?? null;
+
+  // The labels that must survive a crowded view: the node under the pointer and everything one hop from
+  // it, the keyboard-active node, the focused node and its neighbours. The neighbour scan is memoised
+  // because a 35k-edge subgraph must not be rescanned for every frame of a pointer move.
+  const hoverNeighbours = useMemo(() => neighbourIds(rendered.edges, hoverId), [rendered.edges, hoverId]);
+  const forcedIds = useMemo(() => {
+    const ids = new Set(hoverNeighbours);
+    for (const id of [hoverId, activeId, focus?.id]) {
+      if (id !== undefined && id !== null) ids.add(String(id));
+    }
+    for (const entry of [...(focus?.incoming ?? []), ...(focus?.outgoing ?? [])]) {
+      const id = entry?.node?.id;
+      if (id !== undefined && id !== null) ids.add(String(id));
+    }
+    return ids;
+  }, [hoverNeighbours, hoverId, activeId, focus]);
 
   // Every filter change re-extracts and re-lays out: only the active nodes and only the active edges reach
   // the worker, so a removed relation cannot keep pulling its endpoints.
@@ -337,9 +373,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
 
     context.textAlign = 'center';
     context.font = '11px monospace';
-    // Only the nodes the canvas shows compete for a label, so a big projection still names a small view.
-    const labels = inView.length <= LABEL_LIMIT;
-    const placed = [];
+    // Circles in projection order: only the labels below are reordered by priority.
     for (const node of inView) {
       const { x, y } = screen.get(node.id);
       context.beginPath();
@@ -353,13 +387,52 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
         context.lineWidth = 1.5;
         context.stroke();
       }
-      if (labels) {
-        const text = graphLabel(node);
-        const half = context.measureText(text).width / 2;
-        if (placeLabel(placed, [x - half, y + 5, x + half, y + 19])) context.fillText(text, x, y + 16);
+    }
+
+    // Only the nodes the canvas shows compete for a label, so a big projection still names a small view.
+    // A forced name bypasses that budget — a fit view of thousands of nodes still names the node the
+    // user is on — and over budget only those names are candidates, so the sort stays cheap.
+    const budget = inView.length <= LABEL_LIMIT;
+    const candidates = budget ? inView : inView.filter(node => forcedIds.has(node.id));
+    const placed = [];
+    const labels = [];
+    for (const node of labelOrder(candidates, forcedIds)) {
+      const mustDraw = forcedIds.has(node.id);
+      const { x, y } = screen.get(node.id);
+      const text = graphLabel(node);
+      const half = context.measureText(text).width / 2;
+      const box = [
+        x - half - LABEL_PAD_X, y + LABEL_TOP - LABEL_PAD_Y,
+        x + half + LABEL_PAD_X, y + LABEL_BOTTOM + LABEL_PAD_Y,
+      ];
+      // A forced name is drawn even over a claimed box: it is the one the eye is on, and the patch below
+      // keeps it readable.
+      if (!placeLabel(placed, box) && !mustDraw) continue;
+      labels.push({ node, text, x, y, half, forced: mustDraw });
+    }
+    // The name under the pointer is painted last of all: a forced neighbour drawn after it must not
+    // cover the label the user is reading.
+    const underPointer = labels.findIndex(label => label.node.id === hoverId);
+    if (underPointer !== -1) labels.push(...labels.splice(underPointer, 1));
+    // Free names first, then the forced ones over a filled panel patch, so no line and no other label
+    // can bury the hovered name.
+    for (const backed of [false, true]) {
+      for (const { node, text, x, y, half, forced } of labels) {
+        if (forced !== backed) continue;
+        if (backed) {
+          const patchWidth = half * 2 + BACKED_PAD * 2;
+          const patchHeight = LABEL_BOTTOM - LABEL_TOP + 2 * LABEL_PAD_Y;
+          context.globalAlpha = BACKED_ALPHA;
+          context.fillStyle = color('panel');
+          roundedBox(context, x - half - BACKED_PAD, y + LABEL_TOP - LABEL_PAD_Y, patchWidth, patchHeight, BACKED_RADIUS);
+          context.fill();
+          context.globalAlpha = 1;
+        }
+        context.fillStyle = palette.get(kindOf(node));
+        context.fillText(text, x, y + LABEL_BASELINE);
       }
     }
-  }, [rendered, view, focus, activeId, width, height, ratio]);
+  }, [rendered, view, focus, activeId, forcedIds, hoverId, width, height, ratio]);
 
   function zoomBy(factor) {
     if (!fit) return;
@@ -442,6 +515,12 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     else inspect(selected, { center: true, notify: false });
   }, [selectionKey, selected?.id]);
 
+  // Hover carries an identity, not just a boolean: the hovered node's name is a forced label.
+  function hoverOn(hit) {
+    setHover(hit !== null);
+    setHoverId(hit === null ? null : String(hit.id));
+  }
+
   function keydown(event) {
     const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
     if (event.key === 'Enter' || event.key === ' ') {
@@ -500,7 +579,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
         onPointerMove={event => {
           if (!drag.current) {
             const { left, top } = canvasRef.current.getBoundingClientRect();
-            setHover(hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS) !== null);
+            hoverOn(hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS));
             return;
           }
           const start = drag.current;
@@ -525,8 +604,8 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
           drag.current = null;
           setPanning(false);
         }}
-        onPointerLeave={() => setHover(false)}
-        onLostPointerCapture={() => { drag.current = null; setPanning(false); }}
+        onPointerLeave={() => hoverOn(null)}
+        onLostPointerCapture={() => { drag.current = null; setPanning(false); hoverOn(null); }}
       />
       <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-panel/90 px-2 py-1 text-[11px] text-muted">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">

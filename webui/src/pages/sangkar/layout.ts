@@ -6,6 +6,12 @@
 // a weak gravity. Published coordinates seed the run after a similarity transform into the server's
 // initial frame, so the filter keeps the spatial structure the server published; the result is always
 // normalized back into `0..LAYOUT_SPACE` so every filter lands in the world the camera understands.
+//
+// A filtered subgraph is frequently disconnected. Components never attract each other, so letting one
+// global repulsion settle them only spreads them onto a shared radius: a hollow ring with an empty
+// middle. Each component therefore relaxes in its own frame and the frames are shelf-packed, and an
+// overlap pass afterwards keeps node centres at least one padded footprint apart so a tightly bound
+// cluster does not collapse into a blob under the renderer's fixed 4 px node radius.
 
 export const LAYOUT_SPACE = 10_000;
 
@@ -31,6 +37,24 @@ const MIN_ITERATIONS = 1;
 const MAX_ITERATIONS = 500;
 const DEFAULT_MIN_ITERATIONS = 50;
 const DEFAULT_MAX_ITERATIONS = 80;
+// The renderer draws every node as a fixed 4 px circle over a canvas whose reference width is 900 px,
+// so a world gap below that footprint reads as one blob until the user zooms in.
+const NODE_RADIUS = 4;
+const REFERENCE_CANVAS = 900;
+const DEFAULT_OVERLAP_PADDING = 1.8;
+const MAX_RELAXATION_SWEEPS = 8;
+// Upper bound on grid cells along one axis for the overlap pass. Any cell size at or above the
+// separation still finds every near pair, so a pathologically fine separation only loses precision,
+// never correctness.
+const GRID_SIDE = 1024;
+// Packed rows aim for a square-ish block and keep this fraction of the mean box size between boxes.
+const SHELF_GAP_RATIO = 0.15;
+const SHELF_WIDTH_RATIO = 1.1;
+// A component simulates far fewer bodies than the whole graph, so its budget does not need the global
+// one: 30 iterations for a small box, 80 at 15 000 nodes.
+const COMPONENT_MIN_ITERATIONS = 30;
+const COMPONENT_MAX_ITERATIONS = 80;
+const COMPONENT_ITERATION_STEP = 300;
 
 export function pullOf(kind) {
   return typeof kind === 'string' && Object.hasOwn(KIND_PULL, kind) ? KIND_PULL[kind] : DEFAULT_PULL;
@@ -39,10 +63,16 @@ export function pullOf(kind) {
 // Sunflower slot for one index: the same spiral the server uses, so a node the server never
 // positioned still has a stable place.
 function placeOnSpiral(positions, i) {
-  const radius = Math.sqrt(i + 0.5);
-  const angle = i * GOLDEN_ANGLE;
-  positions[2 * i] = radius * Math.cos(angle);
-  positions[2 * i + 1] = radius * Math.sin(angle);
+  placeOnSpiralAt(positions, i, i);
+}
+
+// The same slot written at `slot` of `positions` while the spiral is indexed by `index`, so a component
+// frame can keep the whole-frame spiral slot of each member.
+function placeOnSpiralAt(positions, slot, index) {
+  const radius = Math.sqrt(index + 0.5);
+  const angle = index * GOLDEN_ANGLE;
+  positions[2 * slot] = radius * Math.cos(angle);
+  positions[2 * slot + 1] = radius * Math.sin(angle);
 }
 
 function growInt32(from, capacity) {
@@ -388,17 +418,307 @@ function normalize(pos, bounds) {
 }
 
 /**
+ * Centre distance the overlap pass enforces, in world units: one padded node footprint at the reference
+ * canvas scale, capped by the density the frame can give every node. The cap sits just above the
+ * hexagonal-packing limit (`sqrt(2/sqrt(3)) * LAYOUT_SPACE / sqrt(n)`), so a 15 000-node frame never asks
+ * for a footprint the canvas cannot hold; where the cap binds, the eight sweeps stop near the frame's own
+ * packing limit instead of expanding the whole layout.
+ */
+export function minimumSeparation(nodeCount, padding = DEFAULT_OVERLAP_PADDING) {
+  const pad = Number.isFinite(padding) && padding > 0 ? padding : DEFAULT_OVERLAP_PADDING;
+  if (!(Number.isFinite(nodeCount) && nodeCount > 0)) return 0;
+  const footprint = 2 * NODE_RADIUS * pad * (LAYOUT_SPACE / REFERENCE_CANVAS);
+  const density = (1.15 * LAYOUT_SPACE) / Math.sqrt(nodeCount);
+  return Math.min(footprint, density);
+}
+
+/**
+ * Connected components over the spring list, by union-find. A node without a spring is its own
+ * component. Every union keeps the smaller index as the root, so a component's id is its smallest node
+ * index and the id order never depends on edge order.
+ */
+function componentsOf(size, springA, springB, springCount) {
+  const parent = new Int32Array(size);
+  for (let i = 0; i < size; i += 1) parent[i] = i;
+  for (let s = 0; s < springCount; s += 1) {
+    let a = springA[s];
+    while (parent[a] !== a) {
+      parent[a] = parent[parent[a]];
+      a = parent[a];
+    }
+    let b = springB[s];
+    while (parent[b] !== b) {
+      parent[b] = parent[parent[b]];
+      b = parent[b];
+    }
+    if (a < b) parent[b] = a;
+    else if (b < a) parent[a] = b;
+  }
+  const idOf = new Int32Array(size).fill(-1);
+  const members = [];
+  for (let i = 0; i < size; i += 1) {
+    let root = i;
+    while (parent[root] !== root) {
+      parent[root] = parent[parent[root]];
+      root = parent[root];
+    }
+    if (root === i) {
+      idOf[i] = members.length;
+      members.push([i]);
+    } else {
+      // The root is the smallest index of the set, so it has already been assigned an id.
+      idOf[i] = idOf[root];
+      members[idOf[root]].push(i);
+    }
+  }
+  return { count: members.length, idOf, members };
+}
+
+// One component's own simulation frame: its warm positions centred on the origin with the longer axis
+// scaled to `2 * sqrt(m)`, the same similarity transform the global path applies to the whole frame, so
+// gravity and the temperature keep the magnitudes the server tuned them to. A frame with no extent
+// keeps the global path's fallback: the sunflower slot of each member.
+function seedComponent(local, positions, ids, published) {
+  const m = ids.length;
+  for (let k = 0; k < m; k += 1) {
+    local[2 * k] = positions[2 * ids[k]];
+    local[2 * k + 1] = positions[2 * ids[k] + 1];
+  }
+  let bounds = boundsOf(local);
+  let span = Math.max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+  if (!(span > 0) && published) {
+    for (let k = 0; k < m; k += 1) placeOnSpiralAt(local, k, ids[k]);
+    bounds = boundsOf(local);
+    span = Math.max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+  }
+  if (!(span > 0) || !Number.isFinite(span)) return;
+  const scale = (2 * Math.sqrt(m)) / span;
+  const centreX = (bounds.min_x + bounds.max_x) / 2;
+  const centreY = (bounds.min_y + bounds.max_y) / 2;
+  for (let k = 0; k < m; k += 1) {
+    local[2 * k] = (local[2 * k] - centreX) * scale;
+    local[2 * k + 1] = (local[2 * k + 1] - centreY) * scale;
+  }
+}
+
+// The server's force loop: Barnes-Hut repulsion, springs from the given frame-local endpoints, a weak
+// gravity and a linearly cooling temperature. Mutates `pos` in place.
+function runForceLoop(pos, springs, from, to, weight, iterations, t0) {
+  const size = pos.length / 2;
+  if (iterations <= 0 || springs <= 0 || size <= 1) return;
+  const tree = new Quadtree(size);
+  const force = new Float64Array(2 * size);
+  const repulsion = new Float64Array(2);
+  for (let it = 0; it < iterations; it += 1) {
+    const temperature = t0 * (1 - it / iterations);
+    tree.build(pos);
+    // Bodies in tree order: spatial neighbours walk almost the same cells, so the tree stays hot.
+    const order = tree.order;
+    for (let k = 0; k < size; k += 1) {
+      const i = order[k];
+      tree.repel(pos, i, repulsion);
+      force[2 * i] = repulsion[0] - GRAVITY * pos[2 * i];
+      force[2 * i + 1] = repulsion[1] - GRAVITY * pos[2 * i + 1];
+    }
+    for (let s = 0; s < springs; s += 1) {
+      const a = 2 * from[s];
+      const b = 2 * to[s];
+      const dx = pos[b] - pos[a];
+      const dy = pos[b + 1] - pos[a + 1];
+      const pull = weight[s];
+      force[a] += pull * dx;
+      force[a + 1] += pull * dy;
+      force[b] -= pull * dx;
+      force[b + 1] -= pull * dy;
+    }
+    for (let i = 0; i < size; i += 1) {
+      const at = 2 * i;
+      const fx = force[at];
+      const fy = force[at + 1];
+      const length = Math.sqrt(fx * fx + fy * fy);
+      if (!Number.isFinite(length) || length === 0) continue;
+      const step = Math.min(length, temperature) / length;
+      pos[at] += fx * step;
+      pos[at + 1] += fy * step;
+    }
+  }
+}
+
+// Deterministic shelf packing of the component boxes: larger boxes first (ties by the component's
+// smallest node index), rows as wide as the square root of the total box area, a gap between boxes. The
+// component geometry is only translated, never rescaled, so a cluster keeps the shape its own
+// simulation found and packing cannot put two clusters on top of each other.
+function packBoxes(boxes) {
+  const count = boxes.length;
+  let totalArea = 0;
+  for (const box of boxes) totalArea += box.area;
+  let targetWidth = Math.sqrt(totalArea) * SHELF_WIDTH_RATIO;
+  let gap = SHELF_GAP_RATIO * Math.sqrt(totalArea / count);
+  if (!(targetWidth > 0)) {
+    // Every component collapsed to a point: give each one a cell so the pack still separates them.
+    targetWidth = Math.sqrt(count);
+    gap = 1;
+  }
+  const order = boxes.slice().sort((a, b) => b.area - a.area || a.first - b.first);
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowHeight = 0;
+  for (const box of order) {
+    const width = box.maxX - box.minX;
+    const height = box.maxY - box.minY;
+    if (cursorX > 0 && cursorX + width > targetWidth) {
+      cursorY += rowHeight + gap;
+      cursorX = 0;
+      rowHeight = 0;
+    }
+    const dx = cursorX - box.minX;
+    const dy = cursorY - box.minY;
+    const local = box.local;
+    for (let k = 0; k < local.length; k += 2) {
+      local[k] += dx;
+      local[k + 1] += dy;
+    }
+    cursorX += width + gap;
+    if (height > rowHeight) rowHeight = height;
+  }
+}
+
+// Collision relaxation: every node moves away from each neighbour whose centre is closer than
+// `separation`, taking half of each overlap, with the summed displacement capped at `separation` per
+// sweep. Nodes are visited in index order, so the pass is deterministic; a uniform grid keeps the
+// neighbour scan local. Coordinates that are exactly equal have no direction to separate along, so they
+// use a slot-derived angle instead of leaving the pair stacked.
+function relaxOverlaps(pos, size, separation) {
+  if (size < 2 || !(separation > 0) || !Number.isFinite(separation)) return;
+  const limit = separation * separation;
+  const colOf = new Int32Array(size);
+  const rowOf = new Int32Array(size);
+  const cellOf = new Int32Array(size);
+  for (let sweep = 0; sweep < MAX_RELAXATION_SWEEPS; sweep += 1) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < size; i += 1) {
+      const x = pos[2 * i];
+      const y = pos[2 * i + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const cell = Math.max(separation, Math.max(maxX - minX, maxY - minY) / GRID_SIDE);
+    const cols = Math.floor((maxX - minX) / cell) + 1;
+    const rows = Math.floor((maxY - minY) / cell) + 1;
+    const cells = cols * rows;
+    const start = new Int32Array(cells + 1);
+    for (let i = 0; i < size; i += 1) {
+      const col = Math.min(cols - 1, Math.floor((pos[2 * i] - minX) / cell));
+      const row = Math.min(rows - 1, Math.floor((pos[2 * i + 1] - minY) / cell));
+      const cellIndex = row * cols + col;
+      colOf[i] = col;
+      rowOf[i] = row;
+      cellOf[i] = cellIndex;
+      start[cellIndex + 1] += 1;
+    }
+    for (let c = 0; c < cells; c += 1) start[c + 1] += start[c];
+    const items = new Int32Array(size);
+    const cursor = Int32Array.from(start.subarray(0, cells));
+    for (let i = 0; i < size; i += 1) items[cursor[cellOf[i]]++] = i;
+    let moved = false;
+    for (let i = 0; i < size; i += 1) {
+      const px = pos[2 * i];
+      const py = pos[2 * i + 1];
+      const col = colOf[i];
+      const row = rowOf[i];
+      let dx = 0;
+      let dy = 0;
+      for (let r = row - 1; r <= row + 1; r += 1) {
+        if (r < 0 || r >= rows) continue;
+        for (let c = col - 1; c <= col + 1; c += 1) {
+          if (c < 0 || c >= cols) continue;
+          const at = r * cols + c;
+          for (let k = start[at]; k < start[at + 1]; k += 1) {
+            const j = items[k];
+            if (j === i) continue;
+            const vx = px - pos[2 * j];
+            const vy = py - pos[2 * j + 1];
+            const d2 = vx * vx + vy * vy;
+            if (!(d2 < limit)) continue;
+            const d = Math.sqrt(d2);
+            const push = (separation - d) / 2;
+            if (d > 0) {
+              dx += (vx / d) * push;
+              dy += (vy / d) * push;
+            } else {
+              const angle = GOLDEN_ANGLE * (i + 1);
+              dx += Math.cos(angle) * push;
+              dy += Math.sin(angle) * push;
+            }
+          }
+        }
+      }
+      const length = Math.sqrt(dx * dx + dy * dy);
+      if (length === 0 || !Number.isFinite(length)) continue;
+      const step = Math.min(length, separation) / length;
+      pos[2 * i] += dx * step;
+      pos[2 * i + 1] += dy * step;
+      moved = true;
+    }
+    // A sweep that moved nothing leaves every later sweep with the same positions and forces.
+    if (!moved) break;
+  }
+}
+
+// Keeps the frame the camera knows. Relaxation can push nodes outside `0..LAYOUT_SPACE`; content whose
+// longer axis no longer fits is scaled down uniformly, anything else is translated back inside.
+function fitFrame(pos, bounds) {
+  const spanX = bounds.max_x - bounds.min_x;
+  const spanY = bounds.max_y - bounds.min_y;
+  const span = Math.max(spanX, spanY);
+  const inside = bounds.min_x >= 0 && bounds.min_y >= 0
+    && bounds.max_x <= LAYOUT_SPACE && bounds.max_y <= LAYOUT_SPACE;
+  if (inside || !(span > 0) || !Number.isFinite(span)) return pos;
+  if (span > LAYOUT_SPACE) return normalize(pos, bounds);
+  const dx = bounds.min_x < 0 ? -bounds.min_x : Math.min(0, LAYOUT_SPACE - bounds.max_x);
+  const dy = bounds.min_y < 0 ? -bounds.min_y : Math.min(0, LAYOUT_SPACE - bounds.max_y);
+  const out = new Float64Array(pos.length);
+  for (let i = 0; i < pos.length; i += 2) {
+    out[i] = pos[i] + dx;
+    out[i + 1] = pos[i + 1] + dy;
+  }
+  return out;
+}
+
+/**
  * Computes a layout for `nodes` and `edges`, one `(x, y)` pair per node in input order.
  *
  * Published coordinates seed the run: the warm frame is mapped by a similarity transform onto the
  * server's own initial frame, so relative geometry survives while the Rust constants keep their
  * meaning. The result is always normalized into `0..LAYOUT_SPACE`, so every filter lands in the world
  * the camera and the fit already understand.
+ *
+ * A subgraph with more than one component lays each component out in its own frame and shelf-packs the
+ * boxes, so disconnected pieces cannot settle onto a shared radius. Overlap relaxation then keeps
+ * node centres apart in world units so the renderer's fixed node radius never draws a solid blob.
  */
-export function computeLayout(nodes, edges, { iterations: requested } = {}) {
+export function computeLayout(nodes, edges, options = {}) {
+  const requested = options.iterations;
+  const preventOverlap = options.preventOverlap !== false;
+  const paddingGiven = options.overlapPadding;
+  const overlapPadding = Number.isFinite(paddingGiven) && paddingGiven > 0
+    ? paddingGiven
+    : DEFAULT_OVERLAP_PADDING;
   const size = nodes.length;
   if (size === 0) {
-    return { positions: new Float64Array(0), bounds: null, warm_started: true, iterations: 0 };
+    return {
+      positions: new Float64Array(0),
+      bounds: null,
+      warm_started: true,
+      iterations: 0,
+      components: 0,
+      packed: false,
+    };
   }
 
   const index = new Map();
@@ -467,7 +787,8 @@ export function computeLayout(nodes, edges, { iterations: requested } = {}) {
   // The strongest spring is 1.0, so a heavy call edge cannot drown the kind ratios.
   for (let s = 0; s < springs; s += 1) springW[s] /= maxRaw;
 
-  const iterations = Number.isFinite(requested)
+  const explicit = Number.isFinite(requested);
+  const iterations = explicit
     ? Math.min(MAX_ITERATIONS, Math.max(MIN_ITERATIONS, Math.round(requested)))
     : Math.min(DEFAULT_MAX_ITERATIONS,
       Math.max(DEFAULT_MIN_ITERATIONS, DEFAULT_MIN_ITERATIONS + Math.round(size / 400)));
@@ -478,60 +799,96 @@ export function computeLayout(nodes, edges, { iterations: requested } = {}) {
     for (let i = 0; i < size; i += 1) placeOnSpiral(positions, i);
   }
 
-  if (springs > 0) {
-    const tree = new Quadtree(size);
-    const force = new Float64Array(2 * size);
-    const repulsion = new Float64Array(2);
-    const t0 = Math.max(0.1 * Math.sqrt(size), 1);
-    for (let it = 0; it < iterations; it += 1) {
-      const temperature = t0 * (1 - it / iterations);
-      tree.build(positions);
-      // Bodies in tree order: spatial neighbours walk almost the same cells, so the tree stays hot.
-      const order = tree.order;
-      for (let k = 0; k < size; k += 1) {
-        const i = order[k];
-        tree.repel(positions, i, repulsion);
-        force[2 * i] = repulsion[0] - GRAVITY * positions[2 * i];
-        force[2 * i + 1] = repulsion[1] - GRAVITY * positions[2 * i + 1];
+  const graph = componentsOf(size, springA, springB, springs);
+  // Disconnected components do not attract each other, so one global repulsion only settles them onto
+  // a shared radius: the hollow ring. Each component relaxes in its own frame instead and the frames
+  // are packed. A single component (and a frame with no springs at all) keeps the global pass.
+  const packed = graph.count > 1 && springs > 0;
+  let used = iterations;
+
+  if (packed) {
+    const compSprings = Array.from({ length: graph.count }, () => []);
+    for (let s = 0; s < springs; s += 1) compSprings[graph.idOf[springA[s]]].push(s);
+    const localOf = new Int32Array(size).fill(-1);
+    const boxes = new Array(graph.count);
+    used = 0;
+    for (let c = 0; c < graph.count; c += 1) {
+      const ids = graph.members[c];
+      const m = ids.length;
+      const own = compSprings[c];
+      const local = new Float64Array(2 * m);
+      seedComponent(local, positions, ids, published);
+      if (m > 1 && own.length > 0) {
+        const budget = explicit
+          ? iterations
+          : Math.min(COMPONENT_MAX_ITERATIONS,
+            Math.max(COMPONENT_MIN_ITERATIONS,
+              COMPONENT_MIN_ITERATIONS + Math.round(m / COMPONENT_ITERATION_STEP)));
+        for (let k = 0; k < m; k += 1) localOf[ids[k]] = k;
+        const from = new Int32Array(own.length);
+        const to = new Int32Array(own.length);
+        const weight = new Float64Array(own.length);
+        for (let k = 0; k < own.length; k += 1) {
+          from[k] = localOf[springA[own[k]]];
+          to[k] = localOf[springB[own[k]]];
+          weight[k] = springW[own[k]];
+        }
+        runForceLoop(local, own.length, from, to, weight, budget, Math.max(0.1 * Math.sqrt(m), 1));
+        for (let k = 0; k < m; k += 1) localOf[ids[k]] = -1;
+        if (budget > used) used = budget;
       }
-      for (let s = 0; s < springs; s += 1) {
-        const a = 2 * springA[s];
-        const b = 2 * springB[s];
-        const dx = positions[b] - positions[a];
-        const dy = positions[b + 1] - positions[a + 1];
-        const pull = springW[s];
-        force[a] += pull * dx;
-        force[a + 1] += pull * dy;
-        force[b] -= pull * dx;
-        force[b + 1] -= pull * dy;
-      }
-      for (let i = 0; i < size; i += 1) {
-        const at = 2 * i;
-        const fx = force[at];
-        const fy = force[at + 1];
-        const length = Math.sqrt(fx * fx + fy * fy);
-        if (!Number.isFinite(length) || length === 0) continue;
-        const step = Math.min(length, temperature) / length;
-        positions[at] += fx * step;
-        positions[at + 1] += fy * step;
+      const bounds = boundsOf(local);
+      boxes[c] = {
+        ids,
+        local,
+        first: ids[0],
+        minX: bounds.min_x,
+        maxX: bounds.max_x,
+        minY: bounds.min_y,
+        maxY: bounds.max_y,
+        area: (bounds.max_x - bounds.min_x) * (bounds.max_y - bounds.min_y),
+      };
+    }
+    packBoxes(boxes);
+    for (const box of boxes) {
+      const { ids, local } = box;
+      for (let k = 0; k < ids.length; k += 1) {
+        positions[2 * ids[k]] = local[2 * k];
+        positions[2 * ids[k] + 1] = local[2 * k + 1];
       }
     }
+  } else if (springs > 0) {
+    runForceLoop(positions, springs, springA, springB, springW, iterations,
+      Math.max(0.1 * Math.sqrt(size), 1));
   }
 
-  const bounds = boundsOf(positions);
+  // Nothing to relax: hand back the warm frame itself, re-framed so the canvas still gets a coherent
+  // world. A degenerate warm frame has no extent to re-frame, so it is kept point for point.
+  let started = warm;
+  let framed;
   if (springs === 0) {
-    // Nothing to relax: hand back the warm frame itself, re-framed so the canvas still gets a
-    // coherent world. A degenerate warm frame has no extent to re-frame, so it is kept point for point.
-    if (published && !warm) return { positions, bounds, warm_started: true, iterations: 0 };
-    const framed = normalize(positions, bounds);
-    return { positions: framed, bounds: boundsOf(framed), warm_started: warm, iterations: 0 };
+    used = 0;
+    if (published && !warm) {
+      framed = positions;
+      started = true;
+    } else {
+      framed = normalize(positions, boundsOf(positions));
+    }
+  } else {
+    framed = normalize(positions, boundsOf(positions));
   }
 
-  const framed = normalize(positions, bounds);
+  if (preventOverlap) {
+    relaxOverlaps(framed, size, minimumSeparation(size, overlapPadding));
+    framed = fitFrame(framed, boundsOf(framed));
+  }
+
   return {
     positions: framed,
     bounds: boundsOf(framed),
-    warm_started: warm,
-    iterations,
+    warm_started: started,
+    iterations: used,
+    components: graph.count,
+    packed,
   };
 }
