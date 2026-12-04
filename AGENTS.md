@@ -31,6 +31,7 @@ argument.
 | [`.agents/prompts/test-map.md`](.agents/prompts/test-map.md) | The map from "what you changed" to "the tests that will tell you". |
 | [`.agents/prompts/gaps-n-future-works.md`](.agents/prompts/gaps-n-future-works.md) | Plan state, the four measured gaps the suite does **not** catch (test/class/method kinds, binding recall, a nested `target/` the ignore rules cannot see), and the work left after them. |
 | [`webui/`](webui/) | The dashboard: Preact/Vite source in `src/`, unit tests in `tests/`, Playwright suite in `e2e/`. `npm --prefix webui run build` writes `dist/`, which `rust/crates/sangkar-cli/build.rs` embeds under the `webui-assets` feature. |
+| [`assets/`](assets/) | The screenshots `README.md` embeds: the dashboard's Sangkar and Telemetry pages, plus the password gate, captured from the daemon serving this repository's own graph. |
 | [`rust/`](rust/) | The implementation — a nine-crate Cargo workspace (`core`, `store`, `domain`, `tools`, `index`, `telemetry`, `daemon`, `cli`, `boundary`), and the only tree that ships. [`RUST-MIGRATION.md`](docs/my-product/RUST-MIGRATION.md) records how the port was cut over (plan: `.ppm/rust-migration/`). |
 | [`docs/`](docs/) | The design record — read before changing behaviour. |
 
