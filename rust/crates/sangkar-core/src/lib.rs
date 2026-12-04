@@ -11,3 +11,4 @@ pub mod pidlock;
 pub mod registry;
 pub mod repo_config;
 pub mod runtime;
+pub mod session;

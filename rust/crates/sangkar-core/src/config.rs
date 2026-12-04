@@ -120,6 +120,45 @@ impl RepoConfigSource {
     }
 }
 
+/// `SANGKAR_PASSWORD` as a value: the WebUI's optional access control, never a string a log line or
+/// a `Debug` render can reach.
+///
+/// `Debug` is written by hand for that reason alone. `#[derive(Debug)]` would print the secret into
+/// every trace of an `AppConfig`, and this is the one setting whose whole purpose is to stay
+/// unreadable. The rest of the newtype is a plain `Option<String>`: `None` is "no password, loopback
+/// only, today's behaviour", and an empty value counts as unset so `SANGKAR_PASSWORD=` in a shell
+/// profile does not silently lock the operator out of their own dashboard.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WebUiPassword(Option<String>);
+
+impl WebUiPassword {
+    /// An empty value is an absent one: it would authenticate nobody, so it means "not set".
+    /// Everything else is kept verbatim, whitespace included, because the operator chose it.
+    #[must_use]
+    pub fn new(value: Option<String>) -> Self {
+        Self(value.filter(|password| !password.is_empty()))
+    }
+
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.is_some()
+    }
+
+    #[must_use]
+    pub fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
+impl std::fmt::Debug for WebUiPassword {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(_) => formatter.write_str("WebUiPassword(Some(\"<redacted>\"))"),
+            None => formatter.write_str("WebUiPassword(None)"),
+        }
+    }
+}
+
 /// How the working tree was chosen. The walk that produces this is the only place a tree is
 /// guessed, so the guess travels on the config instead of being recomputed by whoever reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +200,9 @@ pub struct AppConfig {
     pub repo_detection: RepoDetection,
     /// Cursor HMAC key, passed to the cursor module so it never reads the environment.
     pub cursor_key: String,
+    /// The WebUI's opt-in password. Unset means the listener keeps its loopback-only, no-auth
+    /// behaviour; set means any tunnel `Host` is accepted and every API call needs a session token.
+    pub webui_password: WebUiPassword,
     pub budgets: Budgets,
     /// The consent switch as a value, so the recorder never reads the environment itself.
     pub telemetry: TelemetryConfig,
@@ -348,9 +390,10 @@ fn home_dir(env: Env<'_>) -> PathBuf {
 
 /// Resolves the config from the command line, the environment and the working directory:
 /// `--repo-root` (default autodetected from `cwd`), `--data-dir` relative to the repo root (default
-/// `<repo_root>/.sangkar`), the machine-level home, and the two switches that come from the
-/// environment — `SANGKAR_CURSOR_KEY` and the telemetry consent switch `SANGKAR_TELEMETRY`, whose
-/// one spelling `off` disables it while every other value (including empty) enables it.
+/// `<repo_root>/.sangkar`), the machine-level home, and the settings that come from the
+/// environment — `SANGKAR_CURSOR_KEY`, the telemetry consent switch `SANGKAR_TELEMETRY`, whose
+/// one spelling `off` disables it while every other value (including empty) enables it, and the
+/// WebUI's optional `SANGKAR_PASSWORD`, which is `not set` when the variable is absent or empty.
 ///
 /// The environment is injected so a test states a machine instead of mutating the process: every
 /// `${VAR}` above and below is read through `env`, and neither this function nor [`with_repo`]
@@ -426,6 +469,9 @@ pub fn load_config(argv: &[String], env: Env<'_>, cwd: &Path) -> Result<AppConfi
         repo_root,
         repo_detection: detection,
         cursor_key,
+        // Read once, here, like every other setting: the listener receives the value and never
+        // consults the environment. Absent or empty is not set.
+        webui_password: WebUiPassword::new(env_value(env, "SANGKAR_PASSWORD")),
         budgets: Budgets {
             default_tokens: global.budgets.default_tokens,
             max_tokens: global.budgets.max_tokens,

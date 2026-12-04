@@ -294,7 +294,7 @@ names, qualified names, file paths, `search.query`, `impact.paths`, cursor strin
 text, a repository remote URL, git identity, a hostname or the value of an environment variable.
 Records keep carrying none of those. What the retired `sangkar telemetry --serve` page named
 is the **directory each section's records were read from**, because the operator asked for that
-attribution, and the listener binds loopback only (`rust/crates/sangkar-cli/src/webui/server.rs:53-57`).
+attribution, and the listener binds loopback only (`rust/crates/sangkar-cli/src/webui/server.rs:61-69,121-123`).
 
 The reason is not that the file is local. A local-only file is still a file that gets pasted into an
 issue, attached to a bug report or synced with a dotfiles repository, and a symbol name or a path is

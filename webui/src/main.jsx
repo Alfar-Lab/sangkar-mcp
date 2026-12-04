@@ -2,7 +2,8 @@ import { Activity, Share2 } from 'lucide-preact';
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import DashboardHeader from './components/DashboardHeader.jsx';
-import { api } from './lib/helper.ts';
+import PasswordGate from './components/PasswordGate.jsx';
+import { UNAUTHORIZED_EVENT, api, clearSession, readSession, sessionValid } from './lib/helper.ts';
 import Sangkar from './pages/sangkar/sangkar.jsx';
 import Telemetry from './pages/telemetry/telemetry.jsx';
 import './style.css';
@@ -16,7 +17,7 @@ function currentView() {
   return views.find(({ id }) => window.location.hash === '#' + id) ?? views[0];
 }
 
-export function App() {
+function Workspace() {
   const [view, setView] = useState(currentView);
   const [revision, setRevision] = useState(0);
   const [registry, setRegistry] = useState({ projects: [], selectedId: null, loading: true, error: false });
@@ -82,6 +83,46 @@ export function App() {
       </main>
     </div>
   );
+}
+
+// Auth state for the whole shell: `probing` asks the server, `locked` shows only the gate, `ready` mounts
+// the dashboard. A stored valid session skips the probe; a probe that fails falls through to `ready`, so
+// a dashboard with no password configured keeps today's posture (the pages show their own network errors)
+// instead of being replaced by a password prompt.
+export function App() {
+  const [auth, setAuth] = useState(() => (sessionValid(readSession()) ? 'ready' : 'probing'));
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearSession();
+      setAuth('locked');
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (auth !== 'probing') return undefined;
+    const controller = new AbortController();
+    api('/session', { signal: controller.signal, unauthenticated: true })
+      .then(answer => {
+        if (!controller.signal.aborted) setAuth(answer?.required === true ? 'locked' : 'ready');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAuth('ready');
+      });
+    return () => controller.abort();
+  }, [auth]);
+
+  if (auth === 'probing') {
+    return (
+      <main class="grid min-h-dvh place-items-center px-4 text-sm text-muted">
+        <p role="status">Checking this dashboard's access…</p>
+      </main>
+    );
+  }
+  if (auth === 'locked') return <PasswordGate onUnlocked={() => setAuth('ready')} />;
+  return <Workspace />;
 }
 
 const mount = document.getElementById('app');

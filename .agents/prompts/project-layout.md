@@ -27,6 +27,7 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/src/envelope.rs       the response contract, built only through its constructors
   rust/crates/sangkar-core/src/budget.rs         emit(): the single truncation point, the only minter of `next`
   rust/crates/sangkar-core/src/cursor.rs         signed stateless cursors, generation-bound
+  rust/crates/sangkar-core/src/session.rs        the WebUI's stateless session tokens, keyed by the password
   rust/crates/sangkar-core/src/errors.rs         the closed error-code union and the one error type
   rust/crates/sangkar-core/src/paths.rs          repo-relative paths, qn, half-open prefix bounds
   rust/crates/sangkar-core/src/instructions.rs   the one-screen guide and the `next_tools` table
@@ -111,7 +112,8 @@ rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that na
   rust/crates/sangkar-cli/src/store_lifecycle.rs what the handle opened, and when a newer generation landed
   rust/crates/sangkar-cli/src/webui/mod.rs        API router and standalone service; project registry,
                                                  telemetry snapshots, tree and project graph pages, tool calls
-  rust/crates/sangkar-cli/src/webui/server.rs     the loopback HTTP transport: static dashboard and /webui/api, one origin
+  rust/crates/sangkar-cli/src/webui/server.rs     the loopback HTTP transport: static dashboard and /webui/api, one origin,
+                                                 and the opt-in password mode (`SANGKAR_PASSWORD`) with its session gate
   rust/crates/sangkar-cli/src/webui/assets.rs     serves the build.rs manifest; unavailable (503) without webui-assets
 
 rust/crates/sangkar-boundary/       the gate: test-only, dependency-free, reads the tree as text
@@ -130,8 +132,12 @@ webui/                              Preact/Vite frontend: project picker, teleme
                                     `npm --prefix webui run build` writes `dist/`, which
                                     `rust/crates/sangkar-cli/build.rs` embeds under `webui-assets`
 webui/src/theme.css                 central semantic color tokens; consumed by shared and page styles
-webui/src/components/               reusable cross-page and app-shell components
-webui/src/lib/helper.ts             functions used by more than one page
+webui/src/components/               reusable cross-page and app-shell components; `PasswordGate.jsx` is the
+                                    shell's locked state: a non-dismissible password dialog for
+                                    `SANGKAR_PASSWORD`, focused on open, with no close affordance
+webui/src/lib/helper.ts             functions used by more than one page or by the shell: `api` (Bearer from
+                                    the stored session, 401 clears it) plus the `sangkar.session` helpers
+                                    `readSession`, `saveSession`, `clearSession` and `sessionValid`
 webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
   <pagename>.jsx                    page entry; filename matches its directory
   components/                      page-specific components; Sangkar groups panel children in
@@ -146,8 +152,9 @@ webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
                                     coordinates, normalized into 0..10000; pure, so Node tests it directly
   graph-layout.worker.ts           Sangkar only: the module worker around `layout.ts` — one request of
                                     `{ requestId, nodes, edges }`, one answer of positions plus bounds or an error
-webui/e2e/                          Playwright suite (`dashboard.spec.js`, `fixtures.js`): boots a debug
-                                    `sangkar daemon run` on isolated temp homes
+webui/e2e/                          Playwright suite (`dashboard.spec.js`, `password.spec.js`, `fixtures.js`):
+                                    boots a debug `sangkar daemon run` on isolated temp homes; the `secured`
+                                    fixture sets `SANGKAR_PASSWORD`, the `daemon` fixture deletes it
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
                                     so a tool's arguments, defaults or budget ceilings move here in the same commit
 .github/workflows/ci.yml            fmt, clippy and the whole workspace on 1.100.0, working-directory rust; then the

@@ -175,12 +175,18 @@ impl TreeCursor {
 pub enum ApiError {
     InvalidArgument,
     NotFound,
-    MethodNotAllowed { allow: &'static str },
+    MethodNotAllowed {
+        allow: &'static str,
+    },
     NotIndexed,
     StaleCursor,
     BodyTooLarge,
     Busy,
     Internal,
+    /// No usable session token on a call that needs one.
+    Unauthorized,
+    /// A login attempt whose password did not match.
+    IncorrectPassword,
 }
 
 #[derive(Debug, PartialEq)]
@@ -221,6 +227,8 @@ impl Response {
             ),
             ApiError::BodyTooLarge => (413, "body_too_large", "Request body exceeds 64 KiB."),
             ApiError::Busy => (503, "busy", "WebUI service is busy. Retry later."),
+            ApiError::Unauthorized => (401, "unauthorized", "Authentication required."),
+            ApiError::IncorrectPassword => (401, "unauthorized", "Incorrect password."),
             ApiError::Internal => (
                 500,
                 "internal",
