@@ -44,8 +44,8 @@ Other invariants that break the product when violated:
   `rust/crates/sangkar-store/src/read/context.rs` (`reader`, `cursor`, `log`, `now`, `config`, and the size
   recorded for the file the reader opened, `dbSizeBytes`). It does not open a database, does not import
   `rusqlite`, does not read `std::env`: the settings that do come from the environment are read once, in
-  `rust/crates/sangkar-core/src/config.rs` (`SANGKAR_CURSOR_KEY`, `SANGKAR_TELEMETRY`, the machine-level
-  `SANGKAR_HOME`, and `SANGKAR_WORKER_CMD` for the command an index run spawns).
+  `rust/crates/sangkar-core/src/config.rs` (`SANGKAR_CURSOR_KEY`, `SANGKAR_TELEMETRY`, `SANGKAR_PASSWORD`,
+  the machine-level `SANGKAR_HOME`, and `SANGKAR_WORKER_CMD` for the command an index run spawns).
   `rust/crates/sangkar-cli/src/dispatch.rs` starts no watcher — the daemon owns every poller, one per
   registered repository.
 - **Never build a query inside a handler or a loop.** Prepared statements only, through the bounded LRU in

@@ -6,7 +6,8 @@ what state the graph is in, what is connected to a symbol, what a change reaches
 could not cover. Each call answers from one repository — `repo`, a registered path or basename,
 selects it; omitting the argument takes the working directory's repository, or the only registered
 one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph, a
-tool console with JSON and TOON output, and live telemetry.
+tool console with JSON and TOON output, and live telemetry; `SANGKAR_PASSWORD` puts the same
+dashboard behind a password for a tunnel.
 
 ## Installation & Requirements
 
@@ -183,12 +184,13 @@ flag, then environment variable, then this file, then the built-in default.
 
 ### Environment
 
-Three settings the process environment decides, so they outrank the file:
+Four settings the process environment decides, so they outrank the file:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SANGKAR_CURSOR_KEY` | empty | HMAC key for pagination cursors, 32 bytes or more; when unset the process generates its own key, so cursors do not survive across invocations — set it to share cursors between processes |
 | `SANGKAR_HOME` | `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar` | the machine-level home, holding `config.json` (the defaults above), `sangkar.json` (the registry), `daemon.pid` and `daemon.log`; an empty value counts as unset |
+| `SANGKAR_PASSWORD` | unset | WebUI password, and the switch that opens the dashboard to a tunnel: unset (or empty) keeps the loopback-only listener and asks for no authentication; set makes the listener accept any `Host` value and requires a session token on every API call, with tokens lasting 7 days. TLS must terminate at the tunnel, because the listener speaks plain HTTP on loopback — use a long random value, and changing it signs every session out |
 | `SANGKAR_TELEMETRY` | the selected repo's `telemetry`, then the global default | exact value `off` disables recording for all repos; any other set value enables the fallback for repos without their own setting |
 
 Completed CLI tool calls, `sangkar index`, and MCP tool calls append one record to the selected

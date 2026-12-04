@@ -2,7 +2,9 @@
 
 The dashboard is served by the daemon. `sangkar daemon run` binds one loopback listener that answers
 the static dashboard, `/healthz`, and the JSON API under `/webui/api/`. The telemetry verb and its
-HTML report are gone; the dashboard's Telemetry page replaces them.
+HTML report are gone; the dashboard's Telemetry page replaces them. With `SANGKAR_PASSWORD` set the
+same listener also answers any tunnel hostname in front of it and wants a session token on every API
+call; §Network rules is the whole policy, and unset is the no-auth loopback behaviour.
 
 ## Running it
 
@@ -25,23 +27,88 @@ it; `--port 0` asks the kernel for a free port, and `report.url` shows the port 
 
 ## Network rules
 
+The listener runs in one of two modes, decided once at startup by `SANGKAR_PASSWORD`. No request can
+change the mode: the environment is read in `rust/crates/sangkar-core/src/config.rs` and carried on
+the config.
+
+### Default: no password
+
+Today's behaviour, unchanged byte for byte.
+
 - **Loopback only.** `--host` accepts `127.0.0.1`, `localhost` (bound as IPv4 loopback) and `::1`.
-  Any other host is refused before the socket binds (`rust/crates/sangkar-cli/src/webui/server.rs:53-57,104-110`).
-- **No remote deployment.** There is no TLS, no authentication and no CORS. The checks below stop
-  DNS rebinding and cross-site writes; they are not an access-control layer for other machines.
+  Any other host is refused before the socket binds
+  (`rust/crates/sangkar-cli/src/webui/server.rs:61-69,121-123`).
 - **Host check.** The `Host` header must equal the bound authority exactly (`127.0.0.1:7317`, or
-  `[::1]:7317` for IPv6). This runs before routing on every request, static and API alike. Otherwise `400 invalid_argument`
-  (`server.rs:213-217`).
+  `[::1]:7317` for IPv6). This runs before routing on every request, static and API alike. Otherwise
+  `400 invalid_argument` (`server.rs:228-233,242-256`).
 - **Origin and type check on POST.** The `Origin` header must be `http://<authority>` and the body
-  must be `application/json`; otherwise `400 invalid_argument` (`server.rs:254-256`).
+  must be `application/json`; otherwise `400 invalid_argument` (`server.rs:300-303`).
+- **No authentication.** An `Authorization` header is ignored, and a token cannot widen the Host
+  rule: with no password configured nothing is gated, and `GET /webui/api/session` answers
+  `{"required":false}`.
+
+### Password mode: `SANGKAR_PASSWORD` set
+
+The listener is meant to sit behind a tunnel that terminates TLS and forwards one public name to
+this loopback port.
+
+- **Any tunnel host.** A single, non-empty, decodable `Host` is accepted whatever it names
+  (`server.rs:248-253`), so `abc.trycloudflare.com` reaches the dashboard without a second listener
+  or a rebind. The cost is that the name is no longer a check: the session token is the only access
+  control, which is why the mode is opt-in and an unset variable keeps the exact match.
+- **Every API call needs a token.** Anything under `/webui/api/` or `/api/graph/`, except the login
+  route itself, needs `Authorization: Bearer <token>` (scheme case-insensitive, one header only).
+  Missing, malformed or expired answers `401 unauthorized` before routing and before admission, so
+  an unauthenticated caller cannot probe a route or occupy a slot (`server.rs:289-299,345-353`).
+- **Static assets and `/healthz` stay open.** The dashboard has to load before anyone can log in, and
+  `/healthz` is the liveness check a tunnel or a supervisor polls (`server.rs:264-287`).
+- **Origin is derived from the request.** A POST's `Origin` must be `http://<Host>` or
+  `https://<Host>`, with the scheme's default port written in on both sides and the authority
+  compared case-insensitively; a missing `Origin`, a path, a query, userinfo or another scheme is
+  `400 invalid_argument` (`server.rs:380-448`). The default-mode exact compare is what it replaces;
+  it is not weakened, because the name the tunnel forwards is not known before the request arrives.
+- **No TLS at the origin.** The listener is plain HTTP on loopback. The tunnel terminates TLS and is
+  the only safe place to expose it; `https://` in an `Origin` is accepted for that reason.
+
+### What a session token is
+
+- **Format.** `v1.<expires_at>.<hmac>`, where the MAC is
+  `HMAC-SHA256(password, "sangkar-session|v1|<expires_at>")` in lowercase hex
+  (`rust/crates/sangkar-core/src/session.rs`).
+- **Seven days.** `SESSION_TTL_SECS` is 7 × 24 × 60 × 60, fixed for the whole product so the client's
+  re-login prompt and the server's refusal cannot drift.
+- **Stateless, so not individually revocable.** No token table exists. Nobody can sign one client out;
+  changing `SANGKAR_PASSWORD` signs everyone out at once, because the MAC can no longer be
+  recomputed, and nothing else does.
+- **Survives a restart.** For the same reason: there is no server state to lose, so a daemon restart
+  keeps every unexpired token working.
+- **A captured token is an offline password check.** The MAC key is the password, so whoever holds a
+  token can test guesses against it without this server, as fast as their hardware allows. That is
+  why the password has to be long and random, and why the delay below is not a defence for the
+  operator's choice of password.
+- **A token in `localStorage` is XSS-readable.** The dashboard stores it there, because a session cookie
+  would need a secret the tunnel does not give this process. Any script running on that origin can
+  read it, so a cross-site-scripting flaw in the dashboard is a leaked session.
+- **250 ms is a delay, not a rate limiter.** A wrong password sleeps 250 ms before the 401
+  (`server.rs:474-505`). Nothing is counted or remembered, so parallel guesses each pay it separately;
+  it buys a slower single-threaded guess, not a bounded attempt count.
+- **What each check buys.** The Host rule stops DNS rebinding, the Origin rule stops a cross-site
+  write, the token stops an unauthenticated caller, and the password stops everyone who does not know
+  it. None of them is a per-route role: one password, one session, every route the same, `index`
+  writes included.
+
+### Both modes
+
 - **Body cap.** A declared `Content-Length` above 64 KiB (65,536 bytes) gets `413 body_too_large`
-  before the body is read (`server.rs:258`). Reading also has a 10 s deadline.
+  before the body is read (`server.rs:304`). Reading also has a 10 s deadline.
 - **Admission.** Four API operations run at once (`MAX_IN_FLIGHT`). One index run at a time. Past either
-  bound the request gets `503 busy`; nothing queues.
+  bound the request gets `503 busy`; nothing queues. The login route is outside both bounds, so its
+  failed-login delay never holds a slot.
+- **No CORS.** No `Access-Control-Allow-*` header is ever sent, in either mode.
 
 ## Routes
 
-Static routes (`rust/crates/sangkar-cli/src/webui/server.rs:228-246`):
+Static routes (`rust/crates/sangkar-cli/src/webui/server.rs:264-287`):
 
 | Method | Path | Response |
 |---|---|---|
@@ -50,11 +117,13 @@ Static routes (`rust/crates/sangkar-cli/src/webui/server.rs:228-246`):
 | any other method | any static path | `405`, `Allow: GET, HEAD` |
 | GET, HEAD | unknown path | `404` `not_found` |
 
-API routes (`rust/crates/sangkar-cli/src/webui/api.rs:14,345-380`), all under `/webui/api`. Success and error bodies are JSON
+API routes (`rust/crates/sangkar-cli/src/webui/api.rs:394-427`), all under `/webui/api`. Success and error bodies are JSON
 with `Cache-Control: no-store`:
 
 | Method | Path | 200 response |
 |---|---|---|
+| GET | `/webui/api/session` | `{"required":true}` or `{"required":false}` — never needs a token, never reveals the password |
+| POST | `/webui/api/session` | `{"required":true,"token":"v1.…","expires_at":<unix seconds>}` for the right password; `{"required":false}` when no password is set. A wrong password is `401 unauthorized` after 250 ms; a body that is not one JSON object with exactly the key `password` (a string) is `400 invalid_argument`. Any `Authorization` header on this route is ignored, so an expired token never blocks a re-login |
 | GET | `/webui/api/projects` | `{"projects":[{"id","name","root"}]}` |
 | GET | `/webui/api/tools` | `{"tools":[{"name","description","inputSchema"}]}` |
 | GET | `/webui/api/projects/:id/telemetry?since=7d` | `{"project_id","recording_enabled","report"}` |
@@ -70,6 +139,11 @@ Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `ro
 letters, digits, `-` or `_`. The POST body must be one JSON object (`{}` is valid). Tool calls take no
 `repo` argument; the project in the path selects the repository. The `index` tool is the only write route
 and is the only one that takes the index permit.
+
+Every POST, the login route included, must carry `Content-Type: application/json`; a login without it
+is `400 invalid_argument`. The rule forces a cross-site attempt through a preflight, since with a
+password set a rebinding page's `Origin` matches its own `Host` and the Origin check alone would not
+stop a simple form post.
 
 `since` is optional and defaults to `7d` (`webui/src/pages/telemetry/helper.ts`; `rust/crates/sangkar-cli/src/webui/telemetry.rs`).
 It accepts `YYYY-MM-DD` or a positive `Nd`. An invalid value, or any other query key, is `400 invalid_argument`.
@@ -99,11 +173,12 @@ with a required `project_id` query parameter. Reindex an existing project once t
 
 ## Errors
 
-Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:170-188`).
+Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:175-190,213-243`).
 
 | HTTP | Code | When |
 |---|---|---|
-| 400 | `invalid_argument` | Bad Host or Origin, non-JSON POST, bad path, query or JSON object, invalid cursor token, bad `since` |
+| 400 | `invalid_argument` | Bad Host or Origin, non-JSON POST, bad path, query or JSON object, invalid cursor token, bad `since`, a login body that is not one `{"password":"…"}` object |
+| 401 | `unauthorized` | No usable `Authorization: Bearer` token on an API route in password mode (`Authentication required.`), or a wrong password on `POST /webui/api/session` (`Incorrect password.`, after 250 ms) |
 | 404 | `not_found` | Unknown endpoint, or unknown static path |
 | 404 | `project_not_found` | Project ID is not in the current registry (`projects.rs:42-50`) |
 | 405 | `method_not_allowed` | Wrong method on an API route, checked before argument validation; `Allow` names the accepted method |
@@ -116,6 +191,12 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 
 ## Dashboard behaviour
 
+- **Authentication gate.** On load the dashboard asks `GET /webui/api/session`. `required:false` goes
+  straight through with no token and no prompt. `required:true` shows the password form: `POST` the
+  password once, keep the returned token in `localStorage` under one key, and send
+  `Authorization: Bearer <token>` on every `/webui/api` call. A `401 unauthorized` on any call clears
+  the stored token and returns to the form, which is also what happens after the seven-day expiry or
+  after `SANGKAR_PASSWORD` changes. The form never sees the configured password, only "incorrect".
 - **Pages and project selection.** Sangkar opens at `/` (also `/#sangkar`); the header links to
   Telemetry at `/#telemetry`. `GET /projects` fills the selector. Changing projects discards the
   previous project's in-flight requests and any pending index confirmation.

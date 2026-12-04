@@ -77,93 +77,127 @@ function assertPortRefused(port) {
   });
 }
 
-export const test = base.extend({
-  daemon: async ({}, use) => {
-    const tmp = await mkdtemp(join(tmpdir(), 'sangkar-e2e-'));
-    const home = join(tmp, 'home');
-    // HOME is isolated too: the `repo` verb resolves its registry from $HOME, the daemon from SANGKAR_HOME.
-    const env = {
-      ...process.env,
-      HOME: home,
-      SANGKAR_HOME: home,
-      XDG_CONFIG_HOME: join(tmp, 'config'),
-      XDG_DATA_HOME: join(tmp, 'data'),
-      XDG_STATE_HOME: join(tmp, 'state'),
-    };
-    delete env.SANGKAR_TELEMETRY;
+// The password the `secured` fixture sets, so the specs read it from the fixture and never restate it.
+const SECURED_PASSWORD = 'tunnel-pass-9f3a2b7c1d';
 
-    let child = null;
-    let port = null;
-    let output = '';
-    try {
-      assertIsolated(env, tmp);
-      await mkdir(home, { recursive: true });
+// One boot for both fixtures. `password` is the WebUI password this daemon must enforce; the default
+// fixture passes null. The inherited SANGKAR_PASSWORD is deleted before that, so an exported value in the
+// developer's shell cannot silently turn the whole dashboard suite into a locked page.
+async function bootDaemon(use, { password }) {
+  const tmp = await mkdtemp(join(tmpdir(), 'sangkar-e2e-'));
+  const home = join(tmp, 'home');
+  // HOME is isolated too: the `repo` verb resolves its registry from $HOME, the daemon from SANGKAR_HOME.
+  const env = {
+    ...process.env,
+    HOME: home,
+    SANGKAR_HOME: home,
+    XDG_CONFIG_HOME: join(tmp, 'config'),
+    XDG_DATA_HOME: join(tmp, 'data'),
+    XDG_STATE_HOME: join(tmp, 'state'),
+  };
+  delete env.SANGKAR_TELEMETRY;
+  delete env.SANGKAR_PASSWORD;
+  if (password) env.SANGKAR_PASSWORD = password;
 
-      const repos = {};
-      for (const key of Object.keys(SOURCES)) {
-        const root = join(tmp, key, key === 'c' ? 'empty' : 'app');
-        for (const [rel, body] of Object.entries(SOURCES[key])) {
-          await mkdir(dirname(join(root, rel)), { recursive: true });
-          await writeFile(join(root, rel), body);
-        }
-        await sh('git', ['init', '-q', root], env);
-        await sh(SANGKAR_BIN, ['repo', 'add', root], env);
-        await sh(SANGKAR_BIN, ['repo', 'config', root, '--watch', 'false', '--telemetry', 'true'], env);
-        repos[key] = { root };
+  let child = null;
+  let port = null;
+  let output = '';
+  try {
+    assertIsolated(env, tmp);
+    await mkdir(home, { recursive: true });
+
+    const repos = {};
+    for (const key of Object.keys(SOURCES)) {
+      const root = join(tmp, key, key === 'c' ? 'empty' : 'app');
+      for (const [rel, body] of Object.entries(SOURCES[key])) {
+        await mkdir(dirname(join(root, rel)), { recursive: true });
+        await writeFile(join(root, rel), body);
       }
-      for (const key of INDEXED) {
-        await sh(SANGKAR_BIN, ['index', '--yes', '--repo-root', repos[key].root], env);
-      }
-
-      child = spawn(SANGKAR_BIN, ['daemon', 'run', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-      child.stdout.on('data', chunk => (output += chunk));
-      child.stderr.on('data', chunk => (output += chunk));
-      const url = await readReportUrl(child, env, () => output);
-      const parsed = new URL(url);
-      const origin = parsed.origin;
-      port = Number(parsed.port);
-
-      const { projects } = await (await fetch(`${origin}/webui/api/projects`)).json();
-      for (const key of Object.keys(SOURCES)) {
-        repos[key].id = projects.find(project => project.root === repos[key].root)?.id;
-        if (!repos[key].id) throw new Error(`repo ${key} (${repos[key].root}) not listed by daemon projects`);
-      }
-
-      await use({
-        origin,
-        port,
-        repos,
-        // Appends one execution record to the repo's telemetry file, the layout the daemon reads.
-        async appendTelemetry(key, record) {
-          const dir = join(repos[key].root, '.sangkar', 'telemetry');
-          await mkdir(dir, { recursive: true });
-          const now = new Date().toISOString();
-          const line = {
-            timestamp: now,
-            function: 'search',
-            args: [],
-            status: 'ok',
-            exit_code: 0,
-            error_code: null,
-            exit_message: null,
-            duration_ms: 1,
-            ...record,
-          };
-          await appendFile(join(dir, `${now.slice(0, 10)}.jsonl`), `${JSON.stringify(line)}\n`);
-        },
-      });
-    } finally {
-      if (child && child.exitCode === null) {
-        const exited = new Promise(ok => child.once('exit', ok));
-        child.kill('SIGINT');
-        const force = setTimeout(() => child.kill('SIGKILL'), 10_000);
-        await exited;
-        clearTimeout(force);
-      }
-      if (port !== null) await assertPortRefused(port);
-      await rm(tmp, { recursive: true, force: true });
+      await sh('git', ['init', '-q', root], env);
+      await sh(SANGKAR_BIN, ['repo', 'add', root], env);
+      await sh(SANGKAR_BIN, ['repo', 'config', root, '--watch', 'false', '--telemetry', 'true'], env);
+      repos[key] = { root };
     }
-  },
+    for (const key of INDEXED) {
+      await sh(SANGKAR_BIN, ['index', '--yes', '--repo-root', repos[key].root], env);
+    }
+
+    child = spawn(SANGKAR_BIN, ['daemon', 'run', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', chunk => (output += chunk));
+    child.stderr.on('data', chunk => (output += chunk));
+    const url = await readReportUrl(child, env, () => output);
+    const parsed = new URL(url);
+    const origin = parsed.origin;
+    port = Number(parsed.port);
+
+    // A secured daemon answers 401 to everything but the login route, so the fixture logs in before it
+    // maps repo ids. Node's fetch sends no Origin and the login route refuses a missing one, so it is
+    // written out explicitly: the server compares it against the request's Host.
+    let token = null;
+    if (password) {
+      const login = await fetch(`${origin}/webui/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: origin },
+        body: JSON.stringify({ password }),
+      });
+      const session = await login.json().catch(() => null);
+      if (login.status !== 200 || session?.required !== true || typeof session.token !== 'string') {
+        throw new Error(`secured daemon login failed: ${login.status} ${JSON.stringify(session)}`);
+      }
+      token = session.token;
+    }
+
+    const listing = await fetch(`${origin}/webui/api/projects`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!listing.ok) throw new Error(`daemon projects listing failed: ${listing.status} ${await listing.text()}`);
+    const { projects } = await listing.json();
+    for (const key of Object.keys(SOURCES)) {
+      repos[key].id = projects.find(project => project.root === repos[key].root)?.id;
+      if (!repos[key].id) throw new Error(`repo ${key} (${repos[key].root}) not listed by daemon projects`);
+    }
+
+    await use({
+      origin,
+      port,
+      password: password ?? null,
+      token,
+      repos,
+      // Appends one execution record to the repo's telemetry file, the layout the daemon reads.
+      async appendTelemetry(key, record) {
+        const dir = join(repos[key].root, '.sangkar', 'telemetry');
+        await mkdir(dir, { recursive: true });
+        const now = new Date().toISOString();
+        const line = {
+          timestamp: now,
+          function: 'search',
+          args: [],
+          status: 'ok',
+          exit_code: 0,
+          error_code: null,
+          exit_message: null,
+          duration_ms: 1,
+          ...record,
+        };
+        await appendFile(join(dir, `${now.slice(0, 10)}.jsonl`), `${JSON.stringify(line)}\n`);
+      },
+    });
+  } finally {
+    if (child && child.exitCode === null) {
+      const exited = new Promise(ok => child.once('exit', ok));
+      child.kill('SIGINT');
+      const force = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      await exited;
+      clearTimeout(force);
+    }
+    if (port !== null) await assertPortRefused(port);
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+export const test = base.extend({
+  daemon: async ({}, use) => bootDaemon(use, { password: null }),
+  secured: async ({}, use) => bootDaemon(use, { password: SECURED_PASSWORD }),
 });
 
 export { expect } from '@playwright/test';

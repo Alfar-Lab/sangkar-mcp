@@ -12,25 +12,28 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener as StdTcpListener};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN};
+use axum::http::header::{
+    ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
 
-use sangkar_core::config::AppConfig;
+use sangkar_core::config::{AppConfig, WebUiPassword};
 use sangkar_core::errors::AppError;
 use sangkar_core::log;
+use sangkar_core::session;
 use sangkar_daemon::main::ReportServer;
 use sangkar_daemon::types::ReportAddress;
 use sangkar_tools::index::manifest::NAME as INDEX_TOOL;
@@ -40,6 +43,12 @@ use super::api::{ApiError, GRAPH_ALIAS_PREFIX, MAX_BODY_BYTES, Response as ApiRe
 use super::assets::{self, Served};
 
 const API_PREFIX: &str = "/webui/api/";
+/// The one route that answers without a token, and the only one that reads a password.
+const SESSION_PATH: &str = "/webui/api/session";
+/// How long a failed login takes to answer. Long enough that guessing over the wire is slow, short
+/// enough that a person does not think the dashboard hung. It is a delay, not a rate limiter: the
+/// requests are not counted and nothing is remembered, so parallel guesses each pay it separately.
+const FAILED_LOGIN_DELAY: Duration = Duration::from_millis(250);
 /// A client that stops sending a body cannot hold an admission slot past this.
 const READ_DEADLINE: Duration = Duration::from_secs(10);
 /// Every API operation holds one of these. Requests past the bound get 503 instead of queueing.
@@ -73,6 +82,9 @@ struct Shared {
     api: Arc<WebUiApi>,
     authority: String,
     origin: String,
+    /// The WebUI's opt-in password, taken from the startup config. Unset means the listener keeps
+    /// the loopback-only, no-auth behaviour it has always had.
+    password: WebUiPassword,
     /// Bounds every operation that reaches the API.
     general: Arc<Semaphore>,
     /// One `index` run at a time, because it writes the published index.
@@ -131,6 +143,7 @@ impl ReportServer for WebUiServer {
             api: Arc::new(WebUiApi::new(self.startup.clone())),
             origin: format!("http://{authority}"),
             authority,
+            password: self.startup.webui_password.clone(),
             general: Arc::new(Semaphore::new(MAX_IN_FLIGHT as usize)),
             index: Arc::new(Semaphore::new(1)),
         });
@@ -148,6 +161,9 @@ impl ReportServer for WebUiServer {
             &[
                 ("url", Value::String(url.clone())),
                 ("port", Value::from(bound)),
+                // The fact that a password is set is not a secret; the password is, and neither it
+                // nor a token ever reaches a log line.
+                ("auth", Value::String(auth_mode(&shared).to_owned())),
             ],
         );
         self.running = Some(Running {
@@ -212,7 +228,7 @@ async fn serve(listener: TcpListener, shared: Arc<Shared>, stopped: oneshot::Rec
 async fn dispatch(State(shared): State<Arc<Shared>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     // Checked before routing, so a rebound name never reaches a handler.
-    if single_header(&parts.headers, &HOST) != Some(shared.authority.as_str()) {
+    if !host_allowed(&shared, &parts.headers) {
         return api_error(ApiError::InvalidArgument);
     }
     let path = parts.uri.path();
@@ -220,6 +236,29 @@ async fn dispatch(State(shared): State<Arc<Shared>>, request: Request) -> Respon
         return api_request(&shared, parts, body).await;
     }
     static_request(&parts.method, parts.uri.path())
+}
+
+/// Which `Host` values the listener answers for, per mode.
+///
+/// Without a password the only accepted value is the bound authority, which is what stops a page in
+/// the operator's browser from reaching the loopback listener under a rebound name. With a password
+/// the tunnel — not this process — decides the name it forwards, so any single non-empty `Host` is
+/// accepted and the session token, not the name, is the access control. A missing, duplicated or
+/// undecodable header is refused in both modes: it names no authority at all.
+fn host_allowed(shared: &Shared, headers: &HeaderMap) -> bool {
+    let host = single_header(headers, &HOST);
+    if shared.password.is_set() {
+        return host.is_some_and(|value| !value.is_empty());
+    }
+    host == Some(shared.authority.as_str())
+}
+
+fn auth_mode(shared: &Shared) -> &'static str {
+    if shared.password.is_set() {
+        "password"
+    } else {
+        "none"
+    }
 }
 
 fn static_request(method: &Method, path: &str) -> Response {
@@ -248,11 +287,18 @@ fn static_request(method: &Method, path: &str) -> Response {
 }
 
 async fn api_request(shared: &Shared, parts: Parts, body: Body) -> Response {
+    // The login route is answered before the token gate and before admission: an expired token must
+    // never prevent a re-login, and the failed-login delay must not hold a slot.
+    if parts.uri.path() == SESSION_PATH {
+        return session_request(shared, parts, body).await;
+    }
     let headers = &parts.headers;
-    // Origin is what stops a cross-site form or script from writing through the loopback listener.
-    if parts.method == Method::POST
-        && (single_header(headers, &ORIGIN) != Some(shared.origin.as_str()) || !is_json(headers))
-    {
+    // Authentication is a transport gate: nothing is routed and no permit is taken without it.
+    if !authorised(shared, headers) {
+        return api_error(ApiError::Unauthorized);
+    }
+    // Origin is what stops a cross-site form or script from writing through the listener.
+    if parts.method == Method::POST && (!origin_allowed(shared, headers) || !is_json(headers)) {
         return api_error(ApiError::InvalidArgument);
     }
     if declared_length(headers).is_some_and(|length| length > MAX_BODY_BYTES) {
@@ -292,6 +338,190 @@ async fn api_request(shared: &Shared, parts: Parts, body: Body) -> Response {
         Ok(response) => from_api(response),
         Err(_) => api_error(ApiError::Internal),
     }
+}
+
+/// Whether this request carries a token this password minted, unexpired now. Always true with no
+/// password configured, which is the whole of the opt-in.
+fn authorised(shared: &Shared, headers: &HeaderMap) -> bool {
+    let Some(password) = shared.password.as_deref() else {
+        return true;
+    };
+    let Some(token) = single_header(headers, &AUTHORIZATION).and_then(bearer_token) else {
+        return false;
+    };
+    session::verify(password, token, now_unix_secs())
+}
+
+/// `Bearer <token>`: a case-insensitive scheme and one whitespace-free credential. The token's own
+/// shape is [`session::verify`]'s business, not this parser's.
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, credentials) = value.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = credentials.trim();
+    (!token.is_empty() && !token.contains(char::is_whitespace)).then_some(token)
+}
+
+/// Unix seconds, the clock every token is judged against. A clock before the epoch answers 0 rather
+/// than panicking on the subtraction; the token then verifies only if it really is unexpired.
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Whether the `Origin` of a POST names the same authority as the request.
+///
+/// Without a password that is the one advertised origin, exactly. With a password the name is the
+/// tunnel's, so the answer is derived from the `Host` the request itself carried: `http` or `https`
+/// on that authority, either spelling of the scheme's default port, authority compared
+/// case-insensitively. Nothing with a path, a query or userinfo is an origin at all.
+fn origin_allowed(shared: &Shared, headers: &HeaderMap) -> bool {
+    let Some(origin) = single_header(headers, &ORIGIN) else {
+        return false;
+    };
+    if !shared.password.is_set() {
+        return origin == shared.origin;
+    }
+    single_header(headers, &HOST).is_some_and(|host| same_origin(origin, host))
+}
+
+/// `origin` against a `Host` value, with the scheme's default port written in on both sides.
+fn same_origin(origin: &str, host: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let default_port = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    let (Some((host_name, host_port)), Some((origin_name, origin_port))) =
+        (split_authority(host), split_authority(authority))
+    else {
+        return false;
+    };
+    host_port.unwrap_or(default_port) == origin_port.unwrap_or(default_port)
+        && host_name.eq_ignore_ascii_case(&origin_name)
+}
+
+/// A `Host` or `Origin` authority as its name and optional port. Bracketed IPv6 is understood;
+/// userinfo, a path, a query or a fragment is not, because neither header may carry one.
+fn split_authority(authority: &str) -> Option<(String, Option<u16>)> {
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b'\\'))
+    {
+        return None;
+    }
+    let (name, port) = match authority.strip_prefix('[') {
+        // `[::1]` or `[::1]:7317`; an unbracketed IPv6 literal is not a legal authority here.
+        Some(rest) => {
+            let (name, after) = rest.split_once(']')?;
+            if after.is_empty() {
+                (name, None)
+            } else {
+                (name, Some(after.strip_prefix(':')?))
+            }
+        }
+        None => match authority.rsplit_once(':') {
+            Some((name, port)) => {
+                // Two colons and no brackets cannot be a name and a port.
+                if name.contains(':') {
+                    return None;
+                }
+                (name, Some(port))
+            }
+            None => (authority, None),
+        },
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let port = match port {
+        Some(digits) => Some(digits.parse::<u16>().ok()?),
+        None => None,
+    };
+    Some((name.to_owned(), port))
+}
+
+/// `GET` / `POST /webui/api/session`, the only API route that answers without a token.
+///
+/// It is answered before the semaphores on purpose: a failed login sleeps, and on this two-thread
+/// runtime that sleep must not cost `/healthz` or an authorised read a slot.
+async fn session_request(shared: &Shared, parts: Parts, body: Body) -> Response {
+    match parts.method {
+        Method::GET => json_response(200, &session_body(shared, None)),
+        Method::POST => session_login(shared, parts.headers, body).await,
+        _ => api_error(ApiError::MethodNotAllowed { allow: "GET, POST" }),
+    }
+}
+
+/// Whether a login is needed, and the token when one was just issued. The `required` answer is not a
+/// secret — it is what the dashboard asks before it shows a password form — and no password or token
+/// ever appears in it beyond the one the caller just earned.
+fn session_body(shared: &Shared, issued: Option<(String, u64)>) -> Value {
+    match issued {
+        Some((token, expires_at)) => json!({
+            "required": true, "token": token, "expires_at": expires_at
+        }),
+        None => json!({"required": shared.password.is_set()}),
+    }
+}
+
+async fn session_login(shared: &Shared, headers: HeaderMap, body: Body) -> Response {
+    let Some(password) = shared.password.as_deref() else {
+        // Nothing to log in to: no body is read, no origin is asked for and nothing is granted.
+        return json_response(200, &session_body(shared, None));
+    };
+    // Origin before the password: a cross-site form must not learn whether a guess was right. The
+    // media type is part of the same gate: a simple cross-site form cannot send `application/json`,
+    // so the rule forces a preflight this listener never answers with CORS headers. Our own client
+    // and every documented `curl` send it.
+    if !origin_allowed(shared, &headers) || !is_json(&headers) {
+        return api_error(ApiError::InvalidArgument);
+    }
+    if declared_length(&headers).is_some_and(|length| length > MAX_BODY_BYTES) {
+        return api_error(ApiError::BodyTooLarge);
+    }
+    let bytes = match read_body(body).await {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
+    let Some(supplied) = password_of(&bytes) else {
+        return api_error(ApiError::InvalidArgument);
+    };
+    if !session::password_matches(password, &supplied) {
+        tokio::time::sleep(FAILED_LOGIN_DELAY).await;
+        return api_error(ApiError::IncorrectPassword);
+    }
+    let issued = session::mint(password, now_unix_secs());
+    json_response(200, &session_body(shared, Some(issued)))
+}
+
+/// The one accepted login body: a JSON object with exactly one key, `password`, holding a string.
+/// Anything else is a malformed request, not a wrong password, so it answers 400 rather than 401.
+fn password_of(bytes: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let fields = value.as_object()?;
+    if fields.len() != 1 {
+        return None;
+    }
+    Some(fields.get("password")?.as_str()?.to_owned())
+}
+
+/// A hand-built JSON response. `no-store` is not a choice here: each of these bodies carries a
+/// credential state, and a shared cache must never replay one to another client.
+fn json_response(status: u16, body: &Value) -> Response {
+    raw(
+        status,
+        "application/json",
+        "no-store",
+        None,
+        Body::from(body.to_string()),
+    )
 }
 
 /// Reads at most [`MAX_BODY_BYTES`] before the deadline. Oversize is 413. Anything else is 400.
@@ -429,6 +659,52 @@ mod tests {
         Arc::clone(&server.running.as_ref().unwrap().shared)
     }
 
+    /// The password every password-mode case configures. A value no response could contain by
+    /// accident, so the redaction assertions mean something.
+    const PASSWORD: &str = "tunnel-pass-9f3a2b7c1d";
+
+    /// [`fixture`] with the WebUI password set, which is the only thing that changes mode.
+    fn secured(password: &str) -> (Scratch, AppConfig) {
+        let (scratch, mut config) = fixture();
+        config.webui_password = WebUiPassword::new(Some(password.to_owned()));
+        (scratch, config)
+    }
+
+    fn token_for(password: &str) -> String {
+        session::mint(password, now_unix_secs()).0
+    }
+
+    /// A token minted an hour before its own window closed, so no clock skew rescues it.
+    fn expired_token_for(password: &str) -> String {
+        let long_ago = now_unix_secs().saturating_sub(session::SESSION_TTL_SECS + 3_600);
+        session::mint(password, long_ago).0
+    }
+
+    /// One request with `Authorization` added after the request line, body and length untouched.
+    fn with_bearer(request: &str, token: &str) -> String {
+        let (line, rest) = request.split_once("\r\n").expect("a request line");
+        format!("{line}\r\nAuthorization: Bearer {token}\r\n{rest}")
+    }
+
+    fn login(host: &str, origin: &str, body: &str) -> String {
+        post_to(SESSION_PATH, host, origin, "application/json", body)
+    }
+
+    fn body_of(text: &str) -> Value {
+        let (_, body) = text.split_once("\r\n\r\n").expect("headers, then a body");
+        serde_json::from_str(body).unwrap_or_else(|error| panic!("{error}: {body}"))
+    }
+
+    /// A password-mode response, with the assertion every one of them owes: the configured password
+    /// is never echoed back.
+    fn checked(text: String) -> String {
+        assert!(
+            !text.contains(PASSWORD),
+            "the response echoed the password: {text}"
+        );
+        text
+    }
+
     /// Writes raw bytes and returns the status and the full response text. A write the server cut
     /// short is tolerated, because the response it sent before closing is what each case asserts.
     fn exchange(port: u16, request: &[u8]) -> (u16, String) {
@@ -506,6 +782,371 @@ mod tests {
             (accepted, other_spelling, rebound, missing),
             (200, 400, 400, 400)
         );
+        server.close();
+    }
+
+    #[test]
+    fn a_bearer_token_does_not_relax_the_default_host_check() {
+        let (_scratch, config) = fixture();
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        // A token means nothing while no password is configured: the name is still the only check.
+        let request = with_bearer(
+            &get("evil.example", "/webui/api/projects"),
+            &token_for(PASSWORD),
+        );
+        let (status, text) = exchange(port, request.as_bytes());
+        assert_eq!(status, 400, "{text}");
+        assert!(text.contains("invalid_argument"), "{text}");
+        server.close();
+    }
+
+    #[test]
+    fn a_tunnel_host_is_accepted_only_with_a_valid_token() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        // The name the tunnel forwards is not the authority this process bound.
+        let tunnel = "abc.trycloudflare.com";
+        let request = get(tunnel, "/webui/api/projects");
+        let token = token_for(PASSWORD);
+        let (authorised, authorised_text) =
+            exchange(port, with_bearer(&request, &token).as_bytes());
+        let (bare, bare_text) = exchange(port, request.as_bytes());
+        let (wrong_password, wrong_text) = exchange(
+            port,
+            with_bearer(&request, &token_for("another password")).as_bytes(),
+        );
+        let (garbage, garbage_text) =
+            exchange(port, with_bearer(&request, "not-a-token").as_bytes());
+        assert_eq!(authorised, 200, "{}", checked(authorised_text));
+        assert_eq!((bare, wrong_password, garbage), (401, 401, 401));
+        for text in [bare_text, wrong_text, garbage_text] {
+            let text = checked(text);
+            assert!(text.contains("unauthorized"), "{text}");
+            assert!(text.contains("Authentication required."), "{text}");
+            assert!(text.contains("no-store"), "{text}");
+        }
+        server.close();
+    }
+
+    #[test]
+    fn static_assets_and_the_session_probe_need_no_token() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let (health, health_text) = exchange(port, get(&host, "/healthz").as_bytes());
+        let (root, root_text) = exchange(port, get(&host, "/").as_bytes());
+        let (probe, probe_text) = exchange(port, get(&host, SESSION_PATH).as_bytes());
+        assert_eq!(health, 200);
+        assert!(health_text.ends_with("ok"), "{health_text}");
+        // Without the bundle the static layer answers 503; either way the auth gate did not run.
+        let expected_root = if cfg!(feature = "webui-assets") {
+            200
+        } else {
+            503
+        };
+        assert_eq!(root, expected_root, "{root_text}");
+        let probe_text = checked(probe_text);
+        assert_eq!(probe, 200, "{probe_text}");
+        assert_eq!(body_of(&probe_text), json!({"required": true}));
+        assert!(probe_text.contains("no-store"), "{probe_text}");
+        server.close();
+    }
+
+    #[test]
+    fn a_correct_password_mints_a_token_that_authorises() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let body = format!(r#"{{"password":"{PASSWORD}"}}"#);
+        let (status, text) = exchange(port, login(&host, &origin, &body).as_bytes());
+        let text = checked(text);
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("no-store"), "{text}");
+        let issued = body_of(&text);
+        assert_eq!(issued["required"], json!(true));
+        let token = issued["token"].as_str().expect("a token").to_owned();
+        let expires_at = issued["expires_at"].as_u64().expect("an expiry");
+        assert!(expires_at > now_unix_secs(), "{expires_at}");
+        assert!(expires_at <= now_unix_secs() + session::SESSION_TTL_SECS);
+
+        let (authorised, authorised_text) = exchange(
+            port,
+            with_bearer(&get(&host, "/webui/api/projects"), &token).as_bytes(),
+        );
+        assert_eq!(authorised, 200, "{}", checked(authorised_text));
+        server.close();
+    }
+
+    #[test]
+    fn a_wrong_password_answers_after_the_delay_and_never_with_a_token() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let started = Instant::now();
+        let (status, text) = exchange(
+            port,
+            login(&host, &origin, r#"{"password":"wrong"}"#).as_bytes(),
+        );
+        let elapsed = started.elapsed();
+        let text = checked(text);
+        assert_eq!(status, 401, "{text}");
+        assert!(
+            elapsed >= FAILED_LOGIN_DELAY,
+            "the refusal answered in {elapsed:?}"
+        );
+        assert!(text.contains("unauthorized"), "{text}");
+        assert!(text.contains("Incorrect password."), "{text}");
+        assert!(!text.contains("token"), "{text}");
+        assert!(text.contains("no-store"), "{text}");
+        server.close();
+    }
+
+    #[test]
+    fn a_malformed_login_body_is_refused_before_the_password() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let cases = [
+            "",
+            "{}",
+            "not json",
+            "[]",
+            r#"{"password":1}"#,
+            r#"{"password":null}"#,
+            // One key only: an extra member is not "the password, and something else".
+            r#"{"password":"x","extra":"y"}"#,
+            r#"{"passphrase":"x"}"#,
+        ];
+        for body in cases {
+            let (status, text) = exchange(port, login(&host, &origin, body).as_bytes());
+            let text = checked(text);
+            assert_eq!(status, 400, "{body}: {text}");
+            assert!(text.contains("invalid_argument"), "{body}: {text}");
+        }
+        server.close();
+    }
+
+    #[test]
+    fn the_login_post_keeps_the_json_rule() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let body = format!(r#"{{"password":"{PASSWORD}"}}"#);
+        // A simple cross-site form cannot set this media type, so the rule forces the preflight a
+        // rebinding page cannot get past; the Origin gate alone matches its own Host.
+        let request = post_to(SESSION_PATH, &host, &origin, "text/plain", &body);
+        let (status, text) = exchange(port, request.as_bytes());
+        let text = checked(text);
+        assert_eq!(status, 400, "{text}");
+        assert!(text.contains("invalid_argument"), "{text}");
+
+        let request = login(&host, &origin, &body);
+        let (status, text) = exchange(port, request.as_bytes());
+        let text = checked(text);
+        assert_eq!(status, 200, "{text}");
+        assert!(body_of(&text)["token"].is_string(), "{text}");
+        server.close();
+    }
+
+    #[test]
+    fn a_stale_token_never_blocks_a_re_login() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let stale = expired_token_for(PASSWORD);
+        let refused = exchange(
+            port,
+            with_bearer(&get(&host, "/webui/api/projects"), &stale).as_bytes(),
+        );
+        assert_eq!(refused.0, 401, "{}", checked(refused.1));
+
+        let body = format!(r#"{{"password":"{PASSWORD}"}}"#);
+        let request = with_bearer(&login(&host, &origin, &body), &stale);
+        let (status, text) = exchange(port, request.as_bytes());
+        let text = checked(text);
+        assert_eq!(status, 200, "{text}");
+        let fresh = body_of(&text)["token"]
+            .as_str()
+            .expect("a token")
+            .to_owned();
+        assert_ne!(fresh, stale);
+        assert_eq!(
+            exchange(
+                port,
+                with_bearer(&get(&host, "/webui/api/projects"), &fresh).as_bytes()
+            )
+            .0,
+            200
+        );
+        server.close();
+    }
+
+    #[test]
+    fn the_session_probe_says_not_required_without_a_password() {
+        let (_scratch, config) = fixture();
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let (probe, probe_text) = exchange(port, get(&host, SESSION_PATH).as_bytes());
+        assert_eq!(probe, 200, "{probe_text}");
+        assert_eq!(body_of(&probe_text), json!({"required": false}));
+        assert!(probe_text.contains("no-store"), "{probe_text}");
+
+        let (login, login_text) = exchange(
+            port,
+            login(&host, &origin, r#"{"password":"anything"}"#).as_bytes(),
+        );
+        assert_eq!(login, 200, "{login_text}");
+        assert_eq!(body_of(&login_text), json!({"required": false}));
+        server.close();
+    }
+
+    #[test]
+    fn password_mode_derives_the_origin_from_the_request_host() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let tunnel = "abc.trycloudflare.com";
+        let wrong = r#"{"password":"wrong"}"#;
+        // The tunnel's own origin passes the gate, so the answer is the password refusal, not 400.
+        for origin in [
+            "https://abc.trycloudflare.com",
+            "https://abc.trycloudflare.com:443",
+            "http://abc.trycloudflare.com",
+            "http://ABC.TryCloudflare.com",
+        ] {
+            let (status, text) = exchange(port, login(tunnel, origin, wrong).as_bytes());
+            let text = checked(text);
+            assert_eq!(status, 401, "{origin}: {text}");
+            assert!(text.contains("Incorrect password."), "{origin}: {text}");
+        }
+        // Anything else is a cross-origin write and never reaches the password comparison.
+        for origin in [
+            "https://other.example",
+            "https://abc.trycloudflare.com:8443",
+            "https://abc.trycloudflare.com.evil.example",
+            "ftp://abc.trycloudflare.com",
+            "https://abc.trycloudflare.com/path",
+            "https://user@abc.trycloudflare.com",
+            "https://abc.trycloudflare.com?x=1",
+            "null",
+        ] {
+            let (status, text) = exchange(port, login(tunnel, origin, wrong).as_bytes());
+            let text = checked(text);
+            assert_eq!(status, 400, "{origin}: {text}");
+            assert!(text.contains("invalid_argument"), "{origin}: {text}");
+        }
+        // A missing Origin is a mismatch too.
+        let missing = format!(
+            "POST {SESSION_PATH} HTTP/1.1\r\nHost: {tunnel}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{wrong}",
+            wrong.len()
+        );
+        assert_eq!(exchange(port, missing.as_bytes()).0, 400);
+        server.close();
+    }
+
+    #[test]
+    fn a_password_mode_post_reaches_routing_only_with_a_token_and_its_own_origin() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let tunnel = "abc.trycloudflare.com";
+        let token = token_for(PASSWORD);
+        let post = |origin: &str| {
+            with_bearer(
+                &post_to("/webui/api/tools", tunnel, origin, "application/json", "{}"),
+                &token,
+            )
+        };
+        // `/webui/api/tools` is GET-only, so 405 is the proof the request reached routing.
+        let (status, text) = exchange(port, post("https://abc.trycloudflare.com").as_bytes());
+        let text = checked(text);
+        assert_eq!(status, 405, "{text}");
+        assert!(text.to_ascii_lowercase().contains("allow: get"), "{text}");
+        // A token does not make a cross-origin write acceptable.
+        assert_eq!(
+            exchange(port, post("https://evil.example").as_bytes()).0,
+            400
+        );
+
+        // A duplicated Host names no authority at all, with or without a token.
+        let duplicate = format!(
+            "GET /healthz HTTP/1.1\r\nHost: {tunnel}\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
+        );
+        assert_eq!(exchange(port, duplicate.as_bytes()).0, 400);
+        let empty = format!(
+            "GET /healthz HTTP/1.1\r\nHost: \r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+        );
+        assert_eq!(exchange(port, empty.as_bytes()).0, 400);
+        server.close();
+    }
+
+    #[test]
+    fn a_failed_login_does_not_hold_an_admission_slot() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let request = login(&host, &origin, r#"{"password":"wrong"}"#);
+        let login = thread::spawn(move || exchange(port, request.as_bytes()));
+        // Let the login reach its sleep before the health check is timed.
+        thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        let (health, _) = exchange(port, get(&host, "/healthz").as_bytes());
+        let elapsed = started.elapsed();
+        let (login_status, login_text) = login.join().unwrap();
+        assert_eq!((health, login_status), (200, 401), "{login_text}");
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "healthz answered in {elapsed:?} while a login slept"
+        );
+        server.close();
+    }
+
+    #[test]
+    fn no_response_ever_contains_the_password() {
+        let (_scratch, config) = secured(PASSWORD);
+        let (mut server, address) = start(config, "127.0.0.1");
+        let port = address.port;
+        let host = format!("127.0.0.1:{port}");
+        let origin = format!("http://{host}");
+        let token = token_for(PASSWORD);
+        let right = format!(r#"{{"password":"{PASSWORD}"}}"#);
+        let both = format!(r#"{{"password":"{PASSWORD}","extra":1}}"#);
+        let requests = [
+            get(&host, "/healthz"),
+            get(&host, "/"),
+            get(&host, SESSION_PATH),
+            login(&host, &origin, &right),
+            login(&host, &origin, r#"{"password":"wrong"}"#),
+            login(&host, &origin, &both),
+            get(&host, "/webui/api/projects"),
+            with_bearer(&get(&host, "/webui/api/projects"), &token),
+            with_bearer(&get(&host, "/webui/api/projects"), "bogus"),
+            get("evil.example", "/webui/api/projects"),
+        ];
+        for request in &requests {
+            let (_, text) = exchange(port, request.as_bytes());
+            assert!(
+                !text.contains(PASSWORD),
+                "a response echoed the password: {text}"
+            );
+        }
         server.close();
     }
 

@@ -21,8 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_core::config::{
     AppConfig, DATA_DIR_NAME, DEFAULT_BUDGETS, DEFAULT_REPO_DEFAULTS, HOME_DIR_NAME,
-    MAX_AUTODETECT_LEVELS, RepoConfigSource, RepoDefaults, detect_repo_root, detect_tree,
-    expand_home, flag_value, load_config, resolve_home, with_repo,
+    MAX_AUTODETECT_LEVELS, RepoConfigSource, RepoDefaults, WebUiPassword, detect_repo_root,
+    detect_tree, expand_home, flag_value, load_config, resolve_home, with_repo,
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::registry::{
@@ -523,6 +523,71 @@ fn the_data_dir_flag_resolves_against_the_repo_root() {
         scratch.path(),
     );
     assert_eq!(inline.data_dir, elsewhere);
+}
+
+#[test]
+fn the_webui_password_is_read_once_and_an_empty_value_is_unset() {
+    let bare = TempDir::new("config-password");
+    let base = [("SANGKAR_HOME", "/machine/home")];
+
+    let unset = load(&[], &env_of(&base), bare.path());
+    assert!(!unset.webui_password.is_set());
+    assert_eq!(unset.webui_password.as_deref(), None);
+    assert_eq!(unset.webui_password, WebUiPassword::default());
+
+    // `SANGKAR_PASSWORD=` is what a shell profile with an unset variable expands to, so it must not
+    // become a password nobody can type.
+    let empty = load(
+        &[],
+        &env_of(&[base[0], ("SANGKAR_PASSWORD", "")]),
+        bare.path(),
+    );
+    assert!(!empty.webui_password.is_set());
+    assert_eq!(empty.webui_password.as_deref(), None);
+
+    let secret = "a long random value with spaces and 'quotes'";
+    let set = load(
+        &[],
+        &env_of(&[base[0], ("SANGKAR_PASSWORD", secret)]),
+        bare.path(),
+    );
+    assert!(set.webui_password.is_set());
+    // Verbatim: the operator's value is not trimmed, normalised or decoded.
+    assert_eq!(set.webui_password.as_deref(), Some(secret));
+}
+
+#[test]
+fn the_webui_password_never_reaches_a_debug_render() {
+    let bare = TempDir::new("config-password-debug");
+    let secret = "hunter2-there-is-no-second-digit";
+    let config = load(
+        &[],
+        &env_of(&[
+            ("SANGKAR_HOME", "/machine/home"),
+            ("SANGKAR_PASSWORD", secret),
+        ]),
+        bare.path(),
+    );
+    // The whole config, not just the field: a future field holding the value by reference would
+    // leak through the same render.
+    let rendered = format!("{config:?}");
+    assert!(!rendered.contains(secret), "{rendered}");
+    assert!(
+        rendered.contains("WebUiPassword(Some(\"<redacted>\"))"),
+        "{rendered}"
+    );
+    assert_eq!(
+        format!("{:?}", config.webui_password),
+        "WebUiPassword(Some(\"<redacted>\"))"
+    );
+    assert_eq!(
+        format!("{:?}", WebUiPassword::default()),
+        "WebUiPassword(None)"
+    );
+    assert_eq!(
+        format!("{:?}", WebUiPassword::new(Some("x".to_owned()))),
+        "WebUiPassword(Some(\"<redacted>\"))"
+    );
 }
 
 #[test]
