@@ -124,14 +124,16 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 - **Workspace.** On desktop (64 rem and wider), Sangkar fills the space below the dashboard header
   without page scrolling. The left and right columns each take 20% of the width; the project graph
   fills the rest. Its header holds the legend and index status, and the canvas fills the body edge
-  to edge. Narrower screens stack the panels and allow page scrolling.
+  to edge. Narrower screens stack the panels and allow page scrolling. Inside
+  `webui/src/pages/sangkar/components/`, panel children live in `left_panel/` (files and symbols),
+  `main_panel/` (graph header and body), and `right_panel/` (workbench and one-hop detail).
 - **Tree.** `IndexTree.jsx` follows `next` as `after` automatically until it has loaded all indexed
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar
   height evenly and scroll independently. A selection made outside the Tree (a graph node click or a
   neighbour) opens that symbol's file once and marks the row, scrolling it into view; the pane is not
   pinned there, so browsing to another file afterwards stays on that file.
-- **Project graph.** `ProjectGraph.jsx` fits its camera to `/graph/stats`, renders server-computed
+- **Project graph.** `main_panel/GraphBody.jsx` fits its camera to `/graph/stats`, renders server-computed
   coordinates, and requests `/graph/viewport` as the camera moves. Drag to pan, scroll to zoom around the
   pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
@@ -146,7 +148,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   A recentre glides the camera over 320 ms (eased, zoom interpolated geometrically) instead of jumping, so the
   move stays traceable; a drag or a wheel notch takes the camera over immediately, and `prefers-reduced-motion`
   lands it in one frame.
-- **One-hop detail.** `RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
+- **One-hop detail.** `right_panel/RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
   the exact qualified name, file path, and `depth: 1`. It sits at the bottom of the right column, under the
   workbench, and holds a static half of that column's height (a 30 rem block once the columns stack); the
   workbench scrolls in the other half. The canvas fills the rest of the panel and never scrolls: the map is

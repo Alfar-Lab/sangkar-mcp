@@ -1,7 +1,7 @@
 import { ArrowRight, List, Maximize, Minus, Plus, Share2 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, projectPath } from '../../../lib/helper.ts';
-import { GRAPH_DEPTH, graphState, symbolName, traceArguments, zoomAt } from '../helper.ts';
+import { api, projectPath } from '../../../../lib/helper.ts';
+import { GRAPH_DEPTH, graphState, symbolName, traceArguments, zoomAt } from '../../helper.ts';
 
 const MAX_DRAWN = 10;
 // Row geometry the map draws with, in px. CARD_HEIGHT mirrors the h-[3.25rem] card class below and

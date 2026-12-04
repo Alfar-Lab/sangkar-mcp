@@ -2,8 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, projectPath } from '../../lib/helper.ts';
 import LeftPanelComponent from './components/IndexTree.jsx';
 import MainPanelComponent from './components/ProjectGraph.jsx';
-import NodeRelationshipComponent from './components/RelationshipGraph.jsx';
-import ToolWorkbenchComponent from './components/ToolConsole.jsx';
+import NodeRelationshipComponent from './components/right_panel/RelationshipGraph.jsx';
+import ToolWorkbenchComponent from './components/right_panel/ToolConsole.jsx';
 
 function RightPanelComponent({ children }) {
   return (

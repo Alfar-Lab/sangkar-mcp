@@ -134,7 +134,8 @@ webui/src/components/               reusable cross-page and app-shell components
 webui/src/lib/helper.ts             functions used by more than one page
 webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
   <pagename>.jsx                    page entry; filename matches its directory
-  components/                      page-specific components
+  components/                      page-specific components; Sangkar groups panel children in
+                                    `left_panel/`, `main_panel/`, and `right_panel/`
   helper.ts                        functions used only by this page and its components
 webui/e2e/                          Playwright suite (`dashboard.spec.js`, `fixtures.js`): boots a debug
                                     `sangkar daemon run` on isolated temp homes
