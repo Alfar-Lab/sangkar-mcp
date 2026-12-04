@@ -1,39 +1,49 @@
-@import 'tailwindcss/index.css';
-@import './theme.css';
+@import "tailwindcss/index.css";
+@import "./theme.css";
 
 @layer base {
-  body {
-    color-scheme: dark;
-    @apply min-h-screen bg-canvas text-foreground antialiased;
-  }
+	body {
+		color-scheme: dark;
+		@apply min-h-screen bg-canvas text-foreground antialiased;
+	}
 
-  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-    @apply outline-2 outline-offset-2 outline-accent;
-  }
+	:where(
+		a,
+		button,
+		input,
+		select,
+		textarea,
+		summary,
+		[tabindex]
+	):focus-visible {
+		@apply outline-2 outline-offset-2 outline-accent;
+	}
 
-  button:not(:disabled), select:not(:disabled) {
-    cursor: pointer;
-  }
+	button:not(:disabled),
+	select:not(:disabled) {
+		cursor: pointer;
+	}
 }
 
 @layer components {
-  .dashboard-frame {
-    @apply mx-auto max-w-6xl px-4 sm:px-6;
-  }
+	.dashboard-frame {
+		@apply mx-auto max-w-6xl px-4 sm:px-6;
+	}
 
-  .dashboard-surface {
-    @apply min-w-0 rounded-lg border border-border bg-panel;
-  }
+	.dashboard-surface {
+		@apply min-w-0  border border-border bg-panel;
+	}
 
-  .dashboard-control {
-    @apply min-h-8 rounded-md border border-border bg-control text-sm text-foreground disabled:cursor-not-allowed disabled:text-muted;
-  }
+	.dashboard-control {
+		@apply min-h-8  border border-border bg-control text-sm text-foreground disabled:cursor-not-allowed disabled:text-muted;
+	}
 
-  .dashboard-tab {
-    @apply min-h-8 rounded-md border border-transparent text-muted hover:bg-hover;
-  }
+	.dashboard-tab {
+		@apply min-h-8  border border-transparent text-muted hover:bg-hover;
+	}
 
-  .dashboard-tab[aria-current='page'], .dashboard-tab[aria-pressed='true'] {
-    @apply border-border bg-accent-soft text-accent;
-  }
+	.dashboard-tab[aria-current="page"],
+	.dashboard-tab[aria-pressed="true"] {
+		@apply border-border bg-accent-soft text-accent;
+	}
 }
