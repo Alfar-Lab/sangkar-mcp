@@ -4,47 +4,62 @@ import { api, projectPath } from '../../../lib/helper.ts';
 import { GRAPH_DEPTH, graphState, symbolName, traceArguments, zoomAt } from '../helper.ts';
 
 const MAX_DRAWN = 10;
-// The row geometry the map draws with, in px. Both values mirror the .relationship-body .graph-card
-// height and the .graph-branch gap in sangkar.css, so the connectors meet the cards.
+// Row geometry the map draws with, in px. CARD_HEIGHT mirrors the h-[3.25rem] card class below and
+// ROW_GAP mirrors the gap-1.5 of a branch, so the connectors meet the cards.
 const CARD_HEIGHT = 52;
 const ROW_GAP = 6;
 const ROW_HEIGHT = CARD_HEIGHT + ROW_GAP;
+const PAGE_ROWS = 2;
 const ZOOM_STEP = 1.6;
 const MIN_ZOOM = 0.5; // Fraction of the fit zoom.
 const MAX_ZOOM = 4;
+const MIN_FIT_ZOOM = 0.05; // Keeps fit positive when the viewport is shorter than the map.
+const ZOOM_BAR = 34; // Height of the overlaid zoom controls, inset included.
 const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
 const DRAG_THRESHOLD = 4;
 const FIT_PAD = 8;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const text = value => String(value ?? '');
 
+const KIND = 'rounded px-1.5 py-0.5 font-mono text-[0.625rem] bg-accent-soft text-accent';
+const KIND_CLASS = 'rounded px-1.5 py-0.5 font-mono text-[0.625rem] bg-warning-soft text-warning';
+const STAT = 'inline-flex items-center gap-1 rounded border border-border bg-panel px-1 text-[0.6875rem] whitespace-nowrap';
+const PAGE_CONTROL = 'dashboard-control min-h-6 px-1.5 text-xs whitespace-nowrap';
+const ZOOM_CONTROL = 'dashboard-control grid size-6 min-h-0 place-items-center';
+const CARD = 'grid h-[3.25rem] min-w-0 content-center gap-0.5 rounded-[0.625rem] border border-border bg-control px-2 py-1.5 font-mono text-xs text-start';
+const CARD_FOCUSED = 'grid min-h-14 min-w-0 content-center gap-1 self-center rounded-[0.625rem] border border-accent-border bg-accent-soft px-2 py-1.5 font-mono text-xs text-start';
+const GRID_DOT = 'bg-[radial-gradient(var(--color-grid-dot)_1px,var(--color-panel)_1px)] bg-size-[18px_18px]';
+const PLACEHOLDER = `grid min-h-0 flex-1 place-content-center rounded-xl border border-border p-3 text-center text-sm text-muted ${GRID_DOT}`;
+
 function GraphCard({ symbol, focused = false, onSelect }) {
   const detail = (
     <>
       <span class="flex items-center justify-between gap-2 text-[10px] text-muted">
-        <span class={symbol.kind === 'class' ? 'graph-kind is-class' : 'graph-kind'}>{focused && 'FOCUSED · '}{symbol.kind}</span>
+        <span class={symbol.kind === 'class' ? KIND_CLASS : KIND}>{focused && 'FOCUSED · '}{symbol.kind}</span>
         {(symbol.line ?? symbol.lines?.[0]) != null && <span>L{symbol.line ?? symbol.lines[0]}</span>}
       </span>
-      <span class="truncate font-semibold text-foreground">{symbolName(symbol)}</span>
+      <span class={focused ? 'wrap-anywhere whitespace-normal font-semibold text-foreground' : 'truncate font-semibold text-foreground'}>{symbolName(symbol)}</span>
       <span class="truncate text-[11px] text-muted" title={symbol.file}>{symbol.file}</span>
     </>
   );
 
   return focused || symbol.external ? (
-    <div class={'graph-card' + (focused ? ' graph-card-focused' : '')} title={symbol.qn}>{detail}</div>
+    <div class={focused ? CARD_FOCUSED : CARD} title={symbol.qn}>{detail}</div>
   ) : (
-    <button type="button" class="graph-card hover:border-accent-border hover:bg-hover" title={symbol.qn}
+    <button type="button" class={CARD + ' hover:border-accent-border hover:bg-hover'} title={symbol.qn}
       aria-label={'Open ' + symbol.qn} onClick={() => onSelect(symbol)}>{detail}</button>
   );
 }
 
 function Branch({ rows, incoming, onSelect }) {
   return (
-    <section class={'graph-branch ' + (incoming ? 'graph-branch-in' : 'graph-branch-out')}>
-      <h4 class="graph-direction">{incoming ? 'Incoming (upstream)' : 'Outgoing (downstream)'}</h4>
+    <section class="relative grid min-w-0 content-center gap-1.5">
+      <h4 class={'absolute bottom-[calc(100%+0.5rem)] font-mono text-[0.625rem] tracking-[0.06em] text-accent uppercase'}>
+        {incoming ? 'Incoming (upstream)' : 'Outgoing (downstream)'}
+      </h4>
       {rows.length ? rows.map(({ item, edge, tier }, index) => (
         <GraphCard key={item.qn + ':' + edge + ':' + tier + ':' + index} symbol={item} onSelect={onSelect} />
-      )) : <p class="graph-no-edges">{incoming ? 'No incoming rows on this page' : 'No outgoing rows on this page'}</p>}
+      )) : <p class="text-[0.6875rem] text-muted">{incoming ? 'No incoming rows on this page' : 'No outgoing rows on this page'}</p>}
     </section>
   );
 }
@@ -54,8 +69,8 @@ function Connections({ count, incoming }) {
   const height = count * ROW_HEIGHT;
   const mid = height / 2;
   return (
-    <svg aria-hidden="true" viewBox={'0 0 24 ' + height} preserveAspectRatio="none" class="graph-connections"
-      style={{ height }}>
+    <svg aria-hidden="true" viewBox={'0 0 24 ' + height} preserveAspectRatio="none"
+      class="w-full overflow-visible fill-none stroke-accent-border [stroke-width:1.5]" style={{ height }}>
       {Array.from({ length: count }, (_, index) => {
         const y = index * ROW_HEIGHT + ROW_HEIGHT / 2;
         const [start, end] = incoming ? [y, mid] : [mid, y];
@@ -77,11 +92,14 @@ function Graph({ node, inbound, outbound, onSelect }) {
   const [panning, setPanning] = useState(false);
   const { width, height } = size;
   // Fit is vertical only: the map is laid out at the viewport's width, so zoom 1 already fills it.
-  const fit = useMemo(() => ({
-    zoom: world.height && height ? Math.min(1, (height - FIT_PAD) / world.height) : 1,
-    cx: world.width / 2,
-    cy: world.height / 2,
-  }), [world.width, world.height, height]);
+  // The map is centred in the strip above the zoom bar, so no card sits under the controls.
+  const fit = useMemo(() => {
+    const reserved = Math.min(ZOOM_BAR, height / 2);
+    const zoom = world.height && height
+      ? Math.max(MIN_FIT_ZOOM, Math.min(1, (height - reserved - FIT_PAD) / world.height))
+      : 1;
+    return { zoom, cx: world.width / 2, cy: world.height / 2 + reserved / 2 / zoom };
+  }, [world.width, world.height, height]);
   const view = camera ?? fit;
 
   // The canvas is static and never scrolls; the camera moves the map instead. Both boxes are measured:
@@ -92,9 +110,8 @@ function Graph({ node, inbound, outbound, onSelect }) {
     if (!viewport || !map || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(entries => {
       for (const entry of entries) {
-        const box = { width: entry.contentRect.width, height: entry.contentRect.height };
-        if (entry.target === viewport) setSize(box);
-        else setWorld(box);
+        if (entry.target === viewport) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
+        else setWorld({ width: map.offsetWidth, height: map.offsetHeight });
       }
     });
     observer.observe(viewport);
@@ -135,11 +152,13 @@ function Graph({ node, inbound, outbound, onSelect }) {
   const offset = { x: width / 2 - view.cx * view.zoom, y: height / 2 - view.cy * view.zoom };
 
   return (
-    <div class="graph-canvas">
-      <div class="graph-legend">
-        <span><i /> Incoming</span><span><i /> Focused</span><span><i /> Outgoing</span>
+    <div class={`flex min-h-0 flex-1 flex-col gap-2 overflow-clip rounded-xl border border-border p-2 ${GRID_DOT}`}>
+      <div class="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[0.6875rem] text-muted">
+        <span class="flex items-center gap-1.5"><i class="inline-block size-2 rounded-full border border-accent-border bg-accent-soft" /> Incoming</span>
+        <span class="flex items-center gap-1.5"><i class="inline-block size-2 rounded-full border border-accent-border bg-accent-solid" /> Focused</span>
+        <span class="flex items-center gap-1.5"><i class="inline-block size-2 rounded-full border border-accent-border bg-panel" /> Outgoing</span>
       </div>
-      <div class="graph-scroll" ref={viewportRef} tabIndex={0} aria-label="Relationship graph"
+      <div class="relative min-h-0 flex-1 cursor-grab overflow-clip" ref={viewportRef} tabIndex={0} aria-label="Relationship graph"
         title="Drag to pan, scroll to zoom" style={panning ? { cursor: 'grabbing' } : undefined}
         onPointerDown={event => {
           if (event.button !== 0) return;
@@ -174,7 +193,8 @@ function Graph({ node, inbound, outbound, onSelect }) {
           event.preventDefault();
           event.stopPropagation();
         }}>
-        <div class="graph-map" ref={mapRef} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${view.zoom})` }}>
+        <div class="absolute top-0 left-0 grid w-full min-w-0 origin-top-left grid-cols-[minmax(0,1fr)_1.5rem_minmax(0,1fr)_1.5rem_minmax(0,1fr)] items-center pt-6 will-change-transform"
+          ref={mapRef} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${view.zoom})` }}>
           <span role="img" class="sr-only" aria-label={inbound.length + ' incoming and ' + outbound.length + ' outgoing neighbours of ' + node.qn} />
           <Branch rows={left} incoming onSelect={onSelect} />
           <Connections count={left.length} incoming />
@@ -182,34 +202,57 @@ function Graph({ node, inbound, outbound, onSelect }) {
           <Connections count={right.length} />
           <Branch rows={right} onSelect={onSelect} />
         </div>
-        <div class="graph-zoom" onPointerDown={event => event.stopPropagation()}>
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom out relationships" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
-          <button type="button" class="dashboard-control px-2" aria-label="Zoom in relationships" disabled={view.zoom >= fit.zoom * MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
-          <button type="button" class="dashboard-control px-2" aria-label="Fit relationships" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
+        <div class="absolute right-1 bottom-1 flex gap-1 rounded-lg border border-border bg-panel p-0.5" onPointerDown={event => event.stopPropagation()}>
+          <button type="button" class={ZOOM_CONTROL} aria-label="Zoom out relationships" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
+          <button type="button" class={ZOOM_CONTROL} aria-label="Zoom in relationships" disabled={view.zoom >= fit.zoom * MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
+          <button type="button" class={ZOOM_CONTROL} aria-label="Fit relationships" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
         </div>
       </div>
-      {hidden > 0 && <p class="px-3 text-xs text-muted">{hidden} more relationships in Structured List.</p>}
-      <p class="graph-signature" title={node.qn}>
+      {hidden > 0 && <p class="shrink-0 text-xs text-muted">{hidden} more relationships in Structured List.</p>}
+      <p class="shrink-0 truncate rounded-md bg-control px-1.5 font-mono text-[0.6875rem] text-muted" title={[node.signature, node.file].filter(Boolean).join("  ")}>
         {node.signature && <span class="text-foreground">{node.signature}{'  '}</span>}{node.file}
       </p>
     </div>
   );
 }
 
+// ponytail: use two compact rows per page. Measure capacity if denser rows need to fit.
+function Paged({ items, label, render }) {
+  const [page, setPage] = useState(0);
+  const pages = Math.ceil(items.length / PAGE_ROWS);
+  const current = Math.min(page, Math.max(0, pages - 1));
+  const start = current * PAGE_ROWS;
+  return (
+    <>
+      {render(items.slice(start, start + PAGE_ROWS), start)}
+      {pages > 1 && (
+        <div role="group" aria-label={label} class="flex shrink-0 items-center justify-between gap-2 text-xs text-muted">
+          <button type="button" class={PAGE_CONTROL} disabled={current === 0} onClick={() => setPage(current - 1)}>Previous rows</button>
+          <span>{start + 1}–{Math.min(start + PAGE_ROWS, items.length)} of {items.length}</span>
+          <button type="button" class={PAGE_CONTROL} disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>Next rows</button>
+        </div>
+      )}
+    </>
+  );
+}
+
 function EdgeList({ rows, onSelect }) {
   return (
-    <ol class="graph-list" aria-label="Relationships">
-      {rows.map(({ side, edge, tier, item }, index) => (
-        <li key={index} class="dashboard-surface grid gap-1 p-3 wrap-anywhere">
-          <span class="text-xs text-muted">{side === 'in' ? 'Incoming' : 'Outgoing'} {edge} ({tier})</span>
-          {item.external ? <span class="font-mono text-xs">{item.qn} (external)</span> : (
-            <button type="button" class="w-fit text-left font-mono text-xs text-accent hover:underline"
-              onClick={() => onSelect(item)}>{item.qn}</button>
-          )}
-          {item.file && <span class="font-mono text-xs text-muted">{item.file}:{item.line}</span>}
-        </li>
-      ))}
-    </ol>
+    <Paged items={rows} label="Relationship rows" render={(page, start) => (
+      <ol class="grid shrink-0 gap-1.5" aria-label="Relationships">
+        {page.map(({ side, edge, tier, item }, index) => (
+          <li key={start + index} class="dashboard-surface grid px-1.5 py-0.5">
+            <span class="truncate text-xs text-muted" title={item.file ? `${item.file}:${item.line}` : undefined}>
+              {side === 'in' ? 'Incoming' : 'Outgoing'} {edge} ({tier}){item.file && ` · ${item.file}:${item.line}`}
+            </span>
+            {item.external ? <span class="truncate font-mono text-xs" title={item.qn}>{item.qn} (external)</span> : (
+              <button type="button" class="block w-full truncate text-left font-mono text-xs text-accent hover:underline" title={item.qn}
+                onClick={() => onSelect(item)}>{item.qn}</button>
+            )}
+          </li>
+        ))}
+      </ol>
+    )} />
   );
 }
 
@@ -220,20 +263,25 @@ function CandidateList({ label, candidates, shown, total, onPick }) {
         {label}
         {total !== undefined && ` Showing ${shown ?? candidates.length} of ${total}.`}
       </p>
-      <ul class="grid gap-1">
-        {candidates.map((candidate, index) => (
-          <li key={`${candidate.qn}-${index}`}>
-            <button
-              type="button"
-              class="dashboard-control w-full px-2 py-1 text-left font-mono text-xs wrap-anywhere"
-              onClick={() => onPick(candidate)}
-            >
-              {text(candidate.qn)}
-            </button>
-            <span class="block text-xs text-muted wrap-anywhere">{`${text(candidate.kind)} ${text(candidate.file)}:${text(candidate.lines?.[0])}`}</span>
-          </li>
-        ))}
-      </ul>
+      <Paged items={candidates} label="Candidate rows" render={(page, start) => (
+        <ul class="grid gap-1.5">
+          {page.map((candidate, index) => (
+            <li key={`${candidate.qn}-${start + index}`}>
+              <button
+                type="button"
+                class="dashboard-control block w-full truncate px-2 py-1 text-left font-mono text-xs"
+                title={text(candidate.qn)}
+                onClick={() => onPick(candidate)}
+              >
+                {text(candidate.qn)}
+              </button>
+              <span class="block truncate text-xs text-muted" title={`${text(candidate.kind)} ${text(candidate.file)}:${text(candidate.lines?.[0])}`}>
+                {`${text(candidate.kind)} ${text(candidate.file)}:${text(candidate.lines?.[0])}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )} />
     </div>
   );
 }
@@ -324,58 +372,61 @@ function TraceResult({ project, symbol, mode, onSelect, onImpact }) {
 
   return (
     <>
-      <div class="graph-title">
-        <span class="graph-kind">{node.kind}</span>
-        <h3 class="min-w-0 truncate font-mono text-base font-semibold" title={node.qn}>{symbolName(node)}</h3>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <span class={KIND}>{node.kind}</span>
+        <h3 class="min-w-0 flex-1 truncate font-mono text-sm font-semibold" title={node.qn}>{symbolName(node)}</h3>
         <span class="font-mono text-xs text-muted">L{node.lines?.[0]}</span>
-        <div class="flex flex-wrap gap-1.5">
-          <span class="graph-stat">Incoming: {inbound.length}{state.totals.callers_total > inbound.length && ' / ' + state.totals.callers_total}</span>
-          <span class="graph-stat">Outgoing: {outbound.length}{state.totals.callees_total > outbound.length && ' / ' + state.totals.callees_total}</span>
-          <button type="button" class="graph-stat text-accent hover:bg-hover" onClick={() => onImpact(node)}>
-            Analyze file impact <ArrowRight aria-hidden="true" class="size-3" />
-          </button>
-        </div>
       </div>
-      {notes}
-      {mode === 'graph' ? <Graph node={node} inbound={inbound} outbound={outbound} onSelect={onSelect} /> : (
-        rows.length ? <EdgeList rows={rows} onSelect={onSelect} /> : <p role="status" class="graph-placeholder">No indexed relationships on this page.</p>
-      )}
+      <div class="flex shrink-0 flex-wrap gap-1">
+        <span class={STAT} title="Incoming relationships">In: {inbound.length}{state.totals.callers_total > inbound.length && ' / ' + state.totals.callers_total}</span>
+        <span class={STAT} title="Outgoing relationships">Out: {outbound.length}{state.totals.callees_total > outbound.length && ' / ' + state.totals.callees_total}</span>
+        <button type="button" aria-label="Analyze file impact" class={STAT + ' text-accent hover:bg-hover'} onClick={() => onImpact(node)}>
+          File impact <ArrowRight aria-hidden="true" class="size-3" />
+        </button>
+      </div>
       {(cursor || result.envelope.next) && (
-        <div class="flex flex-wrap gap-2" aria-label="Relationship pages">
-          {cursor && <button type="button" class="dashboard-control px-3" onClick={() => setCursor(null)}>First page</button>}
+        <div class="flex shrink-0 flex-wrap gap-1" role="group" aria-label="Relationship pages">
+          {cursor && <button type="button" class={PAGE_CONTROL} onClick={() => setCursor(null)}>First page</button>}
           {result.envelope.next && (
-            <button type="button" class="dashboard-control px-3" onClick={() => setCursor(result.envelope.next)}>Next relationships</button>
+            <button type="button" class={PAGE_CONTROL} onClick={() => setCursor(result.envelope.next)}>Next relationships</button>
           )}
         </div>
+      )}
+      {notes.length > 0 && <p role="status" class="shrink-0 truncate text-xs text-warning" title={state.notes.join(' ')}>{state.notes.join(' ')}</p>}
+      {mode === 'graph' ? <Graph node={node} inbound={inbound} outbound={outbound} onSelect={onSelect} /> : (
+        rows.length
+          ? <EdgeList rows={rows} onSelect={onSelect} />
+          : <p role="status" class={PLACEHOLDER}>No indexed relationships on this page.</p>
       )}
     </>
   );
 }
 
-// Lives at the bottom of the right column: a fixed half of its height, so the workbench above keeps its own scroll.
-export default function RelationshipGraph({ project, symbol, mode, onMode, selectionKey, onSelect, onImpact }) {
+// The parent owns the height; this section fills it and clips, so nothing in the pane scrolls.
+export default function NodeRelationshipComponent({ project, symbol, mode, onMode, selectionKey, onSelect, onImpact }) {
   return (
-    <section aria-labelledby="relationship-graph-title" class="relationship-panel">
-      <div class="relationship-head">
-        <h2 id="relationship-graph-title" class="panel-title">One-hop relationships</h2>
+    <section data-slot="node-relationships" aria-labelledby="relationship-graph-title"
+      class="flex min-h-0 min-w-0 flex-col overflow-clip border-t border-border">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border px-2 py-1">
+        <h2 id="relationship-graph-title" class="text-[0.9375rem] font-semibold text-foreground">One-hop relationships</h2>
         {symbol && (
           <div class="flex flex-wrap gap-1">
-            <button type="button" class="dashboard-tab graph-view" aria-pressed={mode === 'graph'} onClick={() => onMode('graph')}>
-              <Share2 aria-hidden="true" class="size-3.5" /> 1-Hop Visual Graph
+            <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="Graph, 1-Hop Visual Graph" aria-pressed={mode === 'graph'} onClick={() => onMode('graph')}>
+              <Share2 aria-hidden="true" class="size-3.5" /> Graph
             </button>
-            <button type="button" class="dashboard-tab graph-view" aria-pressed={mode === 'list'} onClick={() => onMode('list')}>
-              <List aria-hidden="true" class="size-3.5" /> Structured List
+            <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="List, Structured List" aria-pressed={mode === 'list'} onClick={() => onMode('list')}>
+              <List aria-hidden="true" class="size-3.5" /> List
             </button>
           </div>
         )}
       </div>
-      <div class="relationship-body">
+      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-clip p-2">
         {symbol
           ? (
             <TraceResult key={selectionKey} project={project} symbol={symbol} mode={mode}
               onSelect={onSelect} onImpact={onImpact} />
           )
-          : <p role="status" class="graph-placeholder">Select a symbol to see its incoming and outgoing relationships.</p>}
+          : <p role="status" class={PLACEHOLDER}>Select a symbol to see its incoming and outgoing relationships.</p>}
       </div>
     </section>
   );
