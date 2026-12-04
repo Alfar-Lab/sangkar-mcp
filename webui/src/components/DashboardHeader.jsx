@@ -1,13 +1,13 @@
 import { FolderGit2, RefreshCw, Share2 } from 'lucide-preact';
 
-export default function DashboardHeader({ views, activeView, registry, project, onSelect, onRefresh, children }) {
+export default function DashboardHeader({ views, activeView, registry, project, onSelect, onRefresh }) {
   const { projects, loading, error } = registry;
   const status = loading
     ? (projects.length ? 'Refreshing registered projects…' : 'Loading registered projects…')
     : (!error && !projects.length ? 'No projects registered. Register a repository, then refresh.' : '');
 
   return (
-    <header class="border-b border-border bg-panel">
+    <header class="shrink-0 border-b border-border bg-panel">
       <div class="flex min-h-14 flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2">
         <a href="#sangkar" class="flex shrink-0 items-center gap-2" aria-label="Sangkar home">
           <span class="grid size-8 place-items-center rounded-lg border border-accent-border bg-accent-soft text-accent">
@@ -53,7 +53,6 @@ export default function DashboardHeader({ views, activeView, registry, project, 
         </div>
 
         <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          {children}
           <nav aria-label="Dashboard views" class="flex gap-1">
             {views.map(({ id, label, Icon }) => (
               <a

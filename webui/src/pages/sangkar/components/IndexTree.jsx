@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import { basename, buildDirectoryTree, buildSymbolTree, mergeEntries } from '../helper.ts';
-import './panels.css';
+
+const EXPLORER_PANE = 'flex min-h-0 min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain p-3 [&>*]:shrink-0';
+const EXPLORER_LIST = 'min-h-0 flex-1 overflow-auto overscroll-contain rounded-md border border-border bg-control p-1';
+const ROW = 'block w-full rounded px-2 py-1 text-start wrap-anywhere hover:bg-hover aria-[current=true]:bg-accent-soft aria-[current=true]:text-accent';
+const NEST = 'ms-3 border-s border-border ps-2';
 
 const RESTART = 'Index changed while loading. Restarted from the first page.';
 const FILES_EMPTY = Object.freeze({ status: 'loading', entries: [], generation: null, error: '', notice: '' });
@@ -23,8 +27,8 @@ function FileNodes({ node, active, onOpen }) {
       {[...node.dirs.values()].map(dir => (
         <li key={dir.path}>
           <details open>
-            <summary class="panel-row cursor-pointer list-none">{dir.name}/</summary>
-            <div class="panel-nest">
+            <summary class={ROW + ' cursor-pointer list-none text-[13px]'}>{dir.name}/</summary>
+            <div class={NEST}>
               <FileNodes node={dir} active={active} onOpen={onOpen} />
             </div>
           </details>
@@ -34,13 +38,13 @@ function FileNodes({ node, active, onOpen }) {
         <li key={file.path}>
           <button
             type="button"
-            class="panel-row"
+            class={ROW + ' text-[13px]'}
             aria-current={active === file.path ? 'true' : undefined}
             aria-label={file.path}
             onClick={() => onOpen(file)}
           >
             <span>{basename(file.path)}</span>
-            {file.language && <span class="panel-kind ml-2 text-[11px]">{file.language}</span>}
+            {file.language && <span class="ms-2 text-[11px] text-subtle">{file.language}</span>}
           </button>
         </li>
       ))}
@@ -60,16 +64,16 @@ function SymbolNodes({ nodes, selectedId, onSelect }) {
         <li key={symbol.id}>
           <button
             type="button"
-            class="panel-row panel-row-mono"
+            class={ROW + ' font-mono text-xs'}
             aria-current={selectedId === String(symbol.id) ? 'true' : undefined}
             title={symbol.qn}
             onClick={() => onSelect(symbol)}
           >
-            <span class="panel-kind">{symbol.kind}</span> {symbol.name}
-            <span class="panel-kind"> :{symbol.line}</span>
+            <span class="text-subtle">{symbol.kind}</span> {symbol.name}
+            <span class="text-subtle"> :{symbol.line}</span>
           </button>
           {children.length > 0 && (
-            <div class="panel-nest">
+            <div class={NEST}>
               <SymbolNodes nodes={children} selectedId={selectedId} onSelect={onSelect} />
             </div>
           )}
@@ -79,7 +83,79 @@ function SymbolNodes({ nodes, selectedId, onSelect }) {
   );
 }
 
-export default function IndexTree({ project, revision, selected, onSelectSymbol, onGeneration }) {
+function FileExplorerComponent({ files, query, onQuery, shownEntries, activeFile, onOpen, retry }) {
+  return (
+    <section aria-labelledby="index-tree-title" data-slot="file-explorer" class={EXPLORER_PANE}>
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        <h2 id="index-tree-title" class="text-sm font-semibold">Explorer</h2>
+        {files.generation && <p class="font-mono text-[11px] text-subtle wrap-anywhere">generation {files.generation}</p>}
+      </div>
+      {files.status === 'loading' && <p role="status" class="text-[13px] text-muted">Loading indexed files…</p>}
+      {files.status === 'missing' && (
+        <div role="status" class="grid gap-2 text-[13px] text-muted">
+          <p>No published index for this project. Index the repository, then refresh the tree.</p>
+          <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Refresh tree</button>
+        </div>
+      )}
+      {files.status === 'error' && (
+        <div role="alert" class="grid gap-1.5 rounded-md border border-danger bg-danger-soft p-2.5 text-[13px] text-danger wrap-anywhere">
+          <p>Could not load indexed files: {files.error}</p>
+          <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Retry</button>
+        </div>
+      )}
+      {files.status === 'ready' && files.entries.length === 0 && <p class="text-[13px] text-muted">No indexed files.</p>}
+      {files.entries.length > 0 && (
+        <>
+          <label class="grid gap-1">
+            <span class="sr-only">Filter indexed files</span>
+            <input
+              type="search"
+              class="dashboard-control w-full px-2"
+              placeholder="Filter indexed files"
+              value={query}
+              onInput={event => onQuery(event.currentTarget.value)}
+            />
+          </label>
+          <p class="font-mono text-[11px] text-subtle wrap-anywhere">{shownEntries.length} of {files.entries.length} indexed files shown.</p>
+          <div tabIndex={0} aria-label="Indexed files" class={EXPLORER_LIST}>
+            {shownEntries.length > 0
+              ? <FileNodes node={buildDirectoryTree(shownEntries)} active={activeFile} onOpen={onOpen} />
+              : <p class="p-2 text-[13px] text-muted">No indexed file matches this filter.</p>}
+          </div>
+        </>
+      )}
+      {files.notice && <p role="status" class="rounded-md border border-warning bg-warning-soft p-2.5 text-[13px] text-warning">{files.notice}</p>}
+    </section>
+  );
+}
+
+function SymbolsExplorerComponent({ outline, selectedId, onSelectSymbol }) {
+  return (
+    <section aria-labelledby="index-symbols-title" data-slot="symbols-explorer" class={EXPLORER_PANE + ' border-t border-border'}>
+      <h3 id="index-symbols-title" class="text-[13px] font-semibold wrap-anywhere">
+        {outline.file ? `Symbols in ${outline.file}` : 'Symbols'}
+      </h3>
+      {outline.status === 'idle' && <p class="text-[13px] text-muted">Select a file to list its symbols.</p>}
+      {outline.status === 'loading' && (
+        <p role="status" class="text-[13px] text-muted">Loading symbols… {outline.entries.length} loaded</p>
+      )}
+      {outline.status === 'error' && <p role="alert" class="grid gap-1.5 rounded-md border border-danger bg-danger-soft p-2.5 text-[13px] text-danger wrap-anywhere">Could not load symbols: {outline.error}</p>}
+      {outline.status === 'ready' && outline.entries.length === 0 && <p class="text-[13px] text-muted">No symbols indexed in this file.</p>}
+      {outline.status === 'ready' && outline.entries.length > 0 && (
+        <div tabIndex={0} aria-label="Symbols" class={EXPLORER_LIST}>
+          <SymbolNodes
+            nodes={buildSymbolTree(outline.entries)}
+            selectedId={selectedId}
+            onSelect={symbol => onSelectSymbol({ ...symbol, file: outline.file })}
+          />
+        </div>
+      )}
+      {outline.notice && <p role="status" class="rounded-md border border-warning bg-warning-soft p-2.5 text-[13px] text-warning">{outline.notice}</p>}
+    </section>
+  );
+}
+
+export default function LeftPanelComponent({ project, revision, selected, onSelectSymbol, onGeneration }) {
   const [files, setFiles] = useState(FILES_EMPTY);
   const [outline, setOutline] = useState(OUTLINE_IDLE);
   const [reloads, setReloads] = useState(0);
@@ -189,69 +265,11 @@ export default function IndexTree({ project, revision, selected, onSelectSymbol,
   const shownEntries = needle ? files.entries.filter(file => file.path.toLowerCase().includes(needle)) : files.entries;
 
   return (
-    <aside class="panel panel-explorer">
-      <section aria-labelledby="index-tree-title" class="explorer-pane">
-        <div class="panel-head">
-          <h2 id="index-tree-title" class="panel-title">Explorer</h2>
-          {files.generation && <p class="panel-meta">generation {files.generation}</p>}
-        </div>
-        {files.status === 'loading' && <p role="status" class="panel-muted">Loading indexed files…</p>}
-        {files.status === 'missing' && (
-          <div role="status" class="grid gap-2 panel-muted">
-            <p>No published index for this project. Index the repository, then refresh the tree.</p>
-            <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Refresh tree</button>
-          </div>
-        )}
-        {files.status === 'error' && (
-          <div role="alert" class="panel-alert panel-alert-danger">
-            <p>Could not load indexed files: {files.error}</p>
-            <button type="button" class="dashboard-control w-fit px-3" onClick={retry}>Retry</button>
-          </div>
-        )}
-        {files.status === 'ready' && files.entries.length === 0 && <p class="panel-muted">No indexed files.</p>}
-        {files.entries.length > 0 && (
-          <>
-            <label class="grid gap-1">
-              <span class="sr-only">Filter indexed files</span>
-              <input
-                type="search"
-                class="dashboard-control w-full px-2"
-                placeholder="Filter indexed files"
-                value={query}
-                onInput={event => setQuery(event.currentTarget.value)}
-              />
-            </label>
-            <p class="panel-meta">{shownEntries.length} of {files.entries.length} indexed files shown.</p>
-            <div tabIndex={0} aria-label="Indexed files" class="panel-list">
-              {shownEntries.length > 0
-                ? <FileNodes node={buildDirectoryTree(shownEntries)} active={outline.file} onOpen={openFile} />
-                : <p class="panel-muted p-2">No indexed file matches this filter.</p>}
-            </div>
-          </>
-        )}
-        {files.notice && <p role="status" class="panel-alert panel-alert-warning">{files.notice}</p>}
-      </section>
-      <section aria-labelledby="index-symbols-title" class="panel-section explorer-pane">
-        <h3 id="index-symbols-title" class="panel-label wrap-anywhere">
-          {outline.file ? `Symbols in ${outline.file}` : 'Symbols'}
-        </h3>
-        {outline.status === 'idle' && <p class="panel-muted">Select a file to list its symbols.</p>}
-        {outline.status === 'loading' && (
-          <p role="status" class="panel-muted">Loading symbols… {outline.entries.length} loaded</p>
-        )}
-        {outline.status === 'error' && <p role="alert" class="panel-alert panel-alert-danger">Could not load symbols: {outline.error}</p>}
-        {outline.status === 'ready' && outline.entries.length === 0 && <p class="panel-muted">No symbols indexed in this file.</p>}
-        {outline.status === 'ready' && outline.entries.length > 0 && (
-          <div tabIndex={0} aria-label="Symbols" class="panel-list">
-            <SymbolNodes
-              nodes={buildSymbolTree(outline.entries)}
-              selectedId={selectedId}
-              onSelect={symbol => onSelectSymbol({ ...symbol, file: outline.file })}
-            />
-          </div>
-        )}
-        {outline.notice && <p role="status" class="panel-alert panel-alert-warning">{outline.notice}</p>}
-      </section>
+    <aside data-slot="left-panel" aria-label="Indexed files and symbols"
+      class="grid h-144 min-h-0 min-w-0 grid-rows-2 bg-panel lg:h-auto lg:border-e lg:border-border">
+      <FileExplorerComponent files={files} query={query} onQuery={setQuery} shownEntries={shownEntries}
+        activeFile={outline.file} onOpen={openFile} retry={retry} />
+      <SymbolsExplorerComponent outline={outline} selectedId={selectedId} onSelectSymbol={onSelectSymbol} />
     </aside>
   );
 }

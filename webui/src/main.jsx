@@ -19,7 +19,6 @@ function currentView() {
 export function App() {
   const [view, setView] = useState(currentView);
   const [revision, setRevision] = useState(0);
-  const [graphInfo, setGraphInfo] = useState(null);
   const [registry, setRegistry] = useState({ projects: [], selectedId: null, loading: true, error: false });
 
   useEffect(() => {
@@ -66,36 +65,22 @@ export function App() {
 
   const project = registry.projects.find(({ id }) => id === registry.selectedId);
   const sangkar = view.id === 'sangkar';
-  const info = sangkar && graphInfo?.projectId === project?.id ? graphInfo : null;
+  const workspace = sangkar && project;
 
   return (
-    <>
+    <div class={workspace ? 'lg:flex lg:h-dvh lg:flex-col lg:overflow-clip' : undefined}>
       <DashboardHeader views={views} activeView={view.id} registry={registry} project={project}
-        onSelect={selectProject} onRefresh={refreshProjects}>
-        {info?.generation && (
-          <div class="flex flex-wrap gap-2 font-mono text-xs" aria-label="Graph status">
-            <span class="rounded-md border border-border bg-control px-2 py-1 text-muted">
-              Gen <span class="text-accent">{info.generation}</span>
-            </span>
-            {typeof info.complete === 'boolean' && (
-              <span class={'rounded-md border border-border px-2 py-1 ' + (info.complete ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning')}>
-                Coverage: {info.complete ? 'complete' : 'partial'}
-              </span>
-            )}
-            {info.stale && <span class="rounded-md border border-border bg-warning-soft px-2 py-1 text-warning">Stale index</span>}
-          </div>
-        )}
-      </DashboardHeader>
-      <main class={sangkar && project ? undefined : 'dashboard-frame py-6'}>
+        onSelect={selectProject} onRefresh={refreshProjects} />
+      <main class={workspace ? 'lg:flex lg:min-h-0 lg:flex-1' : 'dashboard-frame py-6'}>
         {!project ? (
           <><h1 class="mb-3 text-xl font-semibold">{view.label}</h1><p class="text-muted">No project selected.</p></>
         ) : sangkar ? (
-          <Sangkar key={project.id} project={project} onGraphInfo={setGraphInfo} />
+          <Sangkar key={project.id} project={project} />
         ) : (
           <Telemetry key={project.id} project={project} />
         )}
       </main>
-    </>
+    </div>
   );
 }
 

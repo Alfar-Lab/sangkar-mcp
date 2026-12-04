@@ -121,6 +121,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   1 day, 7 days (default) and 30 days, each a UTC calendar range starting at midnight. Errors show
   "Retrying every 5 seconds." (`webui/src/pages/telemetry/telemetry.jsx`). The page only reads the JSONL files
   (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
+- **Workspace.** On desktop (64 rem and wider), Sangkar fills the space below the dashboard header
+  without page scrolling. The left and right columns each take 20% of the width; the project graph
+  fills the rest. Its header holds the legend and index status, and the canvas fills the body edge
+  to edge. Narrower screens stack the panels and allow page scrolling.
 - **Tree.** `IndexTree.jsx` follows `next` as `after` automatically until it has loaded all indexed
   files. The filter searches the full list. A `stale_cursor` restarts the load once without `after`.
   With no published index it shows "Refresh tree". The files and symbols panes split the sidebar

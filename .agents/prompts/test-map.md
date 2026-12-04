@@ -54,7 +54,7 @@ payload that moves on purpose moves its golden in the same commit.
 | the recorder: its flush triggers, the per-session `seq`, the consent gate | `rust/crates/sangkar-telemetry/tests/recorder.rs` |
 | execution telemetry: config precedence, immediate CLI/MCP append, and argument-name privacy | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-cli/tests/dispatch.rs`; `rust/crates/sangkar-cli/tests/mcp_surface.rs` |
 | the report's arithmetic: mixed execution/v1 JSONL, time windows, counts, percentiles, ratios, torn lines | `rust/crates/sangkar-telemetry/tests/report.rs` |
-| the dashboard: project isolation, automatic file pagination, sidebar split, whole-graph pagination and one-hop navigation, impact prefill, indexing confirmation, JSON/TOON switching without another tool call, live telemetry, and hostile text escaping | `webui/e2e/dashboard.spec.js` |
+| the dashboard: project isolation, automatic file pagination, fixed desktop panel sizing and scroll boundaries, whole-graph pagination and one-hop navigation, impact prefill, indexing confirmation, JSON/TOON switching without another tool call, live telemetry, and hostile text escaping | `webui/e2e/dashboard.spec.js` |
 | the WebUI loopback transport: the listener, the admission gate, the static dashboard and `/webui/api` routes | `rust/crates/sangkar-cli/src/webui/server.rs` lib tests; the loopback double in `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the daemon's pid lock, start, stop, status against real processes | `rust/crates/sangkar-daemon/tests/lifecycle.rs` |
 | one reconcile pass: missing, unwatched, retuned, forgotten | `rust/crates/sangkar-daemon/src/reconcile.rs`; the registry walk end to end in `rust/crates/sangkar-daemon/tests/integration.rs` |

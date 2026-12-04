@@ -179,6 +179,51 @@ test('tree: file and symbol panes stay equal with independent scrolling', async 
   }
 });
 
+test('workspace: fixed desktop panels leave the full center body for the project canvas', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  await expect(overview.getByRole('application', { name: 'Project graph canvas' })).toBeVisible();
+  await expect(overview.getByLabel('Graph status')).toContainText('Coverage:');
+  await expect(overview.getByRole('list', { name: 'Node types' })).toBeVisible();
+
+  await page.locator('button[aria-label="src/main.rs"]').click();
+  await page.locator(`button[title="${MAIN_QN}"]`).click();
+  await expect(page.getByRole('button', { name: 'Analyze file impact' })).toBeInViewport();
+  await page.locator('#tool-select').selectOption('expand');
+
+  const layout = await page.evaluate(() => {
+    const measure = slot => {
+      const el = document.querySelector(`[data-slot="${slot}"]`);
+      const { x, y, width, height, bottom } = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return { x, y, width, height, bottom, overflow: style.overflowY, scroll: el.scrollHeight - el.clientHeight };
+    };
+    const body = document.querySelector('[data-slot="graph-body"]');
+    const style = getComputedStyle(body);
+    return {
+      documentHeight: document.documentElement.scrollHeight, viewportHeight: window.innerHeight,
+      workspace: measure('base-panel'), left: measure('left-panel'), center: measure('main-panel'), right: measure('right-panel'),
+      files: measure('file-explorer'), symbols: measure('symbols-explorer'), workbench: measure('tool-console'),
+      relationships: measure('node-relationships'), body: measure('graph-body'), canvas: measure('project-canvas'),
+      bodyInsets: [style.padding, style.margin, style.borderWidth],
+    };
+  });
+  const { workspace, left, center, right, files, symbols, workbench, relationships, body, canvas } = layout;
+  expect(layout.documentHeight).toBe(layout.viewportHeight);
+  expect(workspace.bottom).toBe(layout.viewportHeight);
+  for (const panel of [left, center, right]) expect(panel.height).toBe(workspace.height);
+  expect(left.width).toBeCloseTo(workspace.width * 0.2);
+  expect(center.width).toBeCloseTo(workspace.width * 0.6);
+  expect(right.width).toBeCloseTo(workspace.width * 0.2);
+  for (const pane of [files, symbols, workbench, relationships]) expect(pane.height).toBeCloseTo(workspace.height / 2);
+  expect(workbench.overflow).toBe('auto');
+  expect(workbench.scroll).toBeGreaterThan(0);
+  expect(relationships.overflow).toBe('clip');
+  expect(layout.bodyInsets).toEqual(['0px', '0px', '0px']);
+  expect([canvas.x, canvas.y, canvas.width, canvas.height]).toEqual([body.x, body.y, body.width, body.height]);
+});
+
 test('graph: project overview opens one-hop details by keyboard without hiding the overview', async ({ page, daemon }) => {
   const seen = observe(page);
   await openSangkar(page, daemon.origin, daemon.repos.a);
@@ -309,9 +354,10 @@ test('graph: a click on a node opens its file and marks the same symbol in the S
   await canvas.click({ position: { x: width - 24, y: height / 2 } });
 
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toBeVisible();
-  await expect(page.locator('.panel-explorer h3')).toHaveText('Symbols in src/main.rs');
-  await expect(page.locator('.panel-explorer button[title="src/main.rs::helper"]')).toHaveAttribute('aria-current', 'true');
-  await expect(page.locator('.panel-explorer button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
+  const symbols = page.getByRole('region', { name: 'Symbols in src/main.rs' });
+  await expect(symbols).toBeVisible();
+  await expect(symbols.locator('button[title="src/main.rs::helper"]')).toHaveAttribute('aria-current', 'true');
+  await expect(symbols.locator('button[title="src/main.rs::run"]')).not.toHaveAttribute('aria-current', 'true');
 });
 
 test('graph: a view whose symbols share no relation says why it has no lines', async ({ page, daemon }) => {
@@ -440,7 +486,8 @@ test('graph: one-hop relationships render, switch views, and navigate to a neigh
   await assertClean(seen);
 });
 
-test('graph cursors keep later relationships accessible', async ({ page, daemon }) => {
+test('graph row pages and cursors keep later relationships accessible without scrolling', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
   const cursors = [];
   await page.route('**/tools/trace', async route => {
     const { cursor } = route.request().postDataJSON();
@@ -451,7 +498,10 @@ test('graph cursors keep later relationships accessible', async ({ page, daemon 
     const answer = await upstream.json();
     const { envelope } = answer;
     const [first, ...remaining] = envelope.payload.in;
-    envelope.payload.in = cursor ? remaining : [first];
+    const items = [first.items[0], ...['local_second', 'local_third'].map(name => ({
+      ...first.items[0], qn: `src/main.rs::${name}`,
+    }))];
+    envelope.payload.in = cursor ? remaining : [{ ...first, items }];
     envelope.truncated = !cursor;
     envelope.next = cursor ? null : 'trace-page-2';
     await route.fulfill({ response: upstream, json: answer });
@@ -461,14 +511,18 @@ test('graph cursors keep later relationships accessible', async ({ page, daemon 
   await page.locator(`button[title="${MAIN_QN}"]`).click();
   await page.getByRole('button', { name: 'Structured List' }).click();
   const list = page.getByRole('list', { name: 'Relationships' });
-  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await expect(list.getByRole('listitem')).toHaveCount(2);
   const first = list.getByRole('button', { name: 'src/main.rs::run', exact: true });
-  await expect(first).toBeVisible();
+  await expect(first).toBeInViewport();
+  await page.getByRole('button', { name: 'Next rows' }).click();
+  await expect(list.getByRole('button', { name: 'src/main.rs::local_third', exact: true })).toBeInViewport();
+  await page.getByRole('button', { name: 'Previous rows' }).click();
+  await expect(first).toBeInViewport();
   await page.getByRole('button', { name: 'Next relationships' }).click();
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await expect(first).toHaveCount(0);
   await page.getByRole('button', { name: 'First page' }).click();
-  await expect(first).toBeVisible();
+  await expect(first).toBeInViewport();
   expect(cursors).toEqual([undefined, 'trace-page-2', undefined]);
 });
 
@@ -504,7 +558,7 @@ test('output toggles between the payload as JSON and as TOON without re-running 
   await runTool(page, 'search');
   await page.locator('#tool-field-query').fill('helper');
   await page.getByRole('button', { name: 'Run search', exact: true }).click();
-  const output = page.locator('pre.panel-json').last();
+  const output = page.locator('[data-slot="tool-console"] pre').last();
   await expect(output).toContainText(`{\n  "`);
   const json = await output.textContent();
 

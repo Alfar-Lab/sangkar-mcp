@@ -1,9 +1,9 @@
-import { Maximize, Minus, Plus } from 'lucide-preact';
+import { LockKeyhole, Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../lib/helper.ts';
 import {
   GRAPH_DEBOUNCE_MS, GRAPH_KINDS, GRAPH_MAX_ZOOM, GRAPH_VIEWPORT_LIMIT, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel,
-  graphSymbol, hitNode, hopSegments, isGraphNeighbors, isGraphStats, isGraphViewport, toScreen, viewRect, zoomAt,
+  graphSymbol, hitNode, hopSegments, isGraphNeighbors, isGraphStats, isGraphViewport, symbolName, toScreen, viewRect, zoomAt,
 } from '../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
@@ -326,10 +326,14 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
     notes.push('No relations among the symbols in view. Zoom out to reach their calls and containment.');
   }
 
+  if (viewport.nodes !== null && !nodes.length && !viewport.error) notes.push('No nodes in this view. Fit the graph or pan.');
+
   return (
     <>
       <canvas
-        ref={canvasRef} class="project-graph-canvas" width={Math.round(width * ratio)} height={Math.round(height * ratio)}
+        ref={canvasRef} data-slot="project-canvas"
+        class="absolute inset-0 block size-full cursor-grab touch-pinch-zoom active:cursor-grabbing focus-visible:-outline-offset-2"
+        width={Math.round(width * ratio)} height={Math.round(height * ratio)}
         role="application" aria-label="Project graph canvas" aria-describedby="project-graph-help" tabIndex={0}
         style={panning ? { cursor: 'grabbing' } : hover ? { cursor: 'pointer' } : undefined}
         onKeyDown={keydown}
@@ -371,7 +375,7 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
         onPointerLeave={() => setHover(false)}
         onLostPointerCapture={() => { drag.current = null; setPanning(false); }}
       />
-      <div class="project-graph-footer">
+      <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-panel/90 px-2 py-1 text-[11px] text-muted">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">
           {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : viewport.nodes === null ? 'Loading nodes…'
             : 'Drag to pan, scroll to zoom. Arrow keys move; Enter opens details.'}
@@ -379,19 +383,19 @@ function GraphCanvas({ project, generation, bounds, selected, selectionKey, onSe
           {focus && !active && focus.error ? ` · neighbours: ${focus.error}` : ''}
           {focus && !active && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
         </p>
-        <div class="flex shrink-0 gap-1">
+        <div class="pointer-events-auto flex shrink-0 gap-1">
           <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
           <button type="button" class="dashboard-control px-2" aria-label="Zoom in" disabled={view.zoom >= fit.zoom * GRAPH_MAX_ZOOM} onClick={() => zoomBy(ZOOM_STEP)}><Plus class="size-3.5" /></button>
           <button type="button" class="dashboard-control px-2" aria-label="Fit graph" onClick={() => setCamera(null)}><Maximize class="size-3.5" /></button>
         </div>
       </div>
-      {notes.length > 0 && <p role="status" class="text-xs text-muted">{notes.join(' ')}</p>}
-      {viewport.nodes !== null && !nodes.length && !viewport.error && <p role="status" class="text-xs text-muted">No nodes in this view. Fit the graph or pan.</p>}
+      {notes.length > 0 && <p role="status" class="pointer-events-none absolute inset-x-0 top-0 bg-panel/90 px-2 py-1 text-xs text-muted">{notes.join(' ')}</p>}
     </>
   );
 }
 
-export default function ProjectGraph({ project, selected, selectionKey, onSelect }) {
+export default function MainPanelComponent({ project, symbol, previous, selectionKey, onSelect, onClear, lockMessage, onDismissLock,
+  generation, complete, stale: staleIndex }) {
   const [state, setState] = useState(EMPTY);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -415,28 +419,55 @@ export default function ProjectGraph({ project, selected, selectionKey, onSelect
   // A generation change mid-load means the cached stats are stale. Stop and let the user retry rather than loop.
   const stale = () => setState({ status: 'error', message: 'Graph changed while loading. Retry to reload.' });
   return (
-    <section class="graph-canvas project-graph" aria-label="Project graph">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 class="text-sm font-semibold">Project graph</h3>
-        {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted">{state.nodes} nodes · {state.edges} edges</p>}
+    <section data-slot="main-panel" aria-labelledby="project-graph-title" class="flex min-h-0 min-w-0 flex-col">
+      <header class="grid shrink-0 gap-2 border-b border-border bg-panel px-3 py-2">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="project-graph-title" class="text-sm font-semibold">Project graph</h2>
+          {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted">{state.nodes} nodes · {state.edges} edges</p>}
+        </div>
+        {state.status === 'ready' && <>
+          <ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted" aria-label="Node types">
+            {COLORS.map(kind => (
+              <li key={kind} class="flex items-center gap-1.5">
+                <span aria-hidden="true" class="size-2 rounded-full" style={{ backgroundColor: 'var(--color-node-' + kind + ')' }} />{kind}
+              </li>
+            ))}
+          </ul>
+          <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports.</p>
+        </>}
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2 font-mono text-xs text-muted">
+            {previous && <><button type="button" class="max-w-[40%] truncate hover:text-accent" onClick={() => onSelect(previous)}>{symbolName(previous)}</button><span aria-hidden="true">›</span></>}
+            <span class="truncate rounded bg-accent-soft px-2 py-1 text-accent">{symbol ? symbolName(symbol) : 'Project overview'}</span>
+            {symbol && <button type="button" class="dashboard-tab shrink-0 px-2 text-xs" onClick={onClear}>Clear focus</button>}
+          </div>
+          {generation && <div class="flex min-w-0 flex-wrap gap-1 font-mono text-[11px]" role="group" aria-label="Graph status">
+            <span class="rounded border border-border bg-control px-2 py-1 text-muted wrap-anywhere">
+              Gen <span class="text-accent">{generation}</span>
+            </span>
+            {typeof complete === 'boolean' && <span class={'rounded border border-border px-2 py-1 ' + (complete ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning')}>
+              Coverage: {complete ? 'complete' : 'partial'}
+            </span>}
+            {staleIndex && <span class="rounded border border-border bg-warning-soft px-2 py-1 text-warning">Stale index</span>}
+          </div>}
+        </div>
+        {lockMessage && <div class="flex items-center gap-2 rounded-lg border border-danger bg-danger-soft p-2 text-sm text-danger" role="alert">
+          <LockKeyhole aria-hidden="true" class="size-4 shrink-0" />
+          <div class="min-w-0 flex-1 wrap-anywhere"><strong>Index locked</strong><p>{lockMessage}</p></div>
+          <button type="button" class="dashboard-control px-2 text-xs" onClick={onDismissLock}>Dismiss</button>
+        </div>}
+      </header>
+      <div data-slot="graph-body" class="relative min-h-[clamp(16rem,56dvh,46rem)] min-w-0 flex-1 bg-panel bg-[radial-gradient(var(--color-grid-dot)_1px,transparent_1px)] bg-size-[18px_18px] lg:min-h-0">
+        {state.status === 'loading' && <p role="status" class="p-3 text-sm text-muted">Loading project graph…</p>}
+        {state.status === 'missing' && <p role="status" class="p-3 text-sm text-muted">No published index for this project.</p>}
+        {state.status === 'error' && <div role="alert" class="grid gap-2 p-3 text-sm text-danger">
+          <p>Could not load project graph: {state.message}</p>
+          <button type="button" class="dashboard-control w-fit px-3 text-foreground" onClick={reload}>Retry graph</button>
+        </div>}
+        {state.status === 'empty' && <p role="status" class="p-3 text-sm text-muted">No nodes in the published graph.</p>}
+        {state.status === 'ready' && <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
+          selected={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} />}
       </div>
-      {state.status === 'loading' && <p role="status" class="text-sm text-muted">Loading project graph…</p>}
-      {state.status === 'missing' && <p role="status" class="text-sm text-muted">No published index for this project.</p>}
-      {state.status === 'error' && <div role="alert" class="grid gap-2 text-sm text-danger">
-        <p>Could not load project graph: {state.message}</p>
-        <button type="button" class="dashboard-control w-fit px-3 text-foreground" onClick={reload}>Retry graph</button>
-      </div>}
-      {state.status === 'empty' && <p role="status" class="text-sm text-muted">No nodes in the published graph.</p>}
-      {state.status === 'ready' && <>
-        <ul class="project-graph-legend" aria-label="Node types">
-          {COLORS.map(kind => (
-            <li key={kind} style={{ '--node-color': `var(--color-node-${kind})` }}><i aria-hidden="true" />{kind}</li>
-          ))}
-        </ul>
-        <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports.</p>
-        <GraphCanvas key={state.generation} project={project} generation={state.generation} bounds={state.bounds}
-          selected={selected} selectionKey={selectionKey} onSelect={onSelect} onStale={stale} />
-      </>}
     </section>
   );
 }

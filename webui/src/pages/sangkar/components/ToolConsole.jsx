@@ -9,13 +9,22 @@ import {
   payloadText,
   replayArguments,
 } from '../helper.ts';
-import './panels.css';
+
+const LABEL = 'text-[13px] font-semibold text-foreground';
+const MUTED = 'text-[13px] text-muted';
+const META = 'font-mono text-[11px] text-subtle wrap-anywhere';
+const SELECT = 'dashboard-control w-full px-2';
+const FIELDS = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-3 gap-y-2.5';
+const ALERT = 'grid gap-1.5 rounded-md border p-2.5 text-[13px]';
+const DANGER = 'border-danger bg-danger-soft text-danger';
+const WARNING = 'border-warning bg-warning-soft text-warning';
+const JSON_BLOCK = 'm-0 max-h-[22rem] overflow-auto whitespace-pre rounded-md border border-border bg-control p-2.5 font-mono text-[0.75rem] leading-[1.45]';
 
 function transportError(error) {
   return { message: error.message, status: error.status, code: error.code };
 }
 
-export default function ToolConsole({ project, onIndexed, onIndexLock, requestedTool }) {
+export default function ToolWorkbenchComponent({ project, onIndexed, onIndexLock, requestedTool }) {
   const projectId = project?.id ?? null;
   const [catalog, setCatalog] = useState({ tools: [], loading: true, error: '' });
   const [toolName, setToolName] = useState('');
@@ -126,20 +135,24 @@ export default function ToolConsole({ project, onIndexed, onIndexLock, requested
     : null;
 
   return (
-    <section aria-labelledby="tool-console-title" class="panel min-h-0">
-      <div class="panel-head">
-        <h2 id="tool-console-title" class="panel-title">MCP Tool Workbench</h2>
-        {tool && <p class="panel-meta">{catalog.tools.length} tools</p>}
+    <section
+      aria-labelledby="tool-console-title"
+      data-slot="tool-console"
+      class="grid h-full min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain rounded-lg border border-border bg-panel p-3.5 text-foreground"
+    >
+      <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        <h2 id="tool-console-title" class="text-[0.9375rem] font-semibold text-foreground">MCP Tool Workbench</h2>
+        {tool && <p class={META}>{catalog.tools.length} tools</p>}
       </div>
-      {catalog.error && <p role="alert" class="panel-alert panel-alert-danger">Could not load tools: {catalog.error}</p>}
-      {catalog.loading && <p role="status" class="panel-muted">Loading tools…</p>}
+      {catalog.error && <p role="alert" class={`${ALERT} ${DANGER}`}>Could not load tools: {catalog.error}</p>}
+      {catalog.loading && <p role="status" class={MUTED}>Loading tools…</p>}
       {tool && (
         <form class="grid gap-3" noValidate onSubmit={onSubmit}>
           <div class="grid gap-1">
-            <label for="tool-select" class="panel-label">Tool</label>
+            <label for="tool-select" class={LABEL}>Tool</label>
             <select
               id="tool-select"
-              class="dashboard-control panel-select"
+              class={SELECT}
               value={tool.name}
               disabled={busy}
               onChange={event => chooseTool(event.currentTarget.value)}
@@ -150,19 +163,19 @@ export default function ToolConsole({ project, onIndexed, onIndexLock, requested
                 </optgroup>
               ))}
             </select>
-            <p class="panel-muted">{tool.description}</p>
+            <p class={MUTED}>{tool.description}</p>
           </div>
-          {primaryFields.length > 0 && <div class="panel-fields">{primaryFields.map(renderField)}</div>}
+          {primaryFields.length > 0 && <div class={FIELDS}>{primaryFields.map(renderField)}</div>}
           {advancedFields.length > 0 && (
             <details key={tool.name} open={advancedFields.some(field => errors[field.name]) || undefined}>
               <summary class="cursor-pointer text-xs text-muted">Advanced arguments</summary>
-              <div class="panel-fields mt-2">{advancedFields.map(renderField)}</div>
+              <div class={`${FIELDS} mt-2`}>{advancedFields.map(renderField)}</div>
             </details>
           )}
-          {!project && <p class="panel-muted">Select a project to run tools.</p>}
+          {!project && <p class={MUTED}>Select a project to run tools.</p>}
           {confirmArgs ? (
-            <div role="alert" class="panel-alert panel-alert-warning">
-              <p>Index this registered project? Root: <span class="panel-meta">{project.root}</span></p>
+            <div role="alert" class={`${ALERT} ${WARNING}`}>
+              <p>Index this registered project? Root: <span class={META}>{project.root}</span></p>
               <p>Indexing never registers or changes the repository registry.</p>
               <div class="flex flex-wrap gap-2">
                 <button type="button" class="dashboard-control px-3" onClick={() => send('index', confirmArgs)}>
@@ -174,7 +187,11 @@ export default function ToolConsole({ project, onIndexed, onIndexLock, requested
               </div>
             </div>
           ) : (
-            <button type="submit" class="panel-run" disabled={!project || busy}>
+            <button
+              type="submit"
+              class="min-h-9 rounded-md border border-accent-border bg-accent-solid px-4 text-[0.875rem] font-semibold text-on-accent hover:brightness-[1.08] disabled:cursor-wait disabled:opacity-60"
+              disabled={!project || busy}
+            >
               {busy ? 'Running…' : `Run ${tool.name}`}
             </button>
           )}
@@ -210,8 +227,8 @@ function Field({ field, value, error, disabled, onChange }) {
   const shared = { id, disabled, 'aria-invalid': error ? 'true' : undefined, 'aria-describedby': describedBy };
   const messages = (
     <>
-      {hint && <p id={hintId} class="panel-muted text-[11px]">{hint}</p>}
-      {error && <p id={errorId} class="panel-alert panel-alert-danger text-[11px]">{error}</p>}
+      {hint && <p id={hintId} class={MUTED}>{hint}</p>}
+      {error && <p id={errorId} class={`${ALERT} ${DANGER}`}>{error}</p>}
     </>
   );
 
@@ -230,7 +247,7 @@ function Field({ field, value, error, disabled, onChange }) {
   if (field.kind === 'enum-list') {
     return (
       <fieldset class="grid content-start gap-1" aria-describedby={describedBy} aria-invalid={shared['aria-invalid']} disabled={disabled}>
-        <legend class="panel-label">{name}</legend>
+        <legend class={LABEL}>{name}</legend>
         {field.options.map(option => (
           <label key={option} class="flex items-center gap-2 text-[13px]">
             <input
@@ -249,12 +266,12 @@ function Field({ field, value, error, disabled, onChange }) {
     );
   }
 
-  const label = <label for={id} class="panel-label">{name}</label>;
+  const label = <label for={id} class={LABEL}>{name}</label>;
   if (field.kind === 'enum') {
     return (
       <div class="grid content-start gap-1">
         {label}
-        <select {...shared} class="dashboard-control panel-select" value={value} onChange={event => onChange(event.currentTarget.value)}>
+        <select {...shared} class={SELECT} value={value} onChange={event => onChange(event.currentTarget.value)}>
           {!field.required && <option value="">Default</option>}
           {field.options.map(option => <option key={option} value={option}>{option}</option>)}
         </select>
@@ -269,7 +286,7 @@ function Field({ field, value, error, disabled, onChange }) {
       {label}
       <input
         {...shared}
-        class="dashboard-control panel-select"
+        class={SELECT}
         type={isNumber ? 'number' : 'text'}
         inputMode={isNumber ? 'numeric' : undefined}
         step={isNumber ? 1 : undefined}
@@ -285,12 +302,12 @@ function Field({ field, value, error, disabled, onChange }) {
 
 function Outcome({ run, format, onFormat, replay, canContinue, onContinue }) {
   if (run.status === 'pending') {
-    return <p role="status" class="panel-muted">Running {run.tool}…</p>;
+    return <p role="status" class={MUTED}>Running {run.tool}…</p>;
   }
   if (run.status === 'transport') {
     const { message, status, code } = run.error;
     return (
-      <div role="alert" class="panel-alert panel-alert-danger">
+      <div role="alert" class={`${ALERT} ${DANGER}`}>
         <p class="font-semibold">Request failed{status ? ` (HTTP ${status}${code ? `, ${code}` : ''})` : ''}</p>
         <p>{message}</p>
       </div>
@@ -301,42 +318,42 @@ function Outcome({ run, format, onFormat, replay, canContinue, onContinue }) {
   const { error } = envelope;
   const text = format === 'toon' ? run.toon : payloadText(envelope.payload);
   return (
-    <div class="panel-section grid content-start gap-2 text-[13px]">
-      <p class="panel-muted">
+    <div class="grid content-start gap-2 border-t border-border pt-3 text-[13px]">
+      <p class={MUTED}>
         <span class="font-semibold text-foreground">Status:</span> <code class="font-mono text-foreground">{envelope.status}</code>
         {envelope.read_status && (
-          <> · {envelope.read_status.stale ? 'stale' : 'fresh'} · generation <code class="panel-meta">{envelope.read_status.generation}</code></>
+          <> · {envelope.read_status.stale ? 'stale' : 'fresh'} · generation <code class={META}>{envelope.read_status.generation}</code></>
         )}
         {envelope.coverage && <> · coverage {envelope.coverage.complete ? 'complete' : 'partial'}</>}
         {envelope.truncated && <> · truncated ({envelope.truncation_reason ?? 'unknown'})</>}
       </p>
       <p>{envelope.summary}</p>
       {error && (
-        <div role="alert" class="panel-alert panel-alert-danger">
+        <div role="alert" class={`${ALERT} ${DANGER}`}>
           <p class="font-semibold">{error.code}: {error.message}</p>
           {error.hint && <p>Hint: {error.hint}</p>}
           {error.retry_after_ms !== undefined && <p>Retry after {error.retry_after_ms} ms (not retried automatically).</p>}
         </div>
       )}
-      {envelope.next_tools?.length > 0 && <p class="panel-muted">Next tools: {envelope.next_tools.join(', ')}</p>}
+      {envelope.next_tools?.length > 0 && <p class={MUTED}>Next tools: {envelope.next_tools.join(', ')}</p>}
       {envelope.next && (
         <div class="grid gap-2">
-          <p>Next cursor: <code class="panel-meta">{envelope.next}</code></p>
+          <p>Next cursor: <code class={META}>{envelope.next}</code></p>
           <p>Original arguments:</p>
-          <pre class="panel-json">{payloadText(run.args)}</pre>
+          <pre class={JSON_BLOCK}>{payloadText(run.args)}</pre>
           <button type="button" class="dashboard-control w-fit px-3" disabled={!canContinue || !replay} onClick={onContinue}>
             Continue with cursor
           </button>
         </div>
       )}
       <div class="flex items-center justify-between gap-2">
-        <p class="panel-label">Output</p>
-        <div class="panel-segment" role="group" aria-label="Output format">
-          <button type="button" aria-pressed={format === 'json'} onClick={() => onFormat('json')}>JSON</button>
-          <button type="button" aria-pressed={format === 'toon'} onClick={() => onFormat('toon')}>TOON</button>
+        <p class={LABEL}>Output</p>
+        <div class="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label="Output format">
+          <button type="button" class="bg-control px-2 py-0.5 text-[0.75rem] text-muted aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-accent" aria-pressed={format === 'json'} onClick={() => onFormat('json')}>JSON</button>
+          <button type="button" class="bg-control px-2 py-0.5 text-[0.75rem] text-muted aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-accent" aria-pressed={format === 'toon'} onClick={() => onFormat('toon')}>TOON</button>
         </div>
       </div>
-      <pre class="panel-json">{text}</pre>
+      <pre class={JSON_BLOCK}>{text}</pre>
     </div>
   );
 }
