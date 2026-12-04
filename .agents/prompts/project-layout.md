@@ -148,10 +148,11 @@ webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
                                     exports the edge filter — `EDGE_FAMILIES`, `edgeFamily`,
                                     `GRAPH_PRESETS`, `presetId` and `subgraph()` — and `isGraphProjection`
   layout.ts                        Sangkar only: deterministic Barnes-Hut weighted layout (containment 1.0,
-                                    inheritance 0.6, calls 0.4, imports 0.15), warm-started from the published
-                                    coordinates; components are laid out separately and shelf-packed, then up to
-                                    eight collision sweeps keep node centres apart; normalized into 0..10000;
-                                    pure, so Node tests it directly
+                                    inheritance 0.6, calls 0.4, imports 0.15, and 2.5× on a same-file or
+                                    same-directory edge), warm-started from the published coordinates;
+                                    components are laid out separately and spiral-packed as padded bounding
+                                    circles, then up to four collision sweeps keep node centres apart;
+                                    normalized into 0..10000; pure, so Node tests it directly
   graph-layout.worker.ts           Sangkar only: the module worker around `layout.ts` — one request of
                                     `{ requestId, nodes, edges }`, one answer of positions plus bounds or an error
 webui/e2e/                          Playwright suite (`dashboard.spec.js`, `password.spec.js`, `fixtures.js`):

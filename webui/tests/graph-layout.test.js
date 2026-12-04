@@ -29,6 +29,26 @@ const boxOf = (result, indices) => {
 
 const within = box => box.minX >= 0 && box.maxX <= LAYOUT_SPACE && box.minY >= 0 && box.maxY <= LAYOUT_SPACE;
 
+// Bounding circle around one component's points in the laid-out frame: bounding-box centre and the
+// farthest member, which is what the spiral packer separates.
+const circleOf = (result, indices) => {
+  const box = boxOf(result, indices);
+  const cx = (box.minX + box.maxX) / 2;
+  const cy = (box.minY + box.maxY) / 2;
+  let radius = 0;
+  for (const index of indices) {
+    const { x, y } = point(result, index);
+    radius = Math.max(radius, Math.hypot(x - cx, y - cy));
+  }
+  return { cx, cy, radius };
+};
+
+const circleGap = (result, a, b) => {
+  const first = circleOf(result, a);
+  const second = circleOf(result, b);
+  return Math.hypot(first.cx - second.cx, first.cy - second.cy) / (first.radius + second.radius);
+};
+
 const minimumDistance = result => {
   const size = result.positions.length / 2;
   let best = Infinity;
@@ -114,13 +134,11 @@ describe('graph layout warm start', () => {
     const intra = meanDistance([[0, 1], [1, 2], [0, 2], [3, 4], [4, 5], [3, 5]]);
     const inter = meanDistance([[0, 3], [0, 4], [0, 5], [1, 3], [1, 4], [1, 5], [2, 3], [2, 4], [2, 5]]);
     assert.ok(intra < inter, `intra ${intra} inter ${inter}`);
-    // The published orientation survives as the pack order: each cluster keeps its own box and the
-    // first one keeps the low box, so the two groups can never interleave. (The old assertion compared
-    // raw coordinates, which only held while one global frame arranged every component.)
-    const first = boxOf(result, [0, 1, 2]);
-    const second = boxOf(result, [3, 4, 5]);
-    assert.ok(first.maxX < second.minX || first.maxY < second.minY, `boxes overlap ${JSON.stringify([first, second])}`);
-    assert.ok(first.minY < second.minY || (first.minY === second.minY && first.minX < second.minX));
+    // The pack order follows the circle radius and then the smallest node index, so the published
+    // reading order no longer survives (shelf packing kept it by laying the boxes out left to right).
+    // What must survive is separation: the two component circles stay clear of each other.
+    assert.ok(circleGap(result, [0, 1, 2], [3, 4, 5]) >= 1.15,
+      `component circles touch: ${circleGap(result, [0, 1, 2], [3, 4, 5])}`);
   });
 
   it('re-frames a corner subgraph into the full world', () => {
@@ -174,8 +192,8 @@ describe('graph layout components', () => {
     const first = boxOf(result, [0, 1, 2]);
     const second = boxOf(result, [3, 4, 5]);
     for (const box of [first, second]) assert.ok(within(box), `box outside the frame ${JSON.stringify(box)}`);
-    // Shelf packing keeps the boxes apart on the axis it laid them out on; the gap between them stays
-    // positive, so two disconnected cliques cannot bleed into each other.
+    // Two component circles keep a positive gap on at least one axis, so two disconnected cliques
+    // cannot bleed into each other.
     const gapOnX = Math.max(first.minX - second.maxX, second.minX - first.maxX);
     const gapOnY = Math.max(first.minY - second.maxY, second.minY - first.maxY);
     assert.ok(Math.max(gapOnX, gapOnY) > 0, `boxes intersect: ${JSON.stringify([first, second])}`);
@@ -216,6 +234,87 @@ describe('graph layout components', () => {
     assert.ok(nearest <= 0.15 * LAYOUT_SPACE, `nearest node ${nearest} from the centre`);
     const span = Math.max(result.bounds.max_x - result.bounds.min_x, result.bounds.max_y - result.bounds.min_y);
     assert.equal(span, LAYOUT_SPACE);
+    for (const value of result.positions) assert.ok(Number.isFinite(value) && value >= 0 && value <= LAYOUT_SPACE);
+  });
+
+  it('packs eleven disconnected clusters as clear circles instead of shelf rows', () => {
+    // Eleven four-node clusters warmed on a ring: the shape one global repulsion turned into a hollow
+    // circle. Every pair of final bounding circles must stay apart, and the centres must spread in both
+    // dimensions, because shelf packing collapsed this same input into a handful of rows - the uniform
+    // tile look the spiral replaces.
+    const shape = [[-120, -70], [130, -90], [10, 160], [170, 60]];
+    const clusters = 11;
+    const nodes = [];
+    const edges = [];
+    for (let c = 0; c < clusters; c += 1) {
+      const angle = (c / clusters) * Math.PI * 2;
+      const centreX = LAYOUT_SPACE / 2 + 1200 * Math.cos(angle);
+      const centreY = LAYOUT_SPACE / 2 + 1200 * Math.sin(angle);
+      for (let k = 0; k < 4; k += 1) nodes.push(node(`c${c}n${k}`, centreX + shape[k][0], centreY + shape[k][1]));
+      edges.push(
+        edge(`c${c}n0`, `c${c}n1`, 'contains'),
+        edge(`c${c}n1`, `c${c}n2`, 'contains'),
+        edge(`c${c}n2`, `c${c}n3`, 'contains'),
+        edge(`c${c}n0`, `c${c}n3`, 'contains'),
+      );
+    }
+    const result = computeLayout(nodes, edges);
+    assert.equal(result.components, clusters);
+    assert.equal(result.packed, true);
+    const members = c => [4 * c, 4 * c + 1, 4 * c + 2, 4 * c + 3];
+    const circles = Array.from({ length: clusters }, (_, c) => circleOf(result, members(c)));
+    for (let i = 0; i < circles.length; i += 1) {
+      for (let j = i + 1; j < circles.length; j += 1) {
+        const centreDistance = Math.hypot(circles[i].cx - circles[j].cx, circles[i].cy - circles[j].cy);
+        const needed = 1.15 * (circles[i].radius + circles[j].radius);
+        // 1.15 rather than the packer's 1.25: normalisation scales every coordinate uniformly, so the
+        // ratio holds, and the light relaxation afterwards must not close it further than this.
+        assert.ok(centreDistance >= needed,
+          `circles ${i} and ${j} touch: ${centreDistance} for ${needed}`);
+      }
+    }
+    const span = Math.max(result.bounds.max_x - result.bounds.min_x, result.bounds.max_y - result.bounds.min_y);
+    const rows = new Set(circles.map(circle => Math.floor(circle.cy / (0.01 * span))));
+    assert.ok(rows.size >= 0.6 * clusters,
+      `only ${rows.size} distinct rows of ${clusters}: the pack fell back to shelf rows`);
+    for (const value of result.positions) assert.ok(Number.isFinite(value) && value >= 0 && value <= LAYOUT_SPACE);
+  });
+
+  it('fills the pack instead of ringing the rim when component sizes differ', () => {
+    // Twenty-one clusters, 80 nodes down to 2, warmed on a ring. A largest-first rim placement leaves
+    // the middle empty: measured here its median centre distance from the biggest island is 0.89 of the
+    // pack radius. Restarting the spiral at the origin for each island fills the gaps and brings the
+    // median to 0.70, so the pack reads as a disc rather than a rim around a hole.
+    const sizes = [80, 60, 50, 40, 35, 30, 25, 20, 18, 16, 14, 12, 10, 9, 8, 7, 6, 5, 4, 3, 2];
+    const nodes = [];
+    const edges = [];
+    const membersOf = [];
+    let next = 0;
+    for (let c = 0; c < sizes.length; c += 1) {
+      const angle = (c / sizes.length) * Math.PI * 2;
+      const centreX = LAYOUT_SPACE / 2 + 2500 * Math.cos(angle);
+      const centreY = LAYOUT_SPACE / 2 + 2500 * Math.sin(angle);
+      const members = [];
+      for (let k = 0; k < sizes[c]; k += 1) {
+        const a = (k / sizes[c]) * Math.PI * 2;
+        members.push(next);
+        nodes.push(node(`c${c}n${k}`, centreX + 60 * Math.cos(a), centreY + 60 * Math.sin(a)));
+        next += 1;
+      }
+      for (let k = 1; k < members.length; k += 1) edges.push(edge(`c${c}n0`, `c${c}n${k}`, 'contains'));
+      membersOf.push(members);
+    }
+    const result = computeLayout(nodes, edges);
+    assert.equal(result.components, sizes.length);
+    assert.equal(result.packed, true);
+    const circles = membersOf.map(members => circleOf(result, members));
+    // The largest island is placed first and seeds the pack, so distances are measured from its centre.
+    const origin = circles[0];
+    const distances = circles.map(circle => Math.hypot(circle.cx - origin.cx, circle.cy - origin.cy));
+    const span = Math.max(...distances);
+    const normalized = distances.map(distance => distance / span).sort((a, b) => a - b);
+    const median = normalized[Math.floor(normalized.length / 2)];
+    assert.ok(median <= 0.8, `median centre distance ${median} of the pack radius: the middle is empty`);
     for (const value of result.positions) assert.ok(Number.isFinite(value) && value >= 0 && value <= LAYOUT_SPACE);
   });
 
@@ -265,6 +364,46 @@ describe('graph layout springs', () => {
     assert.equal(result.warm_started, true);
     assert.ok(distance(result, 0, 1) < distance(result, 0, 3));
     assert.ok(distance(result, 3, 4) < distance(result, 3, 0));
+  });
+
+  it('pulls a same-file pair harder than an equally weighted pair across directories', () => {
+    // Four nodes, two equally weighted `calls` springs: `m0`/`m1` share a file, `d0`/`d1` live in
+    // different directories. The only difference between the runs is the `path` field, so any distance
+    // change is the module boost (MODULE_PULL) and not the topology or the warm start.
+    const nodes = [
+      { id: 'm0', x: 4000, y: 4200, path: 'src/core/alpha.ts' },
+      { id: 'm1', x: 4600, y: 4400, path: 'src/core/alpha.ts' },
+      { id: 'd0', x: 5400, y: 4600, path: 'src/left/one.ts' },
+      { id: 'd1', x: 6000, y: 4800, path: 'src/right/two.ts' },
+    ];
+    const edges = [
+      edge('m0', 'm1', 'calls', 4), edge('d0', 'd1', 'calls', 4), edge('m0', 'd0', 'calls', 4),
+    ];
+    const sameFile = computeLayout(nodes, edges, { iterations: 60 });
+    // The parent-directory half of the rule: two files of one directory layer like one file does.
+    const sameDirectory = computeLayout(nodes.map((entry, i) => (
+      i < 2 ? { ...entry, path: `src/core/${i}.ts` } : entry
+    )), edges, { iterations: 60 });
+    // Control: every node in its own directory, so no edge is boosted and the two springs are equal.
+    const spread = computeLayout(nodes.map((entry, i) => ({ ...entry, path: `p${i}/f${i}.ts` })), edges,
+      { iterations: 60 });
+    // `file` is the projection's fallback for the path: dropping `path` for `file` must change nothing.
+    const byFile = computeLayout(nodes.map(({ path, ...entry }) => ({ ...entry, file: path })), edges,
+      { iterations: 60 });
+
+    const modulePair = distance(sameFile, 0, 1);
+    const crossPair = distance(sameFile, 2, 3);
+    assert.ok(modulePair < crossPair, `same file ${modulePair} cross-module ${crossPair}`);
+    // The boost is what closes the module pair: unboosted, the same two pairs stay within a few percent
+    // of each other, so the layering (a module spring stronger than the same kind across modules) is
+    // what separates them, not the graph shape.
+    assert.ok(Math.abs(distance(spread, 0, 1) - distance(spread, 2, 3)) < 0.1 * distance(spread, 2, 3));
+    assert.ok(modulePair < 0.8 * distance(spread, 0, 1), `module ${modulePair} control ${distance(spread, 0, 1)}`);
+    assert.deepEqual(sameDirectory.positions, sameFile.positions);
+    assert.deepEqual(byFile.positions, sameFile.positions);
+    // An endpoint the projection never attributed is not boosted: two pathless pairs stay the control.
+    const pathless = computeLayout(nodes.map(({ path, ...entry }) => entry), edges, { iterations: 60 });
+    assert.deepEqual(pathless.positions, spread.positions);
   });
 
   it('clamps an explicit iteration budget to 1..500 and defaults by node count', () => {
@@ -342,13 +481,16 @@ describe('graph layout degenerate input', () => {
 
 describe('graph layout overlap', () => {
   it('derives the minimum separation from the node footprint and the frame density', () => {
-    // 2 * 4 px radius * padding at the 900 px reference canvas, capped by the frame's density.
-    assert.equal(minimumSeparation(400), 160);
-    assert.equal(minimumSeparation(2000), 160);
+    // 2 * 4 px radius * 1.15 padding at the 900 px reference canvas: just over one node footprint,
+    // because the pass is a light stabilisation and not a packing grid.
+    const footprint = 2 * 4 * 1.15 * (LAYOUT_SPACE / 900);
+    assert.equal(footprint, 102.22222222222221);
+    assert.equal(minimumSeparation(400), footprint);
+    assert.equal(minimumSeparation(2000), footprint);
     assert.equal(minimumSeparation(15_000), (1.15 * LAYOUT_SPACE) / Math.sqrt(15_000));
-    assert.ok(minimumSeparation(15_000) < 160, 'the density cap must bite at 15 000 nodes');
-    assert.ok(Math.abs(minimumSeparation(400, 3.6) - 320) < 1e-9);
-    assert.equal(minimumSeparation(400, 0), 160, 'an unusable padding keeps the default');
+    assert.ok(minimumSeparation(15_000) < footprint, 'the density cap must bite at 15 000 nodes');
+    assert.ok(Math.abs(minimumSeparation(400, 3.6) - 2 * 4 * 3.6 * (LAYOUT_SPACE / 900)) < 1e-9);
+    assert.equal(minimumSeparation(400, 0), footprint, 'an unusable padding keeps the default');
     assert.equal(minimumSeparation(0), 0);
   });
 
@@ -367,9 +509,12 @@ describe('graph layout overlap', () => {
     const relaxed = computeLayout(nodes, edges);
     const free = computeLayout(nodes, edges, { preventOverlap: false });
     assert.equal(relaxed.components, 1);
-    assert.ok(minimumDistance(relaxed) >= 0.8 * separation,
+    // The pass is a light stabilisation, not a packing pass: four sweeps at the 1.15 padding reach 78
+    // of the 102 world-unit target on forty coincident bodies (measured), and demanding the full target
+    // is what needed the eight sweeps that spread the whole frame into a tile grid.
+    assert.ok(minimumDistance(relaxed) >= 0.75 * separation,
       `min distance ${minimumDistance(relaxed)} for separation ${separation}`);
-    assert.ok(minimumDistance(free) < 0.8 * separation,
+    assert.ok(minimumDistance(free) < 0.75 * separation,
       `without the pass the cluster stays dense: ${minimumDistance(free)}`);
     assert.notDeepEqual(relaxed.positions, free.positions);
     for (const value of relaxed.positions) assert.ok(Number.isFinite(value) && value >= 0 && value <= LAYOUT_SPACE);

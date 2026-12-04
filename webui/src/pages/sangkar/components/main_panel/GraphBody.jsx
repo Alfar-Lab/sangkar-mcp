@@ -2,14 +2,13 @@ import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import {
-  GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol, hitNode,
-  hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, toScreen, zoomAt,
+  GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
+  hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, toScreen, zoomAt,
 } from '../../helper.ts';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
 const ZOOM_STEP = 1.6;
 const MIN_ZOOM = 0.25; // Fraction of the fit zoom.
-const NODE_RADIUS = 4;
 const HIT_RADIUS = 8;
 const LABEL_LIMIT = 400;
 // The box a label claims under its circle, and the text baseline inside it. The padding belongs to the
@@ -222,6 +221,9 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
   const view = camera ?? fit ?? NO_VIEW;
   const { zoom, cx, cy } = view;
+  // Circles shrink with the number of nodes drawn and grow back as the camera zooms past the fit, so a
+  // dense frame keeps its edges and the whitespace between clusters visible.
+  const nodeSize = nodeRadius(nodes.length, view.zoom, fit?.zoom ?? view.zoom);
   const ordered = useMemo(() => [...nodes].sort(byPosition), [nodes]);
   const activeNode = ordered.find(node => node.id === activeId) ?? null;
   const focusNode = activeNode ?? focus?.node ?? null;
@@ -252,7 +254,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     pendingLayout.current = { requestId, active };
     thread.postMessage({
       requestId,
-      nodes: active.nodes.map(node => ({ id: node.id, x: node.x, y: node.y })),
+      nodes: active.nodes.map(node => ({ id: node.id, path: node.path, x: node.x, y: node.y })),
       edges: active.edges.map(edge => ({ source: edge.source, target: edge.target, kind: edge.kind, weight: edge.weight })),
     });
   }, [active]);
@@ -377,12 +379,12 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     for (const node of inView) {
       const { x, y } = screen.get(node.id);
       context.beginPath();
-      context.arc(x, y, NODE_RADIUS, 0, Math.PI * 2);
+      context.arc(x, y, nodeSize, 0, Math.PI * 2);
       context.fillStyle = palette.get(kindOf(node));
       context.fill();
       if (node.id === focus?.id || node.id === activeId || related.has(node.id)) {
         context.beginPath();
-        context.arc(x, y, NODE_RADIUS + 3, 0, Math.PI * 2);
+        context.arc(x, y, nodeSize + 3, 0, Math.PI * 2);
         context.strokeStyle = color(node.id === activeId ? 'foreground' : 'accent');
         context.lineWidth = 1.5;
         context.stroke();
@@ -432,7 +434,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
         context.fillText(text, x, y + LABEL_BASELINE);
       }
     }
-  }, [rendered, view, focus, activeId, forcedIds, hoverId, width, height, ratio]);
+  }, [rendered, view, nodeSize, focus, activeId, forcedIds, hoverId, width, height, ratio]);
 
   function zoomBy(factor) {
     if (!fit) return;

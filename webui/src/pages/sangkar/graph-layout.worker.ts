@@ -7,7 +7,9 @@ import { computeLayout } from './layout.ts';
 
 interface LayoutRequest {
   requestId: number;
-  nodes: { id: string; x?: number | null; y?: number | null }[];
+  // `path` is the node's graph-relative file: the layout boosts springs whose endpoints share a file
+  // or a parent directory, so a module's symbols stay one island.
+  nodes: { id: string; path?: string | null; file?: string | null; x?: number | null; y?: number | null }[];
   edges: { source: string; target: string; kind: string; weight: number }[];
 }
 

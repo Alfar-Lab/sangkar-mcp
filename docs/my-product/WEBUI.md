@@ -226,14 +226,20 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   re-extracts the subgraph client-side (`subgraph()` in `helper.ts`), paints it at once on the published
   coordinates, and posts only those nodes and edges to `pages/sangkar/graph-layout.worker.ts` — never an edge
   the filter dropped. The worker runs `pages/sangkar/layout.ts`, the weighted force layout (containment 1.0,
-  inheritance 0.6, calls 0.4, imports 0.15) warm-started from the published coordinates and normalized into the
-  same `0..10000` world, so a panned camera stays valid across filters. A subgraph with more than one connected
-  component lays each component out in its own frame and shelf-packs the component boxes (largest first, gap
-  `0.15 * sqrt(totalArea / components)`), so disconnected pieces fill the canvas instead of settling on a shared
-  radius; a single component keeps the one global pass. After normalization up to eight deterministic collision
-  sweeps keep node centres at least `minimumSeparation(n)` apart — one padded node footprint at a 900 px reference
-  canvas, capped by the frame's density (`1.15 * 10000 / sqrt(n)`) — and the result is translated or scaled back
-  inside the frame, so a dense cluster never draws a solid blob. The fit frames the nodes actually drawn,
+  inheritance 0.6, calls 0.4, imports 0.15, and 2.5× on any edge whose endpoints share a file or a parent
+  directory) warm-started from the published coordinates and normalized into the same `0..10000` world, so a
+  panned camera stays valid across filters. A subgraph with more than one connected component lays each
+  component out in its own frame, scales the frames into the world and spiral-packs their padded bounding
+  circles — each padded by `max(32, radius * 0.25)`, placed by cumulative area with the size ends
+  alternating, and for a small mixed pack by scanning the spiral from the centre so small islands fill the
+  gaps around the big ones — so disconnected pieces float as separate islands across the whole canvas with
+  visible whitespace instead of settling on a shared radius, a rectangular shelf, or a rim around an empty
+  middle; a single
+  component keeps the one global pass. After normalization up to four deterministic collision sweeps keep node
+  centres at least `minimumSeparation(n)` apart — one collision circle of `nodeRadius * 1.15` at a 900 px
+  reference canvas, capped by the frame's density (`1.15 * 10000 / sqrt(n)`) — a light stabilisation that leaves
+  the edge-driven cluster shapes intact, and the result is translated or scaled back inside the frame, so a
+  dense cluster never draws a solid blob. The fit frames the nodes actually drawn,
   so a filter that keeps one cluster fills the canvas; a manual pan or zoom is kept as it is. Only the latest
   request's answer is installed: a superseded reply is dropped, and the canvas keeps the active subgraph on
   its published coordinates with an "Updating layout…" status until the worker answers. The header counter is the active graph ("X nodes ·
@@ -243,7 +249,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   to see all N."; kept nodes with no selected relation say so instead of leaving a blank canvas.
   Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
-  — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Labels are
+  — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. Circles render at
+  4 px up to 400 nodes, shrink smoothly to 2 px at 1 000 or more so edges and inter-cluster whitespace stay
+  visible at the fit zoom, and grow back to 4 px by 4× the fit zoom. Labels are
   claimed greedily in `degree` order (then y, x, id), so a crowded view drops low-degree names instead of
   overprinting them; the hovered node, its one-hop neighbours, the keyboard-active node and the focused node with
   its neighbours are placed first and painted last over a panel patch, so the name the pointer is on is always

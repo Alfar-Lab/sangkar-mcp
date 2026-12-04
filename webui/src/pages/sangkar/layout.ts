@@ -3,15 +3,19 @@
 //
 // The force model is the server layout's (rust/crates/sangkar-index/src/layout.rs): Barnes-Hut
 // repulsion over a quadtree, springs proportional to `ln(1 + weight)` scaled by an edge-kind pull, and
-// a weak gravity. Published coordinates seed the run after a similarity transform into the server's
-// initial frame, so the filter keeps the spatial structure the server published; the result is always
-// normalized back into `0..LAYOUT_SPACE` so every filter lands in the world the camera understands.
+// a weak gravity. Endpoints in the same file or the same directory pull `MODULE_PULL` times harder, so
+// a module's symbols stay one island instead of dissolving into the global field. Published coordinates
+// seed the run after a similarity transform into the server's initial frame, so the filter keeps the
+// spatial structure the server published; the result is always normalized back into `0..LAYOUT_SPACE`
+// so every filter lands in the world the camera understands.
 //
 // A filtered subgraph is frequently disconnected. Components never attract each other, so letting one
 // global repulsion settle them only spreads them onto a shared radius: a hollow ring with an empty
-// middle. Each component therefore relaxes in its own frame and the frames are shelf-packed, and an
-// overlap pass afterwards keeps node centres at least one padded footprint apart so a tightly bound
-// cluster does not collapse into a blob under the renderer's fixed 4 px node radius.
+// middle. Each component therefore relaxes in its own frame, the frames are scaled into world units and
+// packed as padded bounding circles on an outward spiral — by cumulative padded area with the size ends
+// alternating, or, for a small mixed pack, by scanning that spiral from the centre so every gap is
+// filled — and a light four-sweep collision pass at `nodeRadius * 1.15` afterwards only stabilises the
+// worst overlaps: the clusters the simulation found survive instead of spreading into a uniform grid.
 
 export const LAYOUT_SPACE = 10_000;
 
@@ -37,19 +41,38 @@ const MIN_ITERATIONS = 1;
 const MAX_ITERATIONS = 500;
 const DEFAULT_MIN_ITERATIONS = 50;
 const DEFAULT_MAX_ITERATIONS = 80;
-// The renderer draws every node as a fixed 4 px circle over a canvas whose reference width is 900 px,
-// so a world gap below that footprint reads as one blob until the user zooms in.
+// The renderer draws a node as a circle up to 4 px across (helper.ts `nodeRadius` shrinks it with
+// density, never below 2 px) over a canvas whose reference width is 900 px, so a world gap below the
+// full footprint reads as one blob until the user zooms in.
 const NODE_RADIUS = 4;
 const REFERENCE_CANVAS = 900;
-const DEFAULT_OVERLAP_PADDING = 1.8;
-const MAX_RELAXATION_SWEEPS = 8;
+// Light stabilisation, not a packing pass: just over one footprint and four sweeps. A wider padding
+// with eight sweeps spreads every cluster into a uniform tile grid instead.
+const DEFAULT_OVERLAP_PADDING = 1.15;
+const MAX_RELAXATION_SWEEPS = 4;
 // Upper bound on grid cells along one axis for the overlap pass. Any cell size at or above the
 // separation still finds every near pair, so a pathologically fine separation only loses precision,
 // never correctness.
 const GRID_SIDE = 1024;
-// Packed rows aim for a square-ish block and keep this fraction of the mean box size between boxes.
-const SHELF_GAP_RATIO = 0.15;
-const SHELF_WIDTH_RATIO = 1.1;
+// Endpoints in the same file or the same directory pull this much harder than the same edge across
+// modules, so containment inside one file still beats a cross-module call.
+const MODULE_PULL = 2.5;
+// Gap between two packed component circles: a quarter of the radius, floored in world units so two
+// point-like components still land as two separate islands.
+const COMPONENT_GAP_RATIO = 0.25;
+const MIN_COMPONENT_GAP = 32;
+// The spiral gives each circle a little more area than its padded disc: the golden-angle layout is not a
+// perfect packing, and the spare room is the whitespace that keeps two islands distinct.
+const PACK_SPREAD = 1.3;
+// A circle padded wider than this many times the smallest one is collision-tested directly instead of
+// through the grid: its footprint would cover too many grid cells to register there cheaply.
+const PACK_LARGE_RATIO = 4;
+// Mixed-size packs up to this many components scan the spiral from the centre, so small islands fill
+// the gaps between the big ones. Beyond it the area target is used, keeping a 5 000-component pack
+// inside the worker's budget.
+const PACK_FILL_LIMIT = 512;
+// Numeric bucket keys pack `(col, row)` into one number while both stay inside this bound.
+const PACK_HASH_LIMIT = 1 << 20;
 // A component simulates far fewer bodies than the whole graph, so its budget does not need the global
 // one: 30 iterations for a small box, 80 at 15 000 nodes.
 const COMPONENT_MIN_ITERATIONS = 30;
@@ -418,11 +441,13 @@ function normalize(pos, bounds) {
 }
 
 /**
- * Centre distance the overlap pass enforces, in world units: one padded node footprint at the reference
- * canvas scale, capped by the density the frame can give every node. The cap sits just above the
- * hexagonal-packing limit (`sqrt(2/sqrt(3)) * LAYOUT_SPACE / sqrt(n)`), so a 15 000-node frame never asks
- * for a footprint the canvas cannot hold; where the cap binds, the eight sweeps stop near the frame's own
- * packing limit instead of expanding the whole layout.
+ * Centre distance the overlap pass enforces, in world units: a node footprint at `padding` (1.15 by
+ * default, so just over one circle) at the reference canvas scale, capped by the density the frame can
+ * give every node. This is a light final stabilisation, not a packing pass: it only nudges the pairs
+ * that would draw as one blob, so the edge-driven clusters the simulation found keep their shape. The
+ * cap sits just above the hexagonal-packing limit (`sqrt(2/sqrt(3)) * LAYOUT_SPACE / sqrt(n)`), so a
+ * 15 000-node frame never asks for a footprint the canvas cannot hold; where the cap binds, the four
+ * sweeps stop near the frame's own packing limit instead of expanding the whole layout.
  */
 export function minimumSeparation(nodeCount, padding = DEFAULT_OVERLAP_PADDING) {
   const pad = Number.isFinite(padding) && padding > 0 ? padding : DEFAULT_OVERLAP_PADDING;
@@ -477,7 +502,9 @@ function componentsOf(size, springA, springB, springCount) {
 // One component's own simulation frame: its warm positions centred on the origin with the longer axis
 // scaled to `2 * sqrt(m)`, the same similarity transform the global path applies to the whole frame, so
 // gravity and the temperature keep the magnitudes the server tuned them to. A frame with no extent
-// keeps the global path's fallback: the sunflower slot of each member.
+// keeps the global path's fallback: the sunflower slot of each member. The frame is always centred on its
+// own bounding box, even when it has no extent to scale (a one-node component), because the packer
+// places circles by their centre and an off-centre frame would drag its member away from its slot.
 function seedComponent(local, positions, ids, published) {
   const m = ids.length;
   for (let k = 0; k < m; k += 1) {
@@ -491,10 +518,10 @@ function seedComponent(local, positions, ids, published) {
     bounds = boundsOf(local);
     span = Math.max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
   }
-  if (!(span > 0) || !Number.isFinite(span)) return;
-  const scale = (2 * Math.sqrt(m)) / span;
   const centreX = (bounds.min_x + bounds.max_x) / 2;
   const centreY = (bounds.min_y + bounds.max_y) / 2;
+  if (!Number.isFinite(centreX) || !Number.isFinite(centreY)) return;
+  const scale = span > 0 && Number.isFinite(span) ? (2 * Math.sqrt(m)) / span : 1;
   for (let k = 0; k < m; k += 1) {
     local[2 * k] = (local[2 * k] - centreX) * scale;
     local[2 * k + 1] = (local[2 * k + 1] - centreY) * scale;
@@ -544,42 +571,162 @@ function runForceLoop(pos, springs, from, to, weight, iterations, t0) {
   }
 }
 
-// Deterministic shelf packing of the component boxes: larger boxes first (ties by the component's
-// smallest node index), rows as wide as the square root of the total box area, a gap between boxes. The
-// component geometry is only translated, never rescaled, so a cluster keeps the shape its own
-// simulation found and packing cannot put two clusters on top of each other.
-function packBoxes(boxes) {
-  const count = boxes.length;
-  let totalArea = 0;
-  for (const box of boxes) totalArea += box.area;
-  let targetWidth = Math.sqrt(totalArea) * SHELF_WIDTH_RATIO;
-  let gap = SHELF_GAP_RATIO * Math.sqrt(totalArea / count);
-  if (!(targetWidth > 0)) {
-    // Every component collapsed to a point: give each one a cell so the pack still separates them.
-    targetWidth = Math.sqrt(count);
-    gap = 1;
+// Bucket key for the packer's grid: `(col, row)` packed into one number, with a string fallback past
+// `PACK_HASH_LIMIT` cells (a cell is at least 64 world units, so that is 67 M units out from the
+// origin) so a pathological pack can never alias two distant cells onto one bucket.
+function packCellKey(col, row) {
+  const span = 2 * PACK_HASH_LIMIT;
+  if (col > -PACK_HASH_LIMIT && col < PACK_HASH_LIMIT
+    && row > -PACK_HASH_LIMIT && row < PACK_HASH_LIMIT) {
+    return (col + PACK_HASH_LIMIT) * span + (row + PACK_HASH_LIMIT);
   }
-  const order = boxes.slice().sort((a, b) => b.area - a.area || a.first - b.first);
-  let cursorX = 0;
-  let cursorY = 0;
-  let rowHeight = 0;
-  for (const box of order) {
-    const width = box.maxX - box.minX;
-    const height = box.maxY - box.minY;
-    if (cursorX > 0 && cursorX + width > targetWidth) {
-      cursorY += rowHeight + gap;
-      cursorX = 0;
-      rowHeight = 0;
+  return `${col}:${row}`;
+}
+
+// Deterministic spiral circle packing, in world units. Each component is a bounding circle (bounding-box
+// centre, farthest member) padded by its own gap. Two modes share one collision grid:
+//
+// - A homogeneous or dominant pack (every island about one size, or one island filling the middle) places
+//   the circles by cumulative padded area at golden-angle positions — the sunflower's `sqrt(k)` radius
+//   generalised to varying sizes — alternating the largest and the smallest so the small ones are not
+//   all pushed onto the rim. A taken target slides outward along its own ray.
+// - A mixed pack of at most `PACK_FILL_LIMIT` components places the largest first and restarts the spiral
+//   at the origin for each next one, so small islands fill the holes around the big ones instead of all
+//   landing on the rim.
+//
+// Both modes grow the pack as one disc rather than as shelf rows or a hollow ring, and neither can put two
+// padded circles on top of each other. A small circle is registered over every cell its padded disc
+// covers and a candidate only queries its own padded disc, because two overlapping discs share a point
+// inside both; a large circle is checked directly, so a huge component does not force a coarse grid on
+// thousands of small ones. Only a translation is stored per component: the frame keeps the shape its own
+// simulation found.
+function packCircles(components) {
+  const count = components.length;
+  if (count === 0) return;
+  const sorted = components.slice().sort((a, b) => b.radius - a.radius || a.first - b.first);
+  let minPadded = Infinity;
+  let maxPadded = 0;
+  let totalArea = 0;
+  for (const component of sorted) {
+    component.padded = component.radius + Math.max(MIN_COMPONENT_GAP, component.radius * COMPONENT_GAP_RATIO);
+    if (component.padded < minPadded) minPadded = component.padded;
+    if (component.padded > maxPadded) maxPadded = component.padded;
+    totalArea += Math.PI * component.padded * component.padded;
+  }
+  const homogeneous = maxPadded <= 1.5 * minPadded;
+  const dominant = Math.PI * maxPadded * maxPadded >= 0.5 * totalArea;
+  const fill = !homogeneous && !dominant && count <= PACK_FILL_LIMIT;
+  // The slot order: size order when the walk fills gaps (the largest seeds the pack), alternating the
+  // two ends when the area spiral places them.
+  const order = new Array(count);
+  if (fill) {
+    for (let k = 0; k < count; k += 1) order[k] = sorted[k];
+  } else {
+    for (let lo = 0, hi = count - 1, k = 0; lo <= hi; lo += 1, hi -= 1) {
+      order[k] = sorted[lo];
+      k += 1;
+      if (hi !== lo) {
+        order[k] = sorted[hi];
+        k += 1;
+      }
     }
-    const dx = cursorX - box.minX;
-    const dy = cursorY - box.minY;
-    const local = box.local;
-    for (let k = 0; k < local.length; k += 2) {
-      local[k] += dx;
-      local[k + 1] += dy;
+  }
+
+  const cell = Math.max(1, 2 * minPadded);
+  const largeLimit = PACK_LARGE_RATIO * minPadded;
+  const large = [];
+  const buckets = new Map();
+  const placedX = new Float64Array(count);
+  const placedY = new Float64Array(count);
+  const register = k => {
+    const p = order[k].padded;
+    const x = placedX[k];
+    const y = placedY[k];
+    if (p > largeLimit) {
+      large.push(k);
+      return;
     }
-    cursorX += width + gap;
-    if (height > rowHeight) rowHeight = height;
+    const c0 = Math.floor((x - p) / cell);
+    const c1 = Math.floor((x + p) / cell);
+    const r0 = Math.floor((y - p) / cell);
+    const r1 = Math.floor((y + p) / cell);
+    for (let r = r0; r <= r1; r += 1) {
+      for (let c = c0; c <= c1; c += 1) {
+        const key = packCellKey(c, r);
+        const bucket = buckets.get(key);
+        if (bucket === undefined) buckets.set(key, [k]);
+        else bucket.push(k);
+      }
+    }
+  };
+  const collides = (x, y, p) => {
+    for (let k = 0; k < large.length; k += 1) {
+      const j = large[k];
+      const dx = x - placedX[j];
+      const dy = y - placedY[j];
+      const limit = p + order[j].padded;
+      if (dx * dx + dy * dy < limit * limit) return true;
+    }
+    const c0 = Math.floor((x - p) / cell);
+    const c1 = Math.floor((x + p) / cell);
+    const r0 = Math.floor((y - p) / cell);
+    const r1 = Math.floor((y + p) / cell);
+    for (let r = r0; r <= r1; r += 1) {
+      for (let c = c0; c <= c1; c += 1) {
+        const bucket = buckets.get(packCellKey(c, r));
+        if (bucket === undefined) continue;
+        for (let k = 0; k < bucket.length; k += 1) {
+          const j = bucket[k];
+          const dx = x - placedX[j];
+          const dy = y - placedY[j];
+          const limit = p + order[j].padded;
+          if (dx * dx + dy * dy < limit * limit) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  let area = 0;
+  for (let k = 0; k < count; k += 1) {
+    const component = order[k];
+    let x = 0;
+    let y = 0;
+    if (fill) {
+      // The first free point nearest the origin along a fine golden-angle spiral: the spiral restarts
+      // for every circle, so a gap left by a big island is available to the next small one.
+      if (k > 0) {
+        const step = Math.max(1, 0.5 * component.padded);
+        for (let t = 1; ; t += 1) {
+          const rho = step * Math.sqrt(t);
+          const angle = t * GOLDEN_ANGLE;
+          x = rho * Math.cos(angle);
+          y = rho * Math.sin(angle);
+          if (!collides(x, y, component.padded)) break;
+        }
+      }
+    } else {
+      const own = Math.PI * component.padded * component.padded;
+      const target = k === 0 ? 0 : Math.sqrt(((area + 0.5 * own) * PACK_SPREAD) / Math.PI);
+      const angle = k * GOLDEN_ANGLE;
+      let radius = target;
+      x = radius * Math.cos(angle);
+      y = radius * Math.sin(angle);
+      if (k > 0) {
+        const nudge = Math.max(1, component.padded * 0.25);
+        while (collides(x, y, component.padded)) {
+          radius += nudge;
+          x = radius * Math.cos(angle);
+          y = radius * Math.sin(angle);
+        }
+      }
+      area += own;
+    }
+    placedX[k] = x;
+    placedY[k] = y;
+    component.offsetX = x - component.centreX;
+    component.offsetY = y - component.centreY;
+    register(k);
   }
 }
 
@@ -698,9 +845,10 @@ function fitFrame(pos, bounds) {
  * meaning. The result is always normalized into `0..LAYOUT_SPACE`, so every filter lands in the world
  * the camera and the fit already understand.
  *
- * A subgraph with more than one component lays each component out in its own frame and shelf-packs the
- * boxes, so disconnected pieces cannot settle onto a shared radius. Overlap relaxation then keeps
- * node centres apart in world units so the renderer's fixed node radius never draws a solid blob.
+ * A subgraph with more than one component lays each component out in its own frame, expresses the frames
+ * in world units and packs their bounding circles on an outward spiral, so disconnected pieces cannot
+ * settle onto a shared radius. A light overlap pass then keeps node centres roughly one node footprint
+ * apart, so a cluster the simulation packed tightly still reads as separate circles.
  */
 export function computeLayout(nodes, edges, options = {}) {
   const requested = options.iterations;
@@ -767,13 +915,29 @@ export function computeLayout(nodes, edges, options = {}) {
   const springTo = [];
   const springWeight = [];
   let maxRaw = 0;
+  // A same-module edge pulls `MODULE_PULL` times harder. `path` is the projection's field and `file`
+  // the fallback the tree fills in; an endpoint with neither is never boosted, so a graph the
+  // projection could not attribute keeps its plain spring model.
+  const pathOf = new Array(size);
+  const dirOf = new Array(size);
+  for (let i = 0; i < size; i += 1) {
+    const node = nodes[i];
+    const path = typeof node.path === 'string' && node.path !== ''
+      ? node.path
+      : typeof node.file === 'string' && node.file !== '' ? node.file : '';
+    pathOf[i] = path;
+    dirOf[i] = path === '' ? '' : path.slice(0, Math.max(0, path.lastIndexOf('/')));
+  }
   for (const edge of edges) {
     const from = index.get(String(edge.source));
     const to = index.get(String(edge.target));
     if (from === undefined || to === undefined || from === to) continue;
     const weight = edge.weight;
     if (!Number.isFinite(weight) || weight <= 0) continue;
-    const raw = pullOf(edge.kind) * Math.log1p(weight);
+    const fromPath = pathOf[from];
+    const toPath = pathOf[to];
+    const sameModule = fromPath !== '' && toPath !== '' && (fromPath === toPath || dirOf[from] === dirOf[to]);
+    const raw = pullOf(edge.kind) * Math.log1p(weight) * (sameModule ? MODULE_PULL : 1);
     if (raw <= 0) continue;
     springFrom.push(from);
     springTo.push(to);
@@ -810,7 +974,11 @@ export function computeLayout(nodes, edges, options = {}) {
     const compSprings = Array.from({ length: graph.count }, () => []);
     for (let s = 0; s < springs; s += 1) compSprings[graph.idOf[springA[s]]].push(s);
     const localOf = new Int32Array(size).fill(-1);
-    const boxes = new Array(graph.count);
+    // Every component frame is `2 * sqrt(m)` wide after `seedComponent`, so one divisor turns all of
+    // them into world units at once: the packer's gap then means the same thing in every filter, and
+    // a bigger component still keeps its sqrt(m) size.
+    const packScale = LAYOUT_SPACE / (2 * Math.sqrt(size));
+    const components = new Array(graph.count);
     used = 0;
     for (let c = 0; c < graph.count; c += 1) {
       const ids = graph.members[c];
@@ -837,24 +1005,28 @@ export function computeLayout(nodes, edges, options = {}) {
         for (let k = 0; k < m; k += 1) localOf[ids[k]] = -1;
         if (budget > used) used = budget;
       }
+      // World units after the force loop. The packer places a frame by its bounding-box centre and
+      // separates it by its farthest member, so nothing else has to move here.
+      for (let k = 0; k < 2 * m; k += 1) local[k] *= packScale;
       const bounds = boundsOf(local);
-      boxes[c] = {
-        ids,
-        local,
-        first: ids[0],
-        minX: bounds.min_x,
-        maxX: bounds.max_x,
-        minY: bounds.min_y,
-        maxY: bounds.max_y,
-        area: (bounds.max_x - bounds.min_x) * (bounds.max_y - bounds.min_y),
-      };
+      const centreX = (bounds.min_x + bounds.max_x) / 2;
+      const centreY = (bounds.min_y + bounds.max_y) / 2;
+      let radius = 0;
+      for (let k = 0; k < m; k += 1) {
+        const dx = local[2 * k] - centreX;
+        const dy = local[2 * k + 1] - centreY;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d > radius) radius = d;
+      }
+      if (!Number.isFinite(radius)) radius = 0;
+      components[c] = { ids, local, first: ids[0], centreX, centreY, radius };
     }
-    packBoxes(boxes);
-    for (const box of boxes) {
-      const { ids, local } = box;
+    packCircles(components);
+    for (const component of components) {
+      const { ids, local, offsetX, offsetY } = component;
       for (let k = 0; k < ids.length; k += 1) {
-        positions[2 * ids[k]] = local[2 * k];
-        positions[2 * ids[k] + 1] = local[2 * k + 1];
+        positions[2 * ids[k]] = local[2 * k] + offsetX;
+        positions[2 * ids[k] + 1] = local[2 * k + 1] + offsetY;
       }
     }
   } else if (springs > 0) {

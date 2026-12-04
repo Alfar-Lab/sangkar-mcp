@@ -259,6 +259,37 @@ export function isGraphNeighbors(value) {
     && side(value.incoming) && side(value.outgoing);
 }
 
+// The renderer's node circle at fit zoom and low density. The layout's own footprint uses the same
+// value (`NODE_RADIUS` in layout.ts), because a graph whose nodes cannot draw smaller must not be
+// packed tighter than they render.
+export const NODE_RADIUS = 4;
+const NODE_RADIUS_MIN = 2;
+const NODE_RADIUS_FULL_COUNT = 400;
+const NODE_RADIUS_DENSE_COUNT = 1000;
+// Full size comes back at this multiple of the fit zoom.
+const NODE_RADIUS_FULL_ZOOM_RATIO = 4;
+const LOG_ZOOM_RATIO = Math.log(NODE_RADIUS_FULL_ZOOM_RATIO);
+
+/**
+ * Circle radius in screen px for a graph of `nodeCount` at `zoom` against the `fitZoom` the camera
+ * framed it with. Density shrinks the circle because a far-zoomed thousand-node graph turns its edges
+ * and the whitespace between them into one solid mass at 4 px each; zooming in past the fit restores
+ * the full circle, so a focused neighbourhood still reads as nodes. Pure and total: every input,
+ * including 0 and NaN, returns a finite radius in `NODE_RADIUS_MIN..NODE_RADIUS`.
+ */
+export function nodeRadius(nodeCount, zoom, fitZoom) {
+  const count = Number.isFinite(nodeCount) ? nodeCount : 0;
+  const spread = NODE_RADIUS_DENSE_COUNT - NODE_RADIUS_FULL_COUNT;
+  const density = Math.min(1, Math.max(0, (count - NODE_RADIUS_FULL_COUNT) / spread));
+  const shrunk = NODE_RADIUS - (NODE_RADIUS - NODE_RADIUS_MIN) * density;
+  // An unknowable ratio (no fit yet, or a NaN zoom) draws the full circle rather than guessing.
+  const grow = fitZoom > 0 && zoom > 0
+    ? Math.min(1, Math.max(0, Math.log(zoom / fitZoom) / LOG_ZOOM_RATIO))
+    : 1;
+  const radius = shrunk + (NODE_RADIUS - shrunk) * grow;
+  return Number.isFinite(radius) ? Math.min(NODE_RADIUS, Math.max(NODE_RADIUS_MIN, radius)) : NODE_RADIUS;
+}
+
 // Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.
 // World coordinates never change within a generation, so only the camera moves.
 export function fitCamera(bounds, width, height) {
