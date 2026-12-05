@@ -3,6 +3,7 @@
 pub mod api;
 pub mod assets;
 mod graph;
+pub mod health;
 mod projects;
 pub mod server;
 mod service;

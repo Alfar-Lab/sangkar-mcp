@@ -309,6 +309,26 @@ impl SqliteReader {
         super::graph::neighbors(&self.conn, id)
     }
 
+    pub fn blast_nodes(&self) -> Result<super::blast::BlastNodes, AppError> {
+        super::blast::blast_nodes(&self.conn)
+    }
+
+    pub fn blast_edges(&self) -> Result<super::blast::BlastEdges, AppError> {
+        super::blast::blast_edges(&self.conn)
+    }
+
+    pub fn hub_rows(&self, limit: i64) -> Result<Vec<super::blast::HubRow>, AppError> {
+        super::blast::hub_rows(&self.conn, limit)
+    }
+
+    pub fn hub_count(&self) -> Result<i64, AppError> {
+        super::blast::hub_count(&self.conn)
+    }
+
+    pub fn cycle_size(&self, scc_id: i64) -> Result<i64, AppError> {
+        super::blast::cycle_size(&self.conn, scc_id)
+    }
+
     /// `generation.seq` of the publish named `id`; `None` when no row carries it (a generation
     /// pruned between publishes, or a `meta` row written by another build).
     fn generation_seq(&self, id: &str) -> Result<Option<i64>, AppError> {

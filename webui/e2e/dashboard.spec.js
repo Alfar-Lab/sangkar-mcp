@@ -263,11 +263,113 @@ const CALL_EDGE = { source: '2', target: '1', kind: 'calls', weight: 1 };
 
 const projectionOf = (nodes, edges) => ({ generation: GENERATION, nodes, edges, nodes_truncated: false, edges_truncated: false });
 
+// The nodes the health routes describe, with the two ids the projection above already uses for the same
+// entities: 1 is the src/main.rs file node and 2 is src/main.rs::helper, so a health, orphan or blast row
+// names a node the canvas draws. helper keeps the projection's lines; the symbols the projection does not
+// draw carry the lines the fixture sources give them (run 1-3, sink 7, spare 1).
+const HEALTH_NODES = [
+  { id: 1, qn: 'src/main.rs::main.rs', kind: 'file', name: 'main.rs', path: 'src/main.rs', start_line: null, end_line: null },
+  { id: 2, qn: MAIN_QN, kind: 'function', name: 'helper', path: 'src/main.rs', start_line: 4, end_line: 4 },
+  { id: 3, qn: 'src/main.rs::run', kind: 'function', name: 'run', path: 'src/main.rs', start_line: 1, end_line: 3 },
+  { id: 4, qn: 'src/main.rs::sink', kind: 'function', name: 'sink', path: 'src/main.rs', start_line: 7, end_line: 7 },
+  { id: 5, qn: 'src/extra.rs::extra.rs', kind: 'file', name: 'extra.rs', path: 'src/extra.rs', start_line: null, end_line: null },
+  { id: 6, qn: 'src/extra.rs::spare', kind: 'function', name: 'spare', path: 'src/extra.rs', start_line: 1, end_line: 1 },
+];
+const nodeById = new Map(HEALTH_NODES.map(node => [node.id, node]));
+
+// The orphan candidates an index of those sources reports, in the server's `qn` order: the src/extra.rs
+// function first, then the src/main.rs one. `run` is excluded by name and `helper` because `run` calls it.
+const orphanRow = id => {
+  const { qn, kind, path, start_line, end_line } = nodeById.get(id);
+  return { id, qn, kind, path, start_line, end_line };
+};
+const ORPHAN_CANDIDATES = [6, 4].map(orphanRow);
+
+// Per node: its degrees, the coupling the publish measured and who depends on it. `run` calls `helper`,
+// and no test or entry-point row exists to reach.
+const BLAST_FACTS = new Map([
+  [1, { in_degree: 0, out_degree: 3, ca: 0, ce: 0, instability: null, dependents: [] }],
+  [2, { in_degree: 2, out_degree: 0, ca: 1, ce: 0, instability: 0, dependents: [{ id: 3, qn: 'src/main.rs::run', kind: 'function', path: 'src/main.rs', start_line: 1, hop: 1, via: 'calls', is_test: false }] }],
+  [3, { in_degree: 1, out_degree: 1, ca: 0, ce: 1, instability: 1, dependents: [] }],
+  [4, { in_degree: 1, out_degree: 0, ca: 0, ce: 0, instability: null, dependents: [] }],
+  [5, { in_degree: 0, out_degree: 1, ca: 0, ce: 0, instability: null, dependents: [] }],
+  [6, { in_degree: 1, out_degree: 0, ca: 0, ce: 0, instability: null, dependents: [] }],
+]);
+
+// `graph/health` for that graph: the census an index of the fixture sources reports — six nodes, one
+// coupling edge, no cycle and no hub, two orphan candidates — with the caps and the basis the server sends.
+const healthOf = () => ({
+  generation: GENERATION,
+  basis: {
+    schema: '0004',
+    cycle_source: 'scc_id',
+    coupling_source: 'ca/ce',
+    hub_filter: { min_fan_in: 25, max_instability: 0.3 },
+    blast: { nodes: HEALTH_NODES.length, edges: 1, complete: true },
+  },
+  totals: { cycles: 0, cycle_nodes: 0, orphans: ORPHAN_CANDIDATES.length, hubs: 0 },
+  relations: { cycles: 'eq', hubs: 'eq', orphans: 'eq' },
+  limits: { cycles: 100, hubs: 50, members_per_cycle: 12, orphan_candidates: 2000 },
+  cycles: [],
+  hubs: [],
+});
+
+// One page of candidates, filtered and cut where the server cuts it: `q` is matched case-insensitively
+// against `qn` or `path`, `after` offsets the filtered list and `limit` caps the page that names it.
+const orphansOf = (candidates, url) => {
+  const query = url.searchParams;
+  const needle = (query.get('q') ?? '').trim().toLowerCase();
+  const filtered = candidates.filter(row => !needle || row.qn.toLowerCase().includes(needle) || row.path.toLowerCase().includes(needle));
+  const limit = Math.min(Number(query.get('limit') ?? 100) || 100, 200);
+  const after = Number(query.get('after') ?? 0) || 0;
+  const next = after + limit;
+  return {
+    generation: GENERATION,
+    total: filtered.length,
+    // A candidate list shorter than the server's 2 000-row scan is the whole list behind its total.
+    relation: candidates.length < 2000 ? 'eq' : 'gte',
+    items: filtered.slice(after, next),
+    next: next < filtered.length ? String(next) : null,
+  };
+};
+
+// One node's blast radius in the server's shape, or `null` for an id this graph does not hold.
+const blastOf = id => {
+  const node = nodeById.get(id);
+  if (!node) return null;
+  const { in_degree, out_degree, ca, ce, instability, dependents } = BLAST_FACTS.get(id);
+  return {
+    generation: GENERATION,
+    node: { ...node, is_test: false },
+    metrics: { in_degree, out_degree, ca, ce, instability, tested_depth: null, cycle: null },
+    dependents: {
+      items: dependents,
+      total: dependents.length,
+      relation: 'eq',
+      truncated: false,
+      max_hop: dependents.at(-1)?.hop ?? 0,
+      kinds: ['calls', 'imports'],
+    },
+    tests: [],
+    entry_points: [],
+    // The server names why the list is empty instead of letting it read as "none exist".
+    absence: { entry_points: 'no published entry-point rows: is_entry is unpopulated and no endpoint pass runs' },
+  };
+};
+
+// Path plus query, so a spec asserting paging reads the `after` the request actually sent.
+const requestTarget = route => {
+  const url = new URL(route.request().url());
+  return url.pathname + url.search;
+};
+
 // Mocks the canonical graph routes. The projection answers with the whole published graph and its laid-out
 // coordinates; stats reports its bounds, as the server does. Filtering happens in the browser, so the
-// projection is the only graph request the canvas makes.
-async function mockGraph(page, repo, { stats, projection, neighbors } = {}) {
-  const calls = { stats: 0, projection: [], neighbors: [] };
+// projection is the only graph request the canvas makes. The health, orphan and blast routes answer from
+// the fixture repo's own nodes: `health` replaces the whole payload, `orphans` replaces the candidate list
+// the stub pages, and `blast` is called with the route and the requested id, as `neighbors` is.
+async function mockGraph(page, repo, { stats, projection, neighbors, health, orphans, blast } = {}) {
+  const calls = { stats: 0, projection: [], neighbors: [], health: [], orphans: [], blast: [] };
   await page.route(`**/projects/${repo.id}/graph/stats`, route => {
     calls.stats += 1;
     return route.fulfill({ json: stats ?? { total_nodes: 2, total_edges: 1, bounds: { min_x: -100, max_x: 100, min_y: 0, max_y: 0 }, generation: GENERATION } });
@@ -282,6 +384,23 @@ async function mockGraph(page, repo, { stats, projection, neighbors } = {}) {
     calls.neighbors.push(id);
     if (neighbors) return neighbors(route, id);
     return route.fulfill({ json: { generation: GENERATION, node: FN_NODE, incoming: [{ node: FILE_NODE, kind: 'contains', weight: 1 }], outgoing: [] } });
+  });
+  await page.route(`**/projects/${repo.id}/graph/health`, route => {
+    calls.health.push(requestTarget(route));
+    return route.fulfill({ json: health ?? healthOf() });
+  });
+  await page.route(`**/projects/${repo.id}/graph/health/orphans*`, route => {
+    calls.orphans.push(requestTarget(route));
+    return route.fulfill({ json: orphansOf(orphans ?? ORPHAN_CANDIDATES, new URL(route.request().url())) });
+  });
+  await page.route(`**/projects/${repo.id}/graph/node/*/blast*`, route => {
+    const id = route.request().url().split('/node/')[1].split('/')[0];
+    calls.blast.push(requestTarget(route));
+    if (blast) return blast(route, id);
+    const answer = blastOf(Number(id));
+    // An id the published graph does not hold is a missing resource, not an empty radius.
+    if (!answer) return route.fulfill({ status: 404, json: { error: { code: 'not_found', message: 'WebUI API resource not found.' } } });
+    return route.fulfill({ json: answer });
   });
   return calls;
 }
@@ -719,5 +838,611 @@ test('escape: hostile telemetry text renders as literal text, creates no element
   // No script ran.
   expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
   // No dialog or page/console error was raised.
+  await assertClean(seen);
+});
+
+// One click answers twice, and the two answers describe the same node: the one-hop trace the canvas
+// already draws, and the blast radius the inspector card prints. One node and no edges keeps that node
+// at the canvas centre whatever the worker's layout does, so the click lands on a circle.
+test('graph: clicking a node opens the inspector with its blast metrics and radius caption', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }) });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  // A node with no selected relation is hidden by default; keep it so there is a circle to click.
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
+
+  // node 2 of the fixture: helper, 2 in, 0 out, ca 1 / ce 0 and a single 1-hop dependent (run).
+  const card = page.locator('[data-slot="node-inspector"]');
+  await expect(card).toBeVisible();
+  // A fresh selection opens the disclosure, and the close button is the card's own way out.
+  await expect(card.getByRole('button', { name: 'Node inspector', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  await expect(card.getByRole('button', { name: 'Close node inspector', exact: true })).toBeVisible();
+  await expect(card.getByText('src/main.rs:4', { exact: true })).toBeVisible();
+  // The facts are a definition list, so the label and the number it belongs to stay paired.
+  const fact = label => card.locator(`dl > dt:text-is("${label}") + dd`);
+  await expect(fact('In')).toHaveText('2');
+  await expect(fact('Out')).toHaveText('0');
+  await expect(fact('I')).toHaveText('0.0000');
+  // `tested_depth: null` is the publish saying no test reaches it, and the card says so in words.
+  await expect(fact('Tested')).toHaveText('not tested');
+  await expect(card.getByText('1 dependent within 1 hop', { exact: true })).toBeVisible();
+  await expect(card.getByRole('button', { name: /^src\/main\.rs::run/ })).toBeVisible();
+
+  // The status line states the same closure in words, so the dim is never colour alone.
+  const help = overview.locator('#project-graph-help');
+  await expect(help).toHaveAttribute('aria-live', 'polite');
+  await expect(help).toContainText('Blast radius of helper · 1 dependent within 1 hop · Esc to clear');
+  expect(calls.blast).toEqual([`/webui/api/projects/${a.id}/graph/node/2/blast`]);
+  await assertClean(seen);
+});
+
+test('graph: Esc clears the selection, the caption and the inspector card', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }) });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
+
+  const card = page.locator('[data-slot="node-inspector"]');
+  const help = overview.locator('#project-graph-help');
+  await expect(card).toBeVisible();
+  await expect(help).toContainText('Blast radius of helper');
+
+  // Esc on the canvas is the way out: the card, the caption and the page's selection all go together.
+  await canvas.press('Escape');
+  await expect(card).toHaveCount(0);
+  await expect(help).not.toContainText('Blast radius');
+  await expect(help).toHaveText('Drag to pan, scroll to zoom. Arrow keys move; Enter opens details.');
+  // The selection the canvas emitted is cleared too: the header falls back to the project overview.
+  await expect(overview.getByText('Project overview', { exact: true })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toHaveCount(0);
+  // Nothing was reloaded to get there, and the canvas is still the graph it drew.
+  expect(calls.stats).toBe(1);
+  expect(calls.projection).toHaveLength(1);
+  await expect(canvas).toBeVisible();
+  await assertClean(seen);
+});
+
+test('graph: a blast response from a different generation is discarded and the previous canvas state survives', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  // The neighbours reply is the current generation; only the radius is tagged with a publish that
+  // happened mid-click, and it carries numbers no card may ever print (41 in, 42 out).
+  const calls = await mockGraph(page, a, {
+    projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }),
+    blast: (route, id) => route.fulfill({
+      json: {
+        ...blastOf(Number(id)),
+        generation: 'other-generation',
+        metrics: { ...blastOf(Number(id)).metrics, in_degree: 41, out_degree: 42 },
+      },
+    }),
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
+
+  // A publish mid-flight is an alarm, not a radius: the reply is dropped and the page says to retry.
+  await expect(overview.getByRole('alert')).toContainText('Graph changed while loading');
+  expect(calls.blast).toEqual([`/webui/api/projects/${a.id}/graph/node/2/blast`]);
+  // Nothing from the stale payload reached the DOM: no card, no caption, none of its numbers.
+  await expect(page.locator('[data-slot="node-inspector"]')).toHaveCount(0);
+  await expect(page.getByText(/^Blast radius of /)).toHaveCount(0);
+  await expect(overview.getByText('41', { exact: true })).toHaveCount(0);
+  await expect(overview.getByText('42', { exact: true })).toHaveCount(0);
+
+  // The previous canvas state survives: the graph is not re-derived (one stats, one projection), and the
+  // selection the click made is still the page's own state.
+  expect(calls.stats).toBe(1);
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toBeVisible();
+  await assertClean(seen);
+});
+
+test('graph: one click issues exactly one neighbors request and one blast request for the same node', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { projection: route => route.fulfill({ json: projectionOf([FN_NODE], []) }) });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(canvas).toBeVisible();
+  await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
+  await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
+  const { width, height } = await canvas.boundingBox();
+  await canvas.click({ position: { x: width / 2, y: height / 2 } });
+
+  // The caption only exists once the radius landed, so both counts are settled by the time they are read.
+  await expect(overview.locator('#project-graph-help')).toContainText('Blast radius of helper');
+  expect(calls.neighbors).toEqual(['2']);
+  expect(calls.blast).toEqual([`/webui/api/projects/${a.id}/graph/node/2/blast`]);
+  // Both requests name the node that was clicked, and neither was asked twice.
+  expect(calls.neighbors[0]).toBe(calls.blast[0].split('/node/')[1].split('/')[0]);
+  await assertClean(seen);
+});
+
+// The census the drawer lists two views from: one component of run and helper, and helper as the one
+// hub the published fan-in and instability bounds keep. Both are `/graph/health` payloads, so they are
+// handed to the stub's `health` option rather than to a second route.
+const CYCLE_HEALTH = {
+  ...healthOf(),
+  totals: { cycles: 1, cycle_nodes: 2, orphans: ORPHAN_CANDIDATES.length, hubs: 0 },
+  cycles: [{ scc_id: 7, size: 2, crosses_files: false, members_truncated: false, members: [orphanRow(3), orphanRow(2)] }],
+};
+const HUB_HEALTH = {
+  ...healthOf(),
+  totals: { cycles: 0, cycle_nodes: 0, orphans: ORPHAN_CANDIDATES.length, hubs: 1 },
+  hubs: [{ ...orphanRow(2), in_degree: 2, out_degree: 0, ca: 1, ce: 0, instability: 0, blast_size: 1 }],
+};
+// The same census with the blast graph the publish cut short: every degree it carries is a lower bound.
+const PARTIAL_HEALTH = {
+  ...healthOf(),
+  basis: { ...healthOf().basis, blast: { nodes: HEALTH_NODES.length, edges: 1, complete: false } },
+};
+
+// More candidates than one page holds, so Next has somewhere to go: 120 `spare_n` and 30 `sink_n` in the
+// order the route would page them, which is also the needle the debounced search narrows to.
+const MANY_ORPHANS = Array.from({ length: 150 }, (_, index) => ({
+  id: 400 + index,
+  qn: `src/gen.rs::${index < 120 ? 'spare' : 'sink'}_${index}`,
+  kind: 'function',
+  path: 'src/gen.rs',
+  start_line: index + 1,
+  end_line: index + 1,
+}));
+
+// The sentence the canvas status line rests on when nothing is selected: a draw on an empty status line
+// must not read as a highlight caption.
+const GRAPH_RESTING_CAPTION = 'Drag to pan, scroll to zoom. Arrow keys move; Enter opens details.';
+
+// The drawer is keyed on the generation the canvas draws, so a health spec opens it only once the header
+// counts that publish: opening while the stats read is pending would ask for the pending generation and
+// ask again when it landed.
+async function openHealthDrawer(page) {
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Health', exact: true }).click();
+  const drawer = page.locator('#health-drawer');
+  await expect(drawer).toBeVisible();
+  return { overview, drawer };
+}
+
+test('health: the toolbar toggle opens the drawer with one census request for the generation', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const toggle = page.getByRole('button', { name: 'Health', exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toHaveAttribute('aria-controls', 'health-drawer');
+  // A closed disclosure is unmounted, and a census nobody asked for is not on the wire.
+  await expect(page.locator('#health-drawer')).toHaveCount(0);
+  expect(calls.health).toEqual([]);
+
+  const { drawer } = await openHealthDrawer(page);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(drawer.getByRole('heading', { name: 'Health', exact: true })).toBeVisible();
+  // The default census: no cycle and no hub in this publish, and the basis it was read from is printed
+  // under the lists, so the sentence is tied to the payload rather than to an empty page.
+  await expect(drawer.getByText('No dependency cycle in this publish.', { exact: true })).toBeVisible();
+  await expect(drawer.locator('#health-drawer-title')).toHaveText('Health');
+  await expect(drawer.getByRole('button', { name: 'Close health', exact: true })).toBeVisible();
+  await expect(drawer.getByText(/schema 0004/, { exact: false })).toBeVisible();
+  expect(calls.health).toEqual([`/webui/api/projects/${a.id}/graph/health`]);
+  await assertClean(seen);
+});
+
+test('health: the tabs switch without a second request and the arrow keys follow aria-selected', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a);
+  await openSangkar(page, daemon.origin, a);
+  const { drawer } = await openHealthDrawer(page);
+  const cycles = drawer.getByRole('tab', { name: 'Cycles', exact: true });
+  const hubs = drawer.getByRole('tab', { name: 'Hubs', exact: true });
+  const orphans = drawer.getByRole('tab', { name: 'Orphans', exact: true });
+  const census = [`/webui/api/projects/${a.id}/graph/health`];
+  await expect(drawer.getByRole('tablist', { name: 'Health views' })).toBeVisible();
+  await expect(cycles).toHaveAttribute('aria-selected', 'true');
+  await expect(cycles).toHaveAttribute('aria-controls', 'health-panel-cycles');
+  await expect(drawer.locator('#health-panel-cycles')).toBeVisible();
+
+  // One click per view: the tab names the panel it controls, and the panel it does not name is not drawn.
+  await hubs.click();
+  await expect(hubs).toHaveAttribute('aria-selected', 'true');
+  await expect(cycles).toHaveAttribute('aria-selected', 'false');
+  await expect(drawer.locator('#health-panel-hubs')).toBeVisible();
+  await expect(drawer.locator('#health-panel-cycles')).toBeHidden();
+  await expect(drawer.getByText('No hub at the published fan-in and instability bounds.', { exact: true })).toBeVisible();
+  await orphans.click();
+  await expect(orphans).toHaveAttribute('aria-selected', 'true');
+  await expect(drawer.locator('#health-panel-orphans')).toBeVisible();
+  await expect(drawer.locator('#health-panel-hubs')).toBeHidden();
+  await expect(drawer.getByText('2 orphan candidates · 2 shown', { exact: true })).toBeVisible();
+  // Three views of one payload: a tab is not a question, so the census was asked for once.
+  expect(calls.health).toEqual(census);
+
+  // The arrow keys move the selection and the focus with it; the roving tabIndex follows the selection.
+  await cycles.click();
+  await expect(cycles).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('ArrowRight');
+  await expect(hubs).toHaveAttribute('aria-selected', 'true');
+  await expect(hubs).toBeFocused();
+  await expect(drawer.locator('#health-panel-hubs')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(orphans).toHaveAttribute('aria-selected', 'true');
+  await expect(orphans).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(hubs).toHaveAttribute('aria-selected', 'true');
+  await expect(hubs).toBeFocused();
+  await expect(hubs).toHaveAttribute('tabindex', '0');
+  await expect(cycles).toHaveAttribute('tabindex', '-1');
+  await expect(orphans).toHaveAttribute('tabindex', '-1');
+  expect(calls.health).toEqual(census);
+  await assertClean(seen);
+});
+
+test('health: a cycle row highlights its component without a projection or a symbol request', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { health: CYCLE_HEALTH });
+  await openSangkar(page, daemon.origin, a);
+  const { overview, drawer } = await openHealthDrawer(page);
+  // The component run and helper form, listed by the census it was read from.
+  await expect(drawer.getByText('1 cycle · 2 symbols in cycles', { exact: true })).toBeVisible();
+  const members = drawer.getByRole('list', { name: 'Members of the cycle of 2' });
+  await expect(members.locator(`button[title="function ${MAIN_QN} · src/main.rs:4"]`)).toBeVisible();
+  await expect(members.locator('button[title="function src/main.rs::run · src/main.rs:1"]')).toBeVisible();
+  const highlight = drawer.locator('button[title="scc 7 · highlight and frame the component"]');
+  await expect(highlight).toBeVisible();
+  // Nothing was fetched for the list beyond the census, and the canvas already holds its projection.
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+  expect(calls.neighbors).toEqual([]);
+  expect(calls.blast).toEqual([]);
+
+  await highlight.click();
+
+  // The row asks the canvas to dim around the component: no symbol is selected, no projection and no
+  // symbol route is asked for, and the drawer stays open over the graph it just framed. The dim is never
+  // colour alone: the status line names the component it framed, how many symbols it dimmed around, and
+  // the way out, beside the drawer's own census caption.
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByText('1 cycle · 2 symbols in cycles', { exact: true })).toBeVisible();
+  await expect(overview.locator('#project-graph-help')).toHaveText(
+    `${GRAPH_RESTING_CAPTION} · Highlight: Cycle of 2 symbols · 2 symbols · Esc to clear`,
+  );
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toHaveCount(0);
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+  expect(calls.neighbors).toEqual([]);
+  expect(calls.blast).toEqual([]);
+  expect(calls.health).toEqual([`/webui/api/projects/${a.id}/graph/health`]);
+  await assertClean(seen);
+});
+
+test('health: a hub row selects the symbol and the trace panel names the same qn', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { health: HUB_HEALTH });
+  await openSangkar(page, daemon.origin, a);
+  const { overview, drawer } = await openHealthDrawer(page);
+  await drawer.getByRole('tab', { name: 'Hubs', exact: true }).click();
+  await expect(drawer.getByText('1 hub · Ca ≥ 25 and I ≤ 0.3', { exact: true })).toBeVisible();
+  // helper of the fixture: ca 1, ce 0, so I is the measured 0 and its radius holds one dependent.
+  const row = drawer.locator(`button[title="function ${MAIN_QN} · I 0.0000 (Ca 1 · Ce 0) · 1 in its blast radius"]`);
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('I 0.0000');
+  await expect(row).toContainText('blast 1');
+  await expect(row).toContainText('Ca 1');
+
+  await row.click();
+
+  // The row is the page's own selection: the header chips it and the right-hand trace panel asks for the
+  // same qn, so the drawer row and the panel cannot describe two different symbols.
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toBeVisible();
+  const panel = page.getByRole('region', { name: 'One-hop relationships' });
+  await expect(panel.getByRole('img', { name: `2 incoming and 0 outgoing neighbours of ${MAIN_QN}` })).toBeVisible();
+  await expect(panel.locator('h3')).toHaveAttribute('title', MAIN_QN);
+  await expect(panel.locator('h3')).toHaveText('helper');
+  // One selection: one neighbours read and one radius beside it, and the projection is still the first one.
+  await expect.poll(() => calls.blast.length).toBe(1);
+  await expect.poll(() => calls.neighbors.length).toBe(1);
+  expect(calls.neighbors).toEqual(['2']);
+  expect(calls.blast).toEqual([`/webui/api/projects/${a.id}/graph/node/2/blast`]);
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+  expect(calls.health).toEqual([`/webui/api/projects/${a.id}/graph/health`]);
+  await assertClean(seen);
+});
+
+test('health: the orphan search debounces to one scoped request, Next pages by after and the total is rendered', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { orphans: MANY_ORPHANS });
+  await openSangkar(page, daemon.origin, a);
+  const { drawer } = await openHealthDrawer(page);
+  await drawer.getByRole('tab', { name: 'Orphans', exact: true }).click();
+  const caption = drawer.locator('#health-panel-orphans p[aria-live="polite"]');
+  const rows = drawer.getByRole('list', { name: 'Orphan candidates' });
+  const next = drawer.getByRole('button', { name: 'Next', exact: true });
+  const previous = drawer.getByRole('button', { name: 'Previous', exact: true });
+  // The route's whole total and the page it returned, not the rows alone.
+  await expect(caption).toHaveText('150 orphan candidates · 100 shown');
+  await expect(rows.getByRole('listitem')).toHaveCount(100);
+  await expect(next).toBeEnabled();
+
+  // Five keystrokes inside the quiet the route waits for: one request, for the needle the last one left.
+  const search = drawer.getByRole('searchbox', { name: 'Filter orphan candidates' });
+  await search.pressSequentially('sink', { delay: 50 });
+  await expect(caption).toHaveText('30 orphan candidates matching "sink" · 30 shown');
+  await expect(rows.getByRole('listitem')).toHaveCount(30);
+  await expect(next).toBeDisabled();
+
+  // A needle that moves restarts the list at the first page, and Next advances by the payload's cursor.
+  await search.fill('');
+  await expect(caption).toHaveText('150 orphan candidates · 100 shown');
+  await next.click();
+  await expect(caption).toHaveText('150 orphan candidates · 50 shown');
+  await expect(rows.getByRole('listitem')).toHaveCount(50);
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(caption).toHaveText('150 orphan candidates · 100 shown');
+  // An empty needle is not a `q=`: the API refuses an empty query value, so the default page carries no
+  // `q` at all and only a live needle does.
+  expect(calls.orphans).toEqual([
+    `/webui/api/projects/${a.id}/graph/health/orphans?limit=100&after=0`,
+    `/webui/api/projects/${a.id}/graph/health/orphans?limit=100&after=0&q=sink`,
+    `/webui/api/projects/${a.id}/graph/health/orphans?limit=100&after=0`,
+    `/webui/api/projects/${a.id}/graph/health/orphans?limit=100&after=100`,
+    `/webui/api/projects/${a.id}/graph/health/orphans?limit=100&after=0`,
+  ]);
+  await assertClean(seen);
+});
+
+test('health: a census whose blast graph was cut short says the census is partial', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { health: PARTIAL_HEALTH });
+  await openSangkar(page, daemon.origin, a);
+  const { drawer } = await openHealthDrawer(page);
+  // A short list beside a capped total has to say so, or `complete: false` would render as a measurement.
+  await expect(drawer.getByRole('note')).toHaveText(
+    'Partial census: the blast graph stopped at 6 nodes and 1 edges, so degrees and blast sizes are lower bounds.',
+  );
+  await expect(drawer.getByText('No dependency cycle in this publish.', { exact: true })).toBeVisible();
+  expect(calls.health).toEqual([`/webui/api/projects/${a.id}/graph/health`]);
+  await assertClean(seen);
+});
+
+test('health: a 409 not_indexed census renders the missing index sentence', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { c } = daemon.repos;
+  // The repository the fixture registers and never indexes: the daemon's own 409 not_indexed answers both
+  // the census and the orphan page, the same one the graph body already renders, so the drawer's sentence
+  // is the product's, not a stub's.
+  await openSangkar(page, daemon.origin, c);
+  const graph = page.getByRole('region', { name: 'Project graph' });
+  await expect(graph.getByRole('status').filter({ hasText: 'No published index for this project.' }).first()).toBeVisible();
+  const toggle = page.getByRole('button', { name: 'Health', exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  const drawer = page.locator('#health-drawer');
+  await expect(drawer).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(drawer.getByRole('status')).toHaveText('No published index for this project.');
+  // There is no census to list under it, so no tab strip and no list is drawn either.
+  await expect(drawer.getByRole('tablist')).toHaveCount(0);
+  await expect(drawer.getByRole('note')).toHaveCount(0);
+
+  // The sentence is the route's own 409: one request, one not_indexed answer, nothing else.
+  await expect.poll(() => seen.apiErrors.filter(error => error.url.includes('/graph/health') && !error.url.includes('/orphans')).length).toBe(1);
+  const censusFailures = seen.apiErrors.filter(error => error.url.includes('/graph/health') && !error.url.includes('/orphans'));
+  expect(censusFailures.map(({ status, code }) => ({ status, code }))).toEqual([{ status: 409, code: 'not_indexed' }]);
+  expect(seen.requests.filter(url => url.includes('/graph/health') && !url.includes('/orphans'))).toHaveLength(1);
+  // The orphan page is the genuine route too: one request, the default page without the empty `q` the
+  // server refuses, and the same 409 the census got. Nothing here is stubbed to look clean.
+  await expect.poll(() => seen.apiErrors.filter(error => error.url.includes('/graph/health/orphans')).length).toBe(1);
+  const orphanRequests = seen.requests.filter(url => url.includes('/graph/health/orphans'));
+  expect(orphanRequests).toHaveLength(1);
+  const orphanTarget = new URL(orphanRequests[0]);
+  expect(orphanTarget.pathname + orphanTarget.search)
+    .toBe(`/webui/api/projects/${c.id}/graph/health/orphans?limit=100&after=0`);
+  const orphanFailures = seen.apiErrors.filter(error => error.url.includes('/graph/health/orphans'));
+  expect(orphanFailures.map(({ status, code }) => ({ status, code }))).toEqual([{ status: 409, code: 'not_indexed' }]);
+  await assertClean(seen);
+});
+
+test('health: Esc closes the drawer and drops the highlight it asked for', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const calls = await mockGraph(page, a, { health: CYCLE_HEALTH });
+  await openSangkar(page, daemon.origin, a);
+  const { overview, drawer } = await openHealthDrawer(page);
+  // Let the orphan page land before the drawer can close, so the close aborts nothing in flight.
+  await drawer.getByRole('tab', { name: 'Orphans', exact: true }).click();
+  await expect(drawer.getByText('2 orphan candidates · 2 shown', { exact: true })).toBeVisible();
+  await drawer.getByRole('tab', { name: 'Cycles', exact: true }).click();
+  await drawer.locator('button[title="scc 7 · highlight and frame the component"]').click();
+  const toggle = page.getByRole('button', { name: 'Health', exact: true });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(drawer).toBeVisible();
+  // The open drawer leaves a sentence on the canvas, not a silent dim: that sentence is what Esc must clear.
+  const highlightCaption = `${GRAPH_RESTING_CAPTION} · Highlight: Cycle of 2 symbols · 2 symbols · Esc to clear`;
+  await expect(overview.locator('#project-graph-help')).toHaveText(highlightCaption);
+
+  // Escape is the disclosure's way out wherever the focus sits: the drawer closes, the highlight it asked
+  // the canvas for goes with it, and nothing is fetched to get back to the resting canvas.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#health-drawer')).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(overview.locator('#project-graph-help')).toHaveText(GRAPH_RESTING_CAPTION);
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toHaveCount(0);
+  expect(calls.health).toEqual([`/webui/api/projects/${a.id}/graph/health`]);
+  expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
+  expect(calls.neighbors).toEqual([]);
+  expect(calls.blast).toEqual([]);
+  await assertClean(seen);
+});
+
+// The fixture symbols the ranking, the radius and the impact answer are pinned on. `run` calls `helper`
+// and `spare` is the orphan, so each is reachable by a needle that names it.
+const PARITY_SYMBOLS = ['src/main.rs::run', 'src/main.rs::helper', 'src/extra.rs::spare'];
+// The changed file `impact` is asked about, and the one path a radius member may sit on without being
+// reached through the closure: `impact` seeds the changed file's own symbols.
+const PARITY_CHANGED_FILE = 'src/main.rs';
+
+// The dashboard and the tools answer one published graph, so they must agree about it. Every request
+// below is the real daemon's: no route intercepts one, and the census, the radii and the one-hop traces
+// are the very payloads the graph page renders.
+test('parity: the census, the hub rows and three radii match the tool answers over one graph', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  const api = suffix => `${daemon.origin}/webui/api/projects/${a.id}${suffix}`;
+
+  // A tool answer: the body is the args map itself, wrapped by nothing. The daemon answers a POST only
+  // for its own Origin and `page.request` sends none of its own, so the header the browser would send is
+  // written here; `data` sets the `application/json` the same write gate requires.
+  const tool = async (name, args, label) => {
+    const response = await page.request.post(api(`/tools/${name}`), {
+      headers: { Origin: daemon.origin },
+      data: args,
+    });
+    const text = await response.text();
+    expect(response.status(), `tools/${name} (${label}) answered: ${text}`).toBe(200);
+    const { envelope } = JSON.parse(text);
+    expect(envelope.status, `tools/${name} (${label}): ${envelope.summary}`).toBe('ok');
+    return envelope;
+  };
+
+  // A read of the page's own routes, so every number below came from the daemon that served the tool
+  // answers beside it.
+  const readRoute = async suffix => {
+    const response = await page.request.get(api(suffix));
+    expect(response.status(), `GET ${suffix} answered ${response.status()}`).toBe(200);
+    return response.json();
+  };
+
+  // Search answers are asked once per needle and reused: two groups read the same three rows.
+  const rankings = new Map();
+  const rankingOf = async qn => {
+    const needle = qn.split('::').pop();
+    if (!rankings.has(needle)) {
+      rankings.set(needle, await tool('search', { query: needle, detail: 'ranking', budget: 30000 }, `search "${needle}"`));
+    }
+    const { results } = rankings.get(needle).payload;
+    return results.find(result => result.qn === qn) ?? null;
+  };
+
+  // Group 1 — the census is `summary`'s health block: the same totals, the same components, the same
+  // members. Both answers name the publish they read, so no equality here compares two graphs.
+  const census = await readRoute('/graph/health');
+  const summary = await tool('summary', { scope: 'repo', detail: 'health', budget: 30000 }, 'detail health');
+  expect(summary.read_status.generation, 'summary read a different publish than the census').toBe(census.generation);
+  const health = summary.payload.health;
+  expect(census.totals.cycles, 'cycle total').toBe(health.cycles);
+  expect(census.totals.orphans, 'orphan total').toBe(health.orphans);
+
+  // Components are keyed by the scc id both surfaces publish, and members are compared as names sorted
+  // on each side: neither surface promises the order the other wrote.
+  const membersByComponent = new Map(
+    health.circular_dependencies.map(view => [String(view.scc_id), view.members.map(member => member.qn).sort()]),
+  );
+  for (const component of census.cycles) {
+    const key = String(component.scc_id);
+    const members = component.members.map(member => member.qn).sort();
+    expect(membersByComponent.has(key), `scc ${key} is missing from summary's circular_dependencies`).toBe(true);
+    expect(members, `members of scc ${key}`).toEqual(membersByComponent.get(key));
+  }
+  // An exact relation claims the list is every component, so the two id sets are equal as well: a
+  // publish with no cycle has to be empty on both surfaces, never empty on one.
+  if (census.relations.cycles === 'eq') {
+    expect([...membersByComponent.keys()].sort(), 'cycle components')
+      .toEqual(census.cycles.map(component => String(component.scc_id)).sort());
+  }
+
+  // Group 2 — every listed hub is the predicate's, and `search` calls that node a hub when it shows it.
+  // The bounds are the contract's, not the payload's own: at least 25 in, at most 0.30 unstable.
+  const hubQns = new Set(census.hubs.map(hub => hub.qn));
+  for (const hub of census.hubs) {
+    expect(hub.ca, `${hub.qn} fan-in`).toBeGreaterThanOrEqual(25);
+    expect(hub.instability, `${hub.qn} instability`).toBeLessThanOrEqual(0.30);
+    const rank = await rankingOf(hub.qn);
+    // The conditional is honest: a page that did not return the node says nothing about it, so a hub
+    // the search never showed cannot be failed here.
+    if (rank) expect(rank.flags ?? [], `${hub.qn} flags`).toContain('hub');
+  }
+  // The other direction, so this group still bites on a publish that lists no hub at all: an exact
+  // relation claims `hubs` is the whole set, so a symbol the search shows either carries `hub` or is not
+  // one. A capped list is not the whole set and is not asked.
+  if (census.relations.hubs === 'eq') {
+    for (const qn of PARITY_SYMBOLS) {
+      const rank = await rankingOf(qn);
+      if (!rank) continue;
+      if (hubQns.has(qn)) expect(rank.flags ?? [], `${qn} flags`).toContain('hub');
+      else expect(rank.flags ?? [], `${qn} flags`).not.toContain('hub');
+    }
+  }
+
+  // The one impact answer group 5 needs, asked once for the changed file the radii are measured against.
+  const impact = await tool('impact', { paths: [PARITY_CHANGED_FILE], depth: 4 }, `impact ${PARITY_CHANGED_FILE}`);
+  const impacted = new Set(impact.payload.impacted.map(row => String(row.id)));
+
+  for (const qn of PARITY_SYMBOLS) {
+    // Group 3 — the id the graph routes key on is the id the ranking prints, and the radius and the
+    // ranking agree on all three numbers both publish: in-degree, out-degree and instability.
+    const trace = await tool('trace', { query: qn }, `trace ${qn}`);
+    expect(trace.payload.node?.qn, `trace did not resolve ${qn}`).toBe(qn);
+    const id = String(trace.payload.node.id);
+    const rank = await rankingOf(qn);
+    expect(rank, `search did not return ${qn}`).not.toBeNull();
+    expect(rank.id, `${qn} id`).toBe(trace.payload.node.id);
+    const blast = await readRoute(`/graph/node/${id}/blast?depth=1`);
+    expect(blast.generation, `${qn} radius read a different publish than the census`).toBe(census.generation);
+    expect(blast.metrics, `${qn} has no measured metrics on the published graph`).not.toBeNull();
+    expect(blast.metrics.in_degree, `${qn} in_degree`).toBe(rank.degree.in);
+    expect(blast.metrics.out_degree, `${qn} out_degree`).toBe(rank.degree.out);
+    // A node the publish never measured reads `null` on the radius and a *missing* `instability` key on
+    // the ranking row: the search contract omits the key rather than writing `null`, and both say "not
+    // measured". A measured row keeps its own number, so only that absence is read as its meaning.
+    expect(blast.metrics.instability, `${qn} instability`).toBe(rank.instability ?? null);
+
+    // Group 4 — the radius is the one-hop trace's incoming set, edge for edge. Radius ids are numbers
+    // and neighbours ids are strings, so the neighbours side is normalised to text here; nothing else
+    // about either payload is rewritten.
+    const neighbors = await readRoute(`/graph/node/${id}/neighbors`);
+    const incoming = new Map(neighbors.incoming.map(edge => [String(edge.node.id), edge.kind]));
+    for (const dependent of blast.dependents.items.filter(item => item.hop === 1)) {
+      expect(incoming.has(String(dependent.id)), `${dependent.qn} is in ${qn}'s radius but not among its incoming neighbours`)
+        .toBe(true);
+      expect(['calls', 'imports'], `${qn} -> ${dependent.qn} reached by ${dependent.via}`).toContain(dependent.via);
+      expect(incoming.get(String(dependent.id)), `${dependent.qn} edge kind`).toBe(dependent.via);
+    }
+
+    // Group 5 — a radius is an answer `impact` already gives: every member is one of its impacted ids,
+    // or it sits on the changed file itself. `impact` seeds the changed file's own symbols, so a
+    // `src/main.rs` symbol can be in a radius without the closure reaching it.
+    for (const member of blast.dependents.items) {
+      const reached = impacted.has(String(member.id)) || member.path === PARITY_CHANGED_FILE;
+      expect(reached, `${member.qn} (${member.path}) is in ${qn}'s radius but not among impact's impacted ids`)
+        .toBe(true);
+    }
+  }
+
   await assertClean(seen);
 });

@@ -7,13 +7,19 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sangkar_cli::webui::WebUiApi;
-use sangkar_cli::webui::api::ProjectId;
+use sangkar_cli::webui::api::{
+    BLAST_DEPENDENTS_MAX, BLAST_DEPTH_MAX, MAX_QUERY_CHARS, ORPHAN_PAGE_MAX, ProjectId,
+};
 use sangkar_core::config::{AppConfig, load_config};
 use sangkar_core::registry::{REGISTRY_VERSION, Registry, write_registry};
-use sangkar_store::db::open_writer;
+use sangkar_index::persist::finalize::{GenerationInput, ProjectIdentity, finalize_generation};
+use sangkar_store::db::{Conn, open_writer};
 use sangkar_store::migrate::migrate;
 use sangkar_store::migrations::schema_version;
+use sangkar_store::params;
 use sangkar_store::pool::DATABASE_FILE;
+use sangkar_store::publish::begin_write;
+use sangkar_store::read::blast::{HUB_MAX_INSTABILITY, HUB_MIN_FAN_IN};
 use serde_json::{Value, json};
 
 struct Fixture(PathBuf);
@@ -400,4 +406,618 @@ fn projection_route_returns_every_drawn_node_and_edge() {
     );
     assert_eq!(status, 409);
     assert_eq!(unlaid["error"]["code"], "not_indexed");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The health routes, pinned against the tool answers on a graph the indexer published.
+//
+// `publish_health_graph` drives `sangkar_index::persist::finalize`'s real publish, so the degrees,
+// `tested_by`, the coupling columns `ca`/`ce`, the components `scc_id`/`in_cycle` and the drawn
+// `graph_edges`/`node_layouts` the neighbors route reads are what the publish measured. Nothing
+// below writes one of those columns by hand, which is why a parity assertion can only pass when the
+// read path and the tool answer agree.
+// ---------------------------------------------------------------------------------------------
+
+/// The four columns `raw/0004_graph_health.sql` adds to `node_metrics`. Prepared, not executed: a
+/// store without them cannot answer any of the three routes, and the failure must name the plan
+/// that publishes them instead of skipping the suite.
+const HEALTH_COLUMNS: &str = "SELECT ca, ce, scc_id, in_cycle FROM node_metrics LIMIT 0";
+
+const HUB_FILE: &str = "src/hub.rs";
+const HUB_QN: &str = "src/hub.rs::hub";
+const CALLER_FILE: &str = "src/callers.rs";
+const CALLER_PREFIX: &str = "src/callers.rs::caller_";
+const DEEP_QN: &str = "src/callers.rs::deep";
+const LATE_QN: &str = "src/callers.rs::late";
+const CYCLE_FILE: &str = "src/cycle.rs";
+const CYCLE_ALPHA_QN: &str = "src/cycle.rs::alpha";
+const TEST_FILE: &str = "tests/hub_test.rs";
+const TEST_QN: &str = "tests/hub_test.rs::test_hub";
+/// The hub needs `ca >= HUB_MIN_FAN_IN`; giving it exactly that many callers proves the predicate at
+/// its bound rather than comfortably above it.
+const HUB_CALLERS: i64 = HUB_MIN_FAN_IN;
+
+/// Migrates `root/.sangkar/graph.db` and proves the coupling columns exist before anything is
+/// published into it.
+fn health_store(root: &Path) -> PathBuf {
+    let data = root.join(".sangkar");
+    fs::create_dir_all(&data).unwrap();
+    let path = data.join(DATABASE_FILE);
+    let mut writer = open_writer(&path).unwrap();
+    migrate(writer.connection_mut()).unwrap();
+    if let Err(error) = writer.connection().prepare(HEALTH_COLUMNS) {
+        panic!(
+            "{} has no ca/ce/scc_id/in_cycle columns ({error}): .ppm/graph-health is the \
+             prerequisite — its indexer pass stamps the coupling columns these three routes read",
+            path.display()
+        );
+    }
+    writer.close().unwrap();
+    path
+}
+
+// The worker's half of a publish: a file row, a node row and an edge row, each written the way
+// `persist_unit` writes them so the seal sees the graph the indexer would have left.
+fn add_file(conn: &Conn, path: &str) -> i64 {
+    conn.connection()
+        .query_row(
+            "INSERT INTO file (path, language, sha256, size, line_count, parse_status, \
+               indexed_generation) VALUES (?1, 'rust', ?2, 128, 8, 'ok', 'gen-0') RETURNING id",
+            params![path, "a".repeat(64)],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+}
+
+fn add_node(conn: &Conn, file_id: i64, qn: &str, is_test: bool) -> i64 {
+    let name = qn.rsplit("::").next().unwrap();
+    conn.connection()
+        .query_row(
+            "INSERT INTO node (file_id, kind, name, qn, start_line, end_line, is_test) \
+             VALUES (?1, 'function', ?2, ?3, 1, 9, ?4) RETURNING id",
+            params![file_id, name, qn, i64::from(is_test)],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+}
+
+fn add_edge(conn: &Conn, file_id: i64, kind: &str, src: i64, dst: i64, line: i64) {
+    conn.connection()
+        .execute(
+            "INSERT INTO edge (src_id, dst_id, kind, tier, file_id, line, local_name, evidence) \
+             VALUES (?1, ?2, ?3, 'extracted', ?4, ?5, '', ?3)",
+            params![src, dst, kind, file_id, line],
+        )
+        .unwrap();
+}
+
+/// One publish, sealed the way the worker seals it: every derived column — degrees, `tested_by`,
+/// `ca`/`ce`/`scc_id`/`in_cycle`, the drawn edges and the layout — is what the pass computed inside
+/// its own transaction.
+fn seal(path: &Path, root: &Path, generation: &str) {
+    let input = GenerationInput {
+        generation_id: generation.to_owned(),
+        mode: "full".to_owned(),
+        project: Some(ProjectIdentity {
+            name: "repo".to_owned(),
+            root: root.to_str().unwrap().to_owned(),
+            branch: "main".to_owned(),
+            remote: String::new(),
+        }),
+        published_at: Some("2026-12-01T00:00:00.000Z".to_owned()),
+        ..GenerationInput::default()
+    };
+    let mut scope = begin_write(path).unwrap();
+    scope
+        .transaction(|tx| finalize_generation(tx, &input))
+        .unwrap();
+    scope.close().unwrap();
+}
+
+/// The graph the parity assertions run on: one hub at the fan-in floor, `HUB_MIN_FAN_IN` callers
+/// (the ones nothing calls are the orphan candidates), one mutual pair that is a cycle, and a
+/// second hop behind the hub through both a plain caller and a test.
+fn publish_health_graph(root: &Path, generation: &str) -> PathBuf {
+    let path = health_store(root);
+    let conn = open_writer(&path).unwrap();
+    let hub_file = add_file(&conn, HUB_FILE);
+    let caller_file = add_file(&conn, CALLER_FILE);
+    let cycle_file = add_file(&conn, CYCLE_FILE);
+    let test_file = add_file(&conn, TEST_FILE);
+    let hub = add_node(&conn, hub_file, HUB_QN, false);
+    let callers: Vec<i64> = (0..HUB_CALLERS)
+        .map(|i| {
+            let caller = add_node(&conn, caller_file, &format!("{CALLER_PREFIX}{i}"), false);
+            add_edge(&conn, caller_file, "calls", caller, hub, i + 1);
+            caller
+        })
+        .collect();
+    add_edge(
+        &conn,
+        caller_file,
+        "calls",
+        add_node(&conn, caller_file, DEEP_QN, false),
+        callers[0],
+        100,
+    );
+    add_edge(
+        &conn,
+        test_file,
+        "calls",
+        add_node(&conn, test_file, TEST_QN, true),
+        callers[1],
+        1,
+    );
+    let alpha = add_node(&conn, cycle_file, CYCLE_ALPHA_QN, false);
+    let beta = add_node(&conn, cycle_file, "src/cycle.rs::beta", false);
+    add_edge(&conn, cycle_file, "calls", alpha, beta, 1);
+    add_edge(&conn, cycle_file, "calls", beta, alpha, 2);
+    conn.close().unwrap();
+    seal(&path, root, generation);
+    path
+}
+
+fn file_id(conn: &Conn, path: &str) -> i64 {
+    conn.connection()
+        .query_row("SELECT id FROM file WHERE path = ?1", [path], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+}
+
+/// One tool answer through the same bridge the dashboard uses, as its envelope. A non-200 here is a
+/// failed request, so it panics with the body rather than returning a payload that would compare
+/// equal to nothing.
+fn tool(api: &WebUiApi, project: &str, name: &str, arguments: Value) -> Value {
+    let body = serde_json::to_vec(&arguments).unwrap();
+    let response = api.handle(
+        "POST",
+        &format!("/webui/api/projects/{project}/tools/{name}"),
+        &body,
+    );
+    assert_eq!(response.status, 200, "{name} failed: {}", response.body);
+    response.body["envelope"].clone()
+}
+
+fn qns(items: &[Value]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| item["qn"].as_str().expect("a qn on every row"))
+        .collect()
+}
+
+#[test]
+fn health_routes_agree_with_the_tool_answers() {
+    let fx = Fixture::new();
+    let a = fx.repo("a");
+    let b = fx.repo("b");
+    publish_health_graph(&a, "gen-health");
+    let api = WebUiApi::new(fx.startup(&[&a, &b]));
+    let project = id_of(&a);
+    let base = format!("/webui/api/projects/{project}");
+
+    // --- graph/health: shape, basis and the census it is counted against ------------------
+    let (status, health) = get(&api, &format!("{base}/graph/health"));
+    assert_eq!(status, 200);
+    assert_eq!(health["generation"], "gen-health");
+    assert_eq!(health["basis"]["schema"], "0004");
+    assert_eq!(health["basis"]["cycle_source"], "scc_id");
+    assert_eq!(health["basis"]["coupling_source"], "ca/ce");
+    assert_eq!(health["basis"]["hub_filter"]["min_fan_in"], HUB_MIN_FAN_IN);
+    assert_eq!(
+        health["basis"]["hub_filter"]["max_instability"],
+        HUB_MAX_INSTABILITY
+    );
+    assert_eq!(health["basis"]["blast"]["complete"], true);
+    assert_eq!(health["limits"]["cycles"], 100);
+    assert_eq!(health["limits"]["hubs"], 50);
+    assert_eq!(health["limits"]["members_per_cycle"], 12);
+    assert_eq!(health["limits"]["orphan_candidates"], 2000);
+    // The lists are the census's rows, so an exact answer is `eq` on every relation.
+    let cycles = health["cycles"].as_array().unwrap();
+    let hubs = health["hubs"].as_array().unwrap();
+    assert_eq!(cycles.len() as i64, health["totals"]["cycles"]);
+    assert_eq!(hubs.len() as i64, health["totals"]["hubs"]);
+    for relation in ["cycles", "hubs", "orphans"] {
+        assert_eq!(health["relations"][relation], "eq", "{relation}");
+    }
+    assert!(
+        !cycles.is_empty() && !hubs.is_empty(),
+        "the fixture makes both"
+    );
+
+    // --- graph/health/orphans: the same census, paged and filtered ----------------------
+    let (status, orphans) = get(
+        &api,
+        &format!("{base}/graph/health/orphans?limit={ORPHAN_PAGE_MAX}"),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(orphans["generation"], "gen-health");
+    assert_eq!(orphans["relation"], "eq");
+    let all_orphans = orphans["items"].as_array().unwrap();
+    assert_eq!(orphans["total"], all_orphans.len());
+    assert!(orphans["next"].is_null());
+    // The totals the two routes publish are one census, not two counts.
+    assert_eq!(orphans["total"], health["totals"]["orphans"]);
+    for item in all_orphans {
+        // The snapshot holds every candidate the store returns, so no `end_line` is null here.
+        assert!(item["end_line"].is_number(), "{item}");
+    }
+
+    let (_, first_page) = get(&api, &format!("{base}/graph/health/orphans?limit=2"));
+    assert_eq!(first_page["total"], orphans["total"]);
+    assert_eq!(first_page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first_page["next"], "2");
+    let (_, second_page) = get(
+        &api,
+        &format!("{base}/graph/health/orphans?limit=2&after=2"),
+    );
+    assert_eq!(
+        second_page["items"],
+        json!([all_orphans[2], all_orphans[3]]),
+        "`after` offsets into the filtered list"
+    );
+    assert_eq!(second_page["next"], "4");
+    let last = all_orphans.len() - 2;
+    let (_, last_page) = get(
+        &api,
+        &format!("{base}/graph/health/orphans?limit=2&after={last}"),
+    );
+    assert_eq!(last_page["items"].as_array().unwrap().len(), 2);
+    assert!(last_page["next"].is_null());
+    // `q` matches `qn` or `path`, case-insensitively, after trimming.
+    let (status, filtered) = get(
+        &api,
+        &format!("{base}/graph/health/orphans?q=%20SRC/CALLERS.RS::CALLER_7%20"),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(filtered["total"], 1);
+    assert!(filtered["next"].is_null());
+    assert_eq!(filtered["items"][0]["qn"], "src/callers.rs::caller_7");
+
+    // --- graph/node/:id/blast: the seed, its metrics and its whole closure ----------------
+    let hub_id = hubs[0]["id"].as_i64().expect("ids leave as numbers");
+    let (status, blast) = get(&api, &format!("{base}/graph/node/{hub_id}/blast"));
+    assert_eq!(status, 200);
+    assert_eq!(blast["generation"], "gen-health");
+    assert_eq!(blast["node"]["id"], hub_id);
+    assert_eq!(blast["node"]["qn"], HUB_QN);
+    assert_eq!(blast["metrics"]["cycle"], Value::Null);
+    assert_eq!(blast["dependents"]["relation"], "eq");
+    assert_eq!(blast["dependents"]["truncated"], false);
+    assert_eq!(blast["dependents"]["kinds"], json!(["calls", "imports"]));
+    assert_eq!(
+        blast["dependents"]["total"], hubs[0]["blast_size"],
+        "the hub's own blast size is the closure this route walks"
+    );
+    assert_eq!(blast["entry_points"], json!([]));
+    assert_eq!(
+        blast["absence"]["entry_points"],
+        "no published entry-point rows: is_entry is unpopulated and no endpoint pass runs"
+    );
+    let dependents = blast["dependents"]["items"].as_array().unwrap();
+    assert!(
+        dependents.iter().all(|dependent| dependent["id"] != hub_id),
+        "the seed is not one of its own dependents"
+    );
+    assert!(!blast["tests"].as_array().unwrap().is_empty());
+
+    // A depth cut lists a prefix and says so, whatever the total still is.
+    let (_, shallow) = get(&api, &format!("{base}/graph/node/{hub_id}/blast?depth=1"));
+    assert_eq!(shallow["dependents"]["max_hop"], 1);
+    assert_eq!(shallow["dependents"]["total"], blast["dependents"]["total"]);
+    assert_eq!(shallow["dependents"]["truncated"], true);
+    let (_, capped) = get(&api, &format!("{base}/graph/node/{hub_id}/blast?limit=1"));
+    assert_eq!(capped["dependents"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(capped["dependents"]["truncated"], true);
+
+    // --- summary(detail health): one census, one component list --------------------------
+    let summary = tool(
+        &api,
+        &project,
+        "summary",
+        json!({"scope": "repo", "detail": "health", "budget": 30_000}),
+    );
+    let summary_health = &summary["payload"]["health"];
+    assert_eq!(summary_health["cycles"], health["totals"]["cycles"]);
+    assert_eq!(summary_health["orphans"], health["totals"]["orphans"]);
+    assert_eq!(
+        summary_health["cycle_nodes"],
+        health["totals"]["cycle_nodes"]
+    );
+    let summary_cycles = summary_health["circular_dependencies"].as_array().unwrap();
+    for cycle in cycles {
+        let scc_id = &cycle["scc_id"];
+        let listed = summary_cycles
+            .iter()
+            .find(|row| row["scc_id"] == *scc_id)
+            .unwrap_or_else(|| panic!("summary detail health must list component {scc_id}"));
+        assert_eq!(cycle["size"], listed["size"]);
+        assert_eq!(
+            cycle["members_truncated"], false,
+            "the member lists are only comparable while neither side truncated"
+        );
+        assert_eq!(
+            qns(cycle["members"].as_array().unwrap()),
+            qns(listed["members"].as_array().unwrap()),
+            "component {scc_id}"
+        );
+    }
+    let summary_orphans = summary_health["orphan_symbols"].as_array().unwrap();
+    let listed: Vec<&str> = qns(summary_orphans);
+    let candidates: Vec<&str> = qns(all_orphans);
+    for qn in listed {
+        assert!(candidates.contains(&qn), "{qn} is not an orphan candidate");
+    }
+
+    // --- search(detail ranking): the hub flag, and the very metrics the blast read ---------
+    let search = tool(
+        &api,
+        &project,
+        "search",
+        json!({"query": "hub", "detail": "ranking", "budget": 30_000}),
+    );
+    let results = search["payload"]["results"].as_array().unwrap();
+    let hub_row = results
+        .iter()
+        .find(|row| row["qn"] == HUB_QN)
+        .unwrap_or_else(|| panic!("the ranked page must return the only hub: {results:?}"));
+    assert_eq!(
+        hub_row["flags"],
+        json!(["hub"]),
+        "a node the hub list publishes must carry the hub flag"
+    );
+    assert_eq!(blast["metrics"]["in_degree"], hub_row["degree"]["in"]);
+    assert_eq!(blast["metrics"]["out_degree"], hub_row["degree"]["out"]);
+    assert_eq!(blast["metrics"]["instability"], hub_row["instability"]);
+    assert_eq!(hub_row["instability"], hubs[0]["instability"]);
+
+    // Every hub row satisfies the published predicate, on the values the row carries.
+    for hub in hubs {
+        assert!(hub["ca"].as_i64().unwrap() >= HUB_MIN_FAN_IN, "{hub}");
+        assert!(
+            hub["instability"].as_f64().unwrap() <= HUB_MAX_INSTABILITY,
+            "{hub}"
+        );
+    }
+
+    // --- a cycle member's blast carries the component the cycle list published -------------
+    let alpha_id = cycles[0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["qn"] == CYCLE_ALPHA_QN)
+        .expect("the fixture cycle holds alpha")["id"]
+        .as_i64()
+        .unwrap();
+    let (status, cycle_blast) = get(&api, &format!("{base}/graph/node/{alpha_id}/blast?limit=1"));
+    assert_eq!(status, 200);
+    assert_eq!(
+        cycle_blast["metrics"]["cycle"]["scc_id"],
+        cycles[0]["scc_id"]
+    );
+    assert_eq!(cycle_blast["metrics"]["cycle"]["size"], cycles[0]["size"]);
+    let cycle_search = tool(
+        &api,
+        &project,
+        "search",
+        json!({"query": "alpha", "detail": "ranking", "budget": 30_000}),
+    );
+    let alpha_row = cycle_search["payload"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["qn"] == CYCLE_ALPHA_QN)
+        .unwrap_or_else(|| panic!("the ranked page must return {CYCLE_ALPHA_QN}"));
+    assert_eq!(alpha_row["flags"], json!(["cycle"]));
+    assert_eq!(
+        cycle_blast["metrics"]["in_degree"],
+        alpha_row["degree"]["in"]
+    );
+    assert_eq!(
+        cycle_blast["metrics"]["out_degree"],
+        alpha_row["degree"]["out"]
+    );
+    assert_eq!(
+        cycle_blast["metrics"]["instability"],
+        alpha_row["instability"]
+    );
+
+    // --- neighbors: every hop-1 dependent is an incoming edge -----------------------------
+    let (status, neighbors) = get(&api, &format!("{base}/graph/node/{hub_id}/neighbors"));
+    assert_eq!(status, 200);
+    assert_eq!(neighbors["generation"], "gen-health");
+    let incoming: Vec<String> = neighbors["incoming"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|neighbor| neighbor["node"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    let hop_one: Vec<i64> = dependents
+        .iter()
+        .filter(|dependent| dependent["hop"] == 1)
+        .map(|dependent| dependent["id"].as_i64().unwrap())
+        .collect();
+    assert!(!hop_one.is_empty());
+    for id in hop_one {
+        assert!(
+            incoming.contains(&id.to_string()),
+            "{id} depends on the seed at hop 1 and must be one of its incoming edges"
+        );
+    }
+
+    // --- impact: every dependent is impacted, or sits on a changed path -------------------
+    let impact = tool(
+        &api,
+        &project,
+        "impact",
+        json!({"paths": [HUB_FILE], "depth": 4, "budget": 30_000}),
+    );
+    assert_eq!(impact["status"], "ok");
+    let impacted: Vec<i64> = impact["payload"]["impacted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    let changed: Vec<&str> = impact["payload"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    for dependent in dependents {
+        let id = dependent["id"].as_i64().unwrap();
+        let path = dependent["path"].as_str().unwrap();
+        assert!(
+            impacted.contains(&id) || changed.contains(&path),
+            "{} depends on the seed but impact neither reached it nor names its path",
+            dependent["qn"]
+        );
+    }
+
+    // --- one generation answers twice byte for byte --------------------------------------
+    // The cache is keyed by `(project, generation)`; serving a rebuilt snapshot a second time would
+    // show as two different payloads for one publish.
+    for target in [
+        format!("{base}/graph/health"),
+        format!("{base}/graph/health/orphans?limit=5&after=2"),
+        format!("{base}/graph/node/{hub_id}/blast?depth=2&limit=3"),
+    ] {
+        let (_, first) = get(&api, &target);
+        let (_, second) = get(&api, &target);
+        assert_eq!(
+            serde_json::to_string(&first).unwrap(),
+            serde_json::to_string(&second).unwrap(),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn health_routes_are_not_indexed_before_a_publish() {
+    let fx = Fixture::new();
+    let a = fx.repo("a");
+    let api = WebUiApi::new(fx.startup(&[&a]));
+    let base = format!("/webui/api/projects/{}/graph", id_of(&a));
+
+    for target in [
+        format!("{base}/health"),
+        format!("{base}/health/orphans"),
+        format!("{base}/node/1/blast"),
+    ] {
+        let (status, body) = get(&api, &target);
+        assert_eq!(status, 409, "{target}");
+        assert_eq!(body["error"]["code"], "not_indexed", "{target}");
+    }
+}
+
+#[test]
+fn health_routes_refuse_arguments_outside_the_documented_caps() {
+    let fx = Fixture::new();
+    let a = fx.repo("a");
+    let api = WebUiApi::new(fx.startup(&[&a]));
+    let base = format!("/webui/api/projects/{}/graph", id_of(&a));
+    let long_query = "q".repeat(MAX_QUERY_CHARS + 1);
+
+    let refused = [
+        // An unknown key, a repeat and a key the route does not take.
+        format!("{base}/health?bogus=1"),
+        format!("{base}/health?limit=1"),
+        format!("{base}/health/orphans?limit=1&limit=2"),
+        format!("{base}/node/1/blast?kind=calls"),
+        format!("{base}/node/1/blast?depth=all&depth=1"),
+        // The caps themselves.
+        format!("{base}/health/orphans?limit=0"),
+        format!("{base}/health/orphans?limit={}", ORPHAN_PAGE_MAX + 1),
+        format!("{base}/health/orphans?after=-1"),
+        format!("{base}/health/orphans?q={long_query}"),
+        format!("{base}/node/1/blast?depth=0"),
+        format!("{base}/node/1/blast?depth={}", BLAST_DEPTH_MAX + 1),
+        format!("{base}/node/1/blast?limit=0"),
+        format!("{base}/node/1/blast?limit={}", BLAST_DEPENDENTS_MAX + 1),
+    ];
+    for target in refused {
+        let (status, body) = get(&api, &target);
+        assert_eq!(status, 400, "{target}");
+        assert_eq!(body["error"]["code"], "invalid_argument", "{target}");
+    }
+
+    // The boundary values parse: with no published store the answer is the missing graph, which is
+    // the one status that proves validation passed rather than refused.
+    for target in [
+        format!("{base}/health/orphans?limit={ORPHAN_PAGE_MAX}"),
+        format!("{base}/health/orphans?q={}", "q".repeat(MAX_QUERY_CHARS)),
+        format!("{base}/node/1/blast?depth={BLAST_DEPTH_MAX}"),
+        format!("{base}/node/1/blast?depth=all"),
+        format!("{base}/node/1/blast?limit={BLAST_DEPENDENTS_MAX}"),
+    ] {
+        let (status, body) = get(&api, &target);
+        assert_eq!(status, 409, "{target}");
+        assert_eq!(body["error"]["code"], "not_indexed", "{target}");
+    }
+
+    // An id the published graph does not hold is a missing node, not a broken read.
+    publish_health_graph(&a, "gen-health");
+    let unknown = 999_999_i64;
+    let (status, body) = get(&api, &format!("{base}/node/{unknown}/blast"));
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "not_found");
+    // The same route on a real node still answers, so the 404 above is about the id alone.
+    let (_, health) = get(&api, &format!("{base}/health"));
+    let known = health["hubs"][0]["id"].as_i64().unwrap();
+    let (status, _) = get(&api, &format!("{base}/node/{known}/blast"));
+    assert_eq!(status, 200);
+}
+
+#[test]
+fn a_second_publish_changes_the_generation_and_rebuilds_the_health_cache() {
+    let fx = Fixture::new();
+    let a = fx.repo("a");
+    let path = publish_health_graph(&a, "gen-health");
+    let api = WebUiApi::new(fx.startup(&[&a]));
+    let base = format!("/webui/api/projects/{}/graph", id_of(&a));
+
+    let (status, first) = get(&api, &format!("{base}/health"));
+    assert_eq!(status, 200);
+    assert_eq!(first["generation"], "gen-health");
+    let hub_id = first["hubs"][0]["id"].as_i64().unwrap();
+    let (_, before) = get(&api, &format!("{base}/node/{hub_id}/blast"));
+    let before_qns = qns(before["dependents"]["items"].as_array().unwrap());
+
+    // One more caller of the hub, sealed by the same pass: the graph changed, so a cached snapshot
+    // from the first generation can no longer answer.
+    let conn = open_writer(&path).unwrap();
+    let caller_file = file_id(&conn, CALLER_FILE);
+    let late = add_node(&conn, caller_file, LATE_QN, false);
+    add_edge(&conn, caller_file, "calls", late, hub_id, 200);
+    conn.close().unwrap();
+    seal(&path, &a, "gen-health-2");
+
+    let (status, second) = get(&api, &format!("{base}/health"));
+    assert_eq!(status, 200);
+    assert_eq!(second["generation"], "gen-health-2");
+    assert_ne!(second["totals"]["orphans"], first["totals"]["orphans"]);
+    let (_, orphans) = get(
+        &api,
+        &format!("{base}/health/orphans?limit={ORPHAN_PAGE_MAX}"),
+    );
+    assert_eq!(orphans["generation"], "gen-health-2");
+    assert_eq!(second["totals"]["orphans"], orphans["total"]);
+
+    let (_, after) = get(&api, &format!("{base}/node/{hub_id}/blast"));
+    assert_eq!(after["generation"], "gen-health-2");
+    let after_qns = qns(after["dependents"]["items"].as_array().unwrap());
+    assert!(
+        !before_qns.contains(&LATE_QN),
+        "the first generation did not have the later caller"
+    );
+    assert!(
+        after_qns.contains(&LATE_QN),
+        "the rebuilt snapshot must list the caller the second publish added"
+    );
+    assert!(
+        after["dependents"]["total"].as_u64().unwrap()
+            > before["dependents"]["total"].as_u64().unwrap()
+    );
 }

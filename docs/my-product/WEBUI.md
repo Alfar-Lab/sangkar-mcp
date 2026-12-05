@@ -117,7 +117,7 @@ Static routes (`rust/crates/sangkar-cli/src/webui/server.rs:264-287`):
 | any other method | any static path | `405`, `Allow: GET, HEAD` |
 | GET, HEAD | unknown path | `404` `not_found` |
 
-API routes (`rust/crates/sangkar-cli/src/webui/api.rs:394-427`), all under `/webui/api`. Success and error bodies are JSON
+API routes (`rust/crates/sangkar-cli/src/webui/api.rs:455-501`), all under `/webui/api`. Success and error bodies are JSON
 with `Cache-Control: no-store`:
 
 | Method | Path | 200 response |
@@ -133,6 +133,9 @@ with `Cache-Control: no-store`:
 | GET | `/webui/api/projects/:id/graph/projection` | The whole published graph in one object: every laid-out node (`id`, `kind`, `name`, `qn`, `path`, `start_line`, `end_line`, `x`, `y`, `degree`), every aggregated edge (`source`, `target`, `kind`, `weight`), `nodes_truncated`, `edges_truncated`, and the `generation` of `/graph/stats` |
 | GET | `/webui/api/projects/:id/graph/node/:node_id/neighbors` | Selected symbol and its strongest incoming/outgoing relation per neighbour (`kind`, `weight`, symbol metadata); each carries `x`, `y`, `degree` when it is in the layout, so a 1-hop line reaches a node outside the viewport |
 | GET | `/webui/api/projects/:id/graph/stats` | `total_nodes`, `total_edges`, and global `bounds` (`null` for an empty graph) |
+| GET | `/webui/api/projects/:id/graph/health` | `generation`, `basis`, `totals`, `relations`, `limits`, `cycles`, `hubs`: the cycles, coupled hubs and orphan census the publish measured |
+| GET | `/webui/api/projects/:id/graph/health/orphans?q=&after=&limit=` | `generation`, `total`, `relation`, `items`, `next`: one page of orphan candidates, filtered and paged in memory |
+| GET | `/webui/api/projects/:id/graph/node/:node_id/blast?depth=&limit=` | `generation`, `node`, `metrics`, `dependents`, `tests`, `entry_points`, `absence`: the reverse `calls`/`imports` closure of one node |
 | POST | `/webui/api/projects/:id/tools/:tool` | `{"envelope":<Envelope<Value>>,"toon":"<the payload as TOON>"}`, whatever the envelope status |
 
 Project IDs are 64 lowercase hex digits: SHA-256 of the exact UTF-8 registry `root`. Tool names are ASCII
@@ -171,15 +174,67 @@ lay it out itself. The dashboard uses it and no longer polls the viewport, which
 The new endpoints include the graph generation. They are also available under `/api/graph/`
 with a required `project_id` query parameter. Reindex an existing project once to publish its layout.
 
+The three health routes report what the publish measured, and the only walk they add is the blast
+radius (`rust/crates/sangkar-cli/src/webui/health.rs`). `/graph/health` accepts no query key and answers
+`generation`, `basis`, `totals`, `relations`, `limits`, `cycles` and `hubs`. `basis` names what the
+answer was read from: schema `"0004"`, `cycle_source: "scc_id"`, `coupling_source: "ca/ce"`, the hub
+predicate (`min_fan_in` 25, `max_instability` 0.30) and the adjacency a blast radius walks (`nodes`,
+`edges`, `complete`, which is `false` once either read hit its cap of 60,000 nodes or 400,000 edges).
+`totals` counts the census (`cycles`, `cycle_nodes`, `orphans`, `hubs`) and `relations` says whether
+each list is that whole total: `"eq"` when it is, `"gte"` when a cap bit or the census is itself a
+floor. `limits` publishes the caps it applied. `cycles` lists the largest components first, up to
+100 of them, each with `scc_id`, `size`, `crosses_files` and up to 12 `members` (`members_truncated`
+when the component is larger than that), each member carrying `id`, `qn`, `kind`, `path` and
+`start_line`; `hubs` lists up to 50 nodes with `ca >= 25` and `instability <= 0.30`, each with its
+identity, `path`, `start_line`, degrees, `ca`, `ce`, `instability` and `blast_size`.
+
+`/graph/health/orphans` filters the 2,000 published candidates in memory and pages the result.
+`q` is trimmed and matched case-insensitively against `qn` or `path`; a value over 200 characters,
+an empty value, or an unknown or duplicate key is `400 invalid_argument`. `after` is a plain decimal
+offset into the filtered list, not a signed cursor, and `limit` defaults to 100 with a maximum of
+200. `total` counts the filtered candidates, and `relation` is `"gte"` only when the candidate scan
+filled its 2,000-row cap. `next` is the next offset as a string, or `null` on the last page. `items`
+carries `id`, `qn`, `kind`, `path`, `start_line` and `end_line`; `end_line` is `null` when the
+generation's snapshot does not hold that id.
+
+`/graph/node/:node_id/blast` is the one number the dashboard computes for itself: a reverse walk over
+`calls` and `imports` (`rust/crates/sangkar-domain/src/blast.rs`), never over `contains` or
+`tested_by`. `depth` is `all` (the default, every hop) or 1 to 64; `limit` is 1 to 500, default 500,
+and bounds both `dependents.items` and `tests`. `node` carries the symbol's identity, path, lines and
+`is_test`. `metrics` is `null` when the publish has no `node_metrics` row for the node; otherwise it
+holds the degrees, `ca`, `ce`, `instability`, `tested_depth` and `cycle`, with `instability` `null` at
+`ca + ce == 0` and `cycle` (`{scc_id, size}`) `null` unless the publish marked the node `in_cycle`
+and named its component. `dependents.items` lists `id`, `qn`, `kind`, `path`, `start_line`, `hop`,
+`via` and `is_test`, where `hop` is the shortest distance and `via` the edge kind that first reached
+the row (`calls` outranks `imports`). `total` counts the whole closure with the seed excluded,
+`truncated` is `true` whenever the rows are fewer than `total` (a `depth` cut sets it too),
+`relation` is `"eq"` only when both adjacency reads were complete, `max_hop` is the largest hop the
+page shows (`0` for an empty page) and `kinds` is `["calls","imports"]`. `tests` lists the tests among
+those reached rows, under the same `depth` and `limit`. `entry_points` is always `[]`, and
+`absence.entry_points` carries the reason: `no published entry-point rows: is_entry is unpopulated
+and no endpoint pass runs`. A node id that is not decimal digits is `400 invalid_argument`; an id
+the published graph does not hold is `404 not_found`; a store with no published generation is
+`409 not_indexed`.
+
+`ca`, `ce`, `scc_id`, `in_cycle`, the cycle list, the orphan candidates and the hub predicate are the
+published `node_metrics` columns [DATABASE.md](DATABASE.md) §3.4 describes (migration
+`raw/0004_graph_health`, plan `.ppm/graph-health`), read through the store's `read::health` and
+`read::blast`. These routes derive none of it again and add no migration; a database migrated from
+v4 answers the column defaults until its next publish, so reindex once for real numbers. The
+dashboard computes only the blast radius: one reverse walk per `(project, generation)` over a
+snapshot it caches for at most four generations, and the same snapshot resolves every path, line and
+`is_test` the payloads print. The three health routes are canonical only: none has an `/api/graph`
+alias.
+
 ## Errors
 
-Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:175-190,213-243`).
+Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/src/webui/api.rs:220-236,259-289`).
 
 | HTTP | Code | When |
 |---|---|---|
 | 400 | `invalid_argument` | Bad Host or Origin, non-JSON POST, bad path, query or JSON object, invalid cursor token, bad `since`, a login body that is not one `{"password":"…"}` object |
 | 401 | `unauthorized` | No usable `Authorization: Bearer` token on an API route in password mode (`Authentication required.`), or a wrong password on `POST /webui/api/session` (`Incorrect password.`, after 250 ms) |
-| 404 | `not_found` | Unknown endpoint, or unknown static path |
+| 404 | `not_found` | Unknown endpoint, unknown static path, or a node id the published graph does not hold |
 | 404 | `project_not_found` | Project ID is not in the current registry (`projects.rs:42-50`) |
 | 405 | `method_not_allowed` | Wrong method on an API route, checked before argument validation; `Allow` names the accepted method |
 | 409 | `not_indexed` | No published index for the project |

@@ -6,22 +6,31 @@ use sangkar_core::envelope::Envelope;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use std::sync::Mutex;
 
 use super::api::{
-    ApiError, FileEntry, Handler, Project, ProjectId, Request, Response, SymbolEntry, Telemetry,
-    ToolAnswer, ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery, ViewportQuery, route,
+    ApiError, BlastQuery, FileEntry, Handler, OrphansQuery, Project, ProjectId, Request, Response,
+    SymbolEntry, Telemetry, ToolAnswer, ToolDescriptor, TreeEntries, TreeMode, TreePage, TreeQuery,
+    ViewportQuery, route,
 };
+use super::health::HealthCache;
 use super::projects::{ProjectNotFound, list_projects, resolve_project};
-use super::{graph, telemetry, tools, tree};
+use super::{graph, health, telemetry, tools, tree};
 
 pub struct WebUiApi {
     startup: AppConfig,
+    /// The blast facts one publish was read into, keyed by `(project, generation)` so a dashboard
+    /// asking three questions about one graph pays for one adjacency read. Built outside the lock.
+    health: Mutex<HealthCache>,
 }
 
 impl WebUiApi {
     #[must_use]
     pub fn new(startup: AppConfig) -> Self {
-        Self { startup }
+        Self {
+            startup,
+            health: Mutex::new(HealthCache::new()),
+        }
     }
 
     /// `target` is origin-form, with the raw path and query, as [`Request`] expects.
@@ -29,6 +38,7 @@ impl WebUiApi {
     pub fn handle(&self, method: &str, target: &str, body: &[u8]) -> Response {
         let mut service = Service {
             startup: &self.startup,
+            health: &self.health,
             missing: None,
         };
         let response = route(
@@ -49,6 +59,7 @@ impl WebUiApi {
 
 struct Service<'a> {
     startup: &'a AppConfig,
+    health: &'a Mutex<HealthCache>,
     missing: Option<ProjectNotFound>,
 }
 
@@ -200,6 +211,30 @@ impl Handler for Service<'_> {
     fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError> {
         let config = self.project(project_id)?;
         graph::neighbors(&config, id)
+    }
+
+    fn graph_health(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        health::health(&config, self.health, project_id)
+    }
+
+    fn graph_health_orphans(
+        &mut self,
+        project_id: &ProjectId,
+        query: &OrphansQuery,
+    ) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        health::orphans(&config, self.health, project_id, query)
+    }
+
+    fn graph_node_blast(
+        &mut self,
+        project_id: &ProjectId,
+        id: i64,
+        query: &BlastQuery,
+    ) -> Result<Value, ApiError> {
+        let config = self.project(project_id)?;
+        health::blast(&config, self.health, project_id, id, query)
     }
 
     fn tool(

@@ -1,3 +1,4 @@
+pub mod blast;
 pub mod context;
 pub mod coverage;
 pub mod edges;

@@ -1,10 +1,12 @@
 import { Maximize, Minus, Plus } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
+import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
   GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
   hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, toScreen, zoomAt,
 } from '../../helper.ts';
+import NodeInspector from './NodeInspector.jsx';
 
 const COLORS = [...GRAPH_KINDS, 'other'];
 const ZOOM_STEP = 1.6;
@@ -27,6 +29,15 @@ const EDGE_ALPHA = 0.5;
 // dotted under the solid calls: a file and its symbols connect even when nothing calls across them.
 const STRUCTURE_ALPHA = 0.22;
 const STRUCTURE_DASH = [2, 3];
+// A blast radius dims the skeleton it leaves behind instead of removing it, so the radius reads as a
+// distance and not as a second filter. The closure is drawn back over the dim at full strength.
+const DIM_NODE_ALPHA = 0.16;
+const DIM_EDGE_ALPHA = 0.06;
+// Hop 1 is the ring a reader acts on; every further hop thins out with the distance.
+const CLOSURE_WIDTH = 1.6;
+const CLOSURE_WIDTH_FAR = 1.0;
+// The near closure a dimmed graph keeps named, in hops from the seed.
+const CLOSURE_LABEL_HOP = 2;
 const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is about 16%.
 const DRAG_THRESHOLD = 4;
 // Long enough to read as a move, short enough not to lag behind a click.
@@ -41,6 +52,25 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const kindOf = node => (GRAPH_KINDS.includes(node.kind) ? node.kind : 'other');
 // Reading order, so Arrow keys walk nodes predictably.
 const byPosition = (a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// `blastDerived` keys its closure edges `source>target:kind`; a draw pass has to build that same text
+// from a projection edge, whose endpoints are already strings. `CLOSURE_KINDS` and the walk itself
+// stay in `health.ts`: this is the key, not a second derivation.
+const closureKey = edge => `${edge.source}>${edge.target}:${edge.kind}`;
+
+// The name a status sentence uses: the payload's own `name`, or the label the canvas already knows how
+// to build when the publish left it null.
+const symbolLabel = node => (typeof node?.name === 'string' && node.name !== '' ? node.name : graphLabel(node));
+
+// The ring a circle carries, as a theme token: the keyboard cursor and the blast seed own the
+// foreground, the closure wears the accent border, and the one-hop trace keeps the accent it always had.
+// `null` draws no ring.
+function ringToken(id, emphasis, related, focusId, activeId) {
+  if (id === activeId || id === emphasis?.seedId) return 'foreground';
+  if (emphasis?.nodes.has(id)) return 'accent-border';
+  if (id === focusId || related.has(id)) return 'accent';
+  return null;
+}
 
 // The background patch under a forced label. `roundRect` is optional, and a missing one must not throw.
 function roundedBox(context, x, y, width, height, radius) {
@@ -66,14 +96,16 @@ function boundsOf(nodes) {
   return { min_x: minX, max_x: maxX, min_y: minY, max_y: maxY };
 }
 
-function GraphCanvas({ project, generation, filter, selected, selectionKey, onSelect, onStale, onActive }) {
+function GraphCanvas({ project, generation, filter, selected, selectionKey, intent, onSelect, onClear, onStale, onActive }) {
   const canvasRef = useRef(null);
   const drag = useRef(null);
   const frame = useRef(0);
   // The running focus animation, so a new target or a drag can take the camera over mid-flight.
   const motion = useRef(0);
   const pendingCamera = useRef(null);
-  const neighbourRequest = useRef(null);
+  // One controller per selection: the one-hop trace and the blast radius it was asked beside are
+  // aborted together, so a second click can never leave half a radius on screen.
+  const selectionRequest = useRef(null);
   // The id this canvas itself selected; a selection echo must not recentre the camera under the pointer.
   const emitted = useRef(null);
   const wheel = useRef(null);
@@ -91,6 +123,16 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   const [layout, setLayout] = useState(null);
   const [workerReady, setWorkerReady] = useState(false);
   const [focus, setFocus] = useState(null);
+  // The blast reply for the current selection: the seed id it was asked for, the payload, and the
+  // failure when the server could not answer. `null` draws the graph undimmed.
+  const [blast, setBlast] = useState(null);
+  // The inspector's disclosure, owned here so a fresh selection opens the card again.
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  // The drawer's highlight intent, applied on its `seq` only. The canvas never fetches for it and never
+  // re-runs the layout, so its whole effect is the highlight and the camera.
+  const [intentIds, setIntentIds] = useState(null);
+  // What the drawer called the set it asked for, so the dim carries a caption and not just a colour.
+  const [intentLabel, setIntentLabel] = useState(null);
   const [activeId, setActiveId] = useState(null);
   // Mirrors activeId for the key handler: two arrow presses inside one render would otherwise both
   // read the old id and land on the first node twice.
@@ -115,7 +157,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
       observer.disconnect();
       cancelAnimationFrame(frame.current);
       cancelAnimationFrame(motion.current);
-      neighbourRequest.current?.abort();
+      selectionRequest.current?.abort();
     };
   }, []);
 
@@ -217,6 +259,19 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     return { nodes: moved, edges, bounds: current.bounds ?? boundsOf(moved) };
   }, [active, current]);
 
+  // The closure one blast reply highlights over the edges on screen. One memo for the whole payload: a
+  // radius must not be re-walked per frame, and the projection edges are the only input that can change
+  // while a reply is held.
+  const derived = useMemo(
+    () => (blast?.data ? blastDerived(rendered.edges, blast.data, blast.id) : null),
+    [blast, rendered.edges],
+  );
+  // What the canvas dims around. The drawer's intent carries an id set and no walk, so it highlights
+  // those nodes and dims the rest; a blast reply carries the closure it derived.
+  const emphasis = useMemo(() => (derived ?? (intentIds
+    ? { seedId: null, hops: new Map(), nodes: intentIds, edges: new Set() }
+    : null)), [derived, intentIds]);
+
   const nodes = rendered.nodes;
   const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
   const view = camera ?? fit ?? NO_VIEW;
@@ -233,16 +288,26 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   // because a 35k-edge subgraph must not be rescanned for every frame of a pointer move.
   const hoverNeighbours = useMemo(() => neighbourIds(rendered.edges, hoverId), [rendered.edges, hoverId]);
   const forcedIds = useMemo(() => {
-    const ids = new Set(hoverNeighbours);
-    for (const id of [hoverId, activeId, focus?.id]) {
+    const ids = new Set();
+    const add = id => {
       if (id !== undefined && id !== null) ids.add(String(id));
+    };
+    // Under a dim, a name outside the radius is noise: only the ones the eye must be able to read claim
+    // a box and a measuring pass — the seed, the near hops, the pointer and the keyboard cursor.
+    if (emphasis) {
+      add(emphasis.seedId);
+      // An intent carries no walk, so its own ids are the whole near closure it wants named.
+      if (emphasis.hops.size === 0) for (const id of emphasis.nodes) ids.add(id);
+      for (const [id, hop] of emphasis.hops) if (hop <= CLOSURE_LABEL_HOP) ids.add(id);
+      add(hoverId);
+      add(activeId);
+      return ids;
     }
-    for (const entry of [...(focus?.incoming ?? []), ...(focus?.outgoing ?? [])]) {
-      const id = entry?.node?.id;
-      if (id !== undefined && id !== null) ids.add(String(id));
-    }
+    for (const id of hoverNeighbours) ids.add(id);
+    for (const id of [hoverId, activeId, focus?.id]) add(id);
+    for (const entry of [...(focus?.incoming ?? []), ...(focus?.outgoing ?? [])]) add(entry?.node?.id);
     return ids;
-  }, [hoverNeighbours, hoverId, activeId, focus]);
+  }, [emphasis, hoverNeighbours, hoverId, activeId, focus]);
 
   // Every filter change re-extracts and re-lays out: only the active nodes and only the active edges reach
   // the worker, so a removed relation cannot keep pulling its endpoints.
@@ -317,6 +382,10 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
       if (near(point)) inView.push(node);
     }
 
+    // A dimmed radius keeps the skeleton it leaves behind, so the graph reads as dimmed and not as
+    // filtered; the closure edges are skipped here and drawn back over the dim below.
+    const dimmed = emphasis !== null;
+    const closure = emphasis?.edges ?? null;
     // Structure first, so a call line stays readable where both connect the same pair.
     for (const [structure, { dash, alpha, width: lineWidth }] of [
       [true, { dash: STRUCTURE_DASH, alpha: STRUCTURE_ALPHA, width: 0.6 }],
@@ -325,6 +394,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
       context.beginPath();
       for (const edge of rendered.edges) {
         if ((edge.kind !== 'calls') !== structure) continue;
+        if (closure !== null && closure.has(closureKey(edge))) continue;
         const pa = screen.get(edge.source);
         const pb = screen.get(edge.target);
         if (!pa || !pb || !near(pa) || !near(pb)) continue;
@@ -334,10 +404,32 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
       context.setLineDash(dash);
       context.strokeStyle = color('node-edge');
       context.lineWidth = lineWidth;
-      context.globalAlpha = alpha;
+      context.globalAlpha = dimmed ? DIM_EDGE_ALPHA : alpha;
       context.stroke();
     }
     context.setLineDash([]);
+
+    // The radius itself, in the accent: hop 1 is the ring a reader acts on and every further hop thins
+    // out. A seed with no closure edge draws nothing here and keeps only its ring below.
+    if (closure !== null && closure.size > 0) {
+      for (const [hop, lineWidth] of [[1, CLOSURE_WIDTH], [null, CLOSURE_WIDTH_FAR]]) {
+        context.beginPath();
+        for (const edge of rendered.edges) {
+          if (!closure.has(closureKey(edge))) continue;
+          const pa = screen.get(edge.source);
+          const pb = screen.get(edge.target);
+          if (!pa || !pb || !near(pa) || !near(pb)) continue;
+          if ((emphasis.hops.get(edge.target) === 1 ? 1 : null) !== hop) continue;
+          context.moveTo(pa.x, pa.y);
+          context.lineTo(pb.x, pb.y);
+        }
+        context.setLineDash([]);
+        context.strokeStyle = color('accent');
+        context.lineWidth = lineWidth;
+        context.globalAlpha = 1;
+        context.stroke();
+      }
+    }
 
     // 1-hop highlight from the neighbours endpoint. A focused node the filter removed keeps its detail
     // card but is not on the canvas, so it draws no ring and no hop line; a neighbour the filter removed
@@ -375,27 +467,32 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
 
     context.textAlign = 'center';
     context.font = '11px monospace';
-    // Circles in projection order: only the labels below are reordered by priority.
+    // Circles in projection order: only the labels below are reordered by priority. A dimmed radius
+    // draws the nodes outside it as ghosts, and every circle keeps its kind fill either way.
     for (const node of inView) {
       const { x, y } = screen.get(node.id);
+      context.globalAlpha = dimmed && !emphasis.nodes.has(node.id) ? DIM_NODE_ALPHA : 1;
       context.beginPath();
       context.arc(x, y, nodeSize, 0, Math.PI * 2);
       context.fillStyle = palette.get(kindOf(node));
       context.fill();
-      if (node.id === focus?.id || node.id === activeId || related.has(node.id)) {
+      const ring = ringToken(node.id, emphasis, related, focus?.id, activeId);
+      if (ring !== null) {
         context.beginPath();
         context.arc(x, y, nodeSize + 3, 0, Math.PI * 2);
-        context.strokeStyle = color(node.id === activeId ? 'foreground' : 'accent');
+        context.strokeStyle = color(ring);
         context.lineWidth = 1.5;
         context.stroke();
       }
     }
+    context.globalAlpha = 1;
 
     // Only the nodes the canvas shows compete for a label, so a big projection still names a small view.
     // A forced name bypasses that budget — a fit view of thousands of nodes still names the node the
-    // user is on — and over budget only those names are candidates, so the sort stays cheap.
+    // user is on — and over budget only those names are candidates, so the sort stays cheap. Under a
+    // dim, the forced names are the only ones measured at all.
     const budget = inView.length <= LABEL_LIMIT;
-    const candidates = budget ? inView : inView.filter(node => forcedIds.has(node.id));
+    const candidates = dimmed || !budget ? inView.filter(node => forcedIds.has(node.id)) : inView;
     const placed = [];
     const labels = [];
     for (const node of labelOrder(candidates, forcedIds)) {
@@ -434,7 +531,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
         context.fillText(text, x, y + LABEL_BASELINE);
       }
     }
-  }, [rendered, view, nodeSize, focus, activeId, forcedIds, hoverId, width, height, ratio]);
+  }, [rendered, view, nodeSize, focus, activeId, forcedIds, hoverId, width, height, ratio, emphasis]);
 
   function zoomBy(factor) {
     if (!fit) return;
@@ -476,11 +573,19 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   }
 
   function inspect(node, { center = false, notify = true } = {}) {
-    neighbourRequest.current?.abort();
+    selectionRequest.current?.abort();
     const controller = new AbortController();
-    neighbourRequest.current = controller;
+    selectionRequest.current = controller;
     // Layout ids are strings; tree symbols carry a numeric id, so normalise to compare and highlight.
     setFocus({ id: String(node.id), node, incoming: [], outgoing: [], loading: true, error: null });
+    // A new selection owns the canvas: the radius of the previous one and the drawer's highlight go
+    // away, then the two replies below install the new state together.
+    setBlast(null);
+    setIntentIds(null);
+    setIntentLabel(null);
+    // A new selection opens its card: one collapsed for the previous symbol must not hide the numbers
+    // the click just asked for.
+    setInspectorOpen(true);
     if (notify) {
       emitted.current = String(node.id);
       onSelect(graphSymbol(node));
@@ -502,13 +607,71 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
           setFocus({ id: String(node.id), node, incoming: [], outgoing: [], loading: false, error: error.message });
         }
       });
+    // The radius is asked for beside the one-hop trace, under the same controller: a second selection
+    // aborts both, and a publish mid-flight discards both instead of mixing generations.
+    api(projectPath(project.id, `/graph/node/${encodeURIComponent(node.id)}/blast`), { signal: controller.signal })
+      .then(payload => {
+        if (controller.signal.aborted) return;
+        if (!isGraphBlast(payload)) throw new TypeError('Unexpected project graph blast.');
+        if (payload.generation !== generation) {
+          onStale();
+          return;
+        }
+        setBlast({ id: String(node.id), data: payload, error: null });
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        // The one-hop trace stays on screen; a radius the server could not answer leaves the graph
+        // undimmed and says why in the status line, rather than dimming around a radius nobody measured.
+        setBlast({ id: String(node.id), data: null, error: error.message });
+      });
+  }
+
+  // Esc and the caption's "Esc to clear" share one path: abort whatever is in flight, drop the focus and
+  // the highlight this canvas owns, and let the page clear the selection it owns.
+  function clear() {
+    selectionRequest.current?.abort();
+    setFocus(null);
+    setBlast(null);
+    setIntentIds(null);
+    setIntentLabel(null);
+    onClear();
+  }
+
+  // A dependent row opens its symbol exactly as a click on its circle would: the payload's id is
+  // numeric where the projection's is text, and `graphSymbol` is the selection shape the page takes.
+  function selectDependent(row) {
+    onSelect(graphSymbol(row));
+  }
+
+  // The card's highlight action frames the radius this canvas already emphasises. The payload names a
+  // component's size and never its members, so no set is invented here; a one-node radius (a
+  // recursive self-call) has no span to fit, so it keeps the zoom the reader chose and only centres.
+  function highlightRadius() {
+    if (!fit || !emphasis || !width || !height) return;
+    const known = rendered.nodes.filter(node => emphasis.nodes.has(node.id));
+    if (known.length === 0) return;
+    const next = fitCamera(boundsOf(known), width, height);
+    animateTo({
+      zoom: known.length === 1 ? view.zoom : clamp(next.zoom, fit.zoom * MIN_ZOOM, fit.zoom * GRAPH_MAX_ZOOM),
+      cx: next.cx,
+      cy: next.cy,
+    });
   }
 
   // A symbol picked outside the canvas (Explorer, a neighbour card, a re-selection) recentres the camera on
   // its node. A selection this canvas just emitted is skipped, so clicking a node never moves the view.
   useEffect(() => {
     const id = selected?.id === undefined || selected?.id === null ? null : String(selected.id);
-    if (!id) return;
+    // A cleared selection — Esc, or the header's Clear focus — leaves nothing to highlight: the canvas
+    // drops the ring and the radius it drew around the old focus instead of dimming a graph the page no
+    // longer names.
+    if (!id) {
+      selectionRequest.current?.abort();
+      setFocus(null);
+      setBlast(null);
+      return;
+    }
     if (emitted.current === id) {
       emitted.current = null;
       return;
@@ -517,6 +680,26 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
     else inspect(selected, { center: true, notify: false });
   }, [selectionKey, selected?.id]);
 
+  // The drawer's intent moves the camera and nothing else: no request, no layout, and no change to the
+  // published coordinates. `seq` is the whole dependency, so a re-render that repeats the same highlight
+  // cannot restart the glide, and the ids are read from the render that names the new seq.
+  const intentSeq = intent?.seq ?? null;
+  useEffect(() => {
+    // A cleared intent is the drawer closing or Esc: the dim it installed must go with it, or the
+    // canvas keeps a highlight whose caption was just removed and nothing on the page explains it.
+    if (intentSeq === null) {
+      setIntentIds(null);
+      setIntentLabel(null);
+      return;
+    }
+    const ids = new Set((Array.isArray(intent?.ids) ? intent.ids : []).map(String));
+    setIntentIds(ids);
+    setIntentLabel(typeof intent?.label === 'string' && intent.label ? intent.label : null);
+    if (!width || !height) return;
+    const known = rendered.nodes.filter(node => ids.has(node.id));
+    if (known.length) animateTo(fitCamera(boundsOf(known), width, height));
+  }, [intentSeq]);
+
   // Hover carries an identity, not just a boolean: the hovered node's name is a forced label.
   function hoverOn(hit) {
     setHover(hit !== null);
@@ -524,6 +707,11 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   }
 
   function keydown(event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      clear();
+      return;
+    }
     const steps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -561,6 +749,22 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   } else if (projection.nodes !== null && shown > 0 && !active.edges.length && !filter.hideDisconnected) {
     notes.push('The active nodes share no selected relation.');
   }
+
+  // The sentence a highlight owes the reader, so a dim is never colour alone: the seed's name, the one
+  // sentence `hopCaption` writes (a capped or `gte` page reads "X of Y", never as a small radius), and
+  // the way out. A radius the server could not answer is reported here beside the one-hop trace it kept.
+  const blastCaption = blast?.data
+    ? `Blast radius of ${symbolLabel(blast.data.node)} · ${hopCaption(blast.data.dependents)} · Esc to clear`
+    : null;
+  const blastError = blast?.error ? ` · blast: ${blast.error}` : '';
+  // The drawer's highlight, named: `hopCaption` does not apply here because the drawer names a set of
+  // symbols rather than a walk, and a dim with no sentence beside it is colour alone.
+  const intentCaption = intentIds && intentLabel
+    ? `Highlight: ${intentLabel} · ${intentIds.size} symbol${intentIds.size === 1 ? '' : 's'} · Esc to clear`
+    : null;
+  // The card's whole input, read from the blast state this canvas already holds: the payload once it
+  // lands, and the failure when the route could not answer. Neither yet is the walk still running.
+  const inspector = focus ? { id: blast?.id ?? focus.id, data: blast?.data ?? null, error: blast?.error ?? null } : null;
 
   return (
     <>
@@ -609,6 +813,13 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
         onPointerLeave={() => hoverOn(null)}
         onLostPointerCapture={() => { drag.current = null; setPanning(false); hoverOn(null); }}
       />
+      {/* A sibling of the canvas, never a child: the card owns its own pointer and keyboard events and
+          the canvas keeps every click, wheel and arrow key outside this panel. */}
+      {focus && (
+        <NodeInspector open={inspectorOpen} inspect={inspector} dependents={blast?.data?.dependents ?? null}
+          onSelect={selectDependent} onHighlight={highlightRadius} onClose={clear}
+          onToggle={() => setInspectorOpen(value => !value)} />
+      )}
       <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-panel/90 px-2 py-1 text-[11px] text-muted">
         <p id="project-graph-help" class="min-w-0 truncate" aria-live="polite">
           {focusNode ? `${focusNode.kind}: ${focusNode.qn}` : projection.nodes === null ? 'Loading nodes…'
@@ -616,6 +827,9 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
           {focus && !activeNode && focus.loading ? ' · loading neighbours…' : ''}
           {focus && !activeNode && focus.error ? ` · neighbours: ${focus.error}` : ''}
           {focus && !activeNode && !focus.loading && !focus.error ? ` · ${focus.incoming.length} in, ${focus.outgoing.length} out` : ''}
+          {blastCaption ? ` · ${blastCaption}` : ''}
+          {intentCaption ? ` · ${intentCaption}` : ''}
+          {blastError}
         </p>
         <div class="pointer-events-auto flex shrink-0 gap-1">
           <button type="button" class="dashboard-control px-2" aria-label="Zoom out" disabled={!fit || view.zoom <= fit.zoom * MIN_ZOOM} onClick={() => zoomBy(1 / ZOOM_STEP)}><Minus class="size-3.5" /></button>
@@ -632,7 +846,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, onSe
   );
 }
 
-export default function GraphBody({ state, project, symbol, selectionKey, onSelect, onStale, onRetry, filter, onActive }) {
+export default function GraphBody({ state, project, symbol, selectionKey, intent, onSelect, onClear, onStale, onRetry, filter, onActive }) {
   return (
     <div data-slot="graph-body" class="relative min-h-[clamp(16rem,56dvh,46rem)] min-w-0 flex-1 bg-panel bg-[radial-gradient(var(--color-grid-dot)_1px,transparent_1px)] bg-size-[18px_18px] lg:min-h-0">
       {state.status === 'loading' && <p role="status" class="p-3 text-sm text-muted">Loading project graph…</p>}
@@ -643,7 +857,8 @@ export default function GraphBody({ state, project, symbol, selectionKey, onSele
       </div>}
       {state.status === 'empty' && <p role="status" class="p-3 text-sm text-muted">No nodes in the published graph.</p>}
       {state.status === 'ready' && <GraphCanvas key={state.generation} project={project} generation={state.generation}
-        filter={filter} selected={symbol} selectionKey={selectionKey} onSelect={onSelect} onStale={onStale} onActive={onActive} />}
+        filter={filter} selected={symbol} selectionKey={selectionKey} intent={intent} onSelect={onSelect} onClear={onClear}
+        onStale={onStale} onActive={onActive} />}
     </div>
   );
 }

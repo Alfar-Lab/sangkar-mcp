@@ -15,8 +15,21 @@ pub const TREE_PAGE_SIZE: usize = 100;
 const PREFIX: &str = "/webui/api/";
 const TREE_CURSOR_TOOL: &str = "webui.tree";
 pub const VIEWPORT_DEFAULT_LIMIT: usize = 2_000;
+/// `graph/health/orphans` page size when the request names none; the handler returns at most this.
+pub const ORPHAN_PAGE_DEFAULT: usize = 100;
+/// The largest orphan page a request may ask for.
+pub const ORPHAN_PAGE_MAX: usize = 200;
+/// The most dependents `graph/node/:id/blast` lists, and the default when the request names none.
+pub const BLAST_DEPENDENTS_MAX: usize = 500;
+/// The deepest hop a blast request may name; `depth=all` walks unbounded.
+pub const BLAST_DEPTH_MAX: u16 = 64;
+/// The longest `q` an orphan filter accepts, so a request cannot force a 2 000-row scan of a
+/// megabyte pattern.
+pub const MAX_QUERY_CHARS: usize = 200;
 pub const GRAPH_ALIAS_PREFIX: &str = "/api/graph/";
 const VIEWPORT_KEYS: &[&str] = &["min_x", "max_x", "min_y", "max_y", "limit", "types"];
+const ORPHANS_KEYS: &[&str] = &["q", "after", "limit"];
+const BLAST_KEYS: &[&str] = &["depth", "limit"];
 const ALIAS_VIEWPORT_KEYS: &[&str] = &[
     "project_id",
     "min_x",
@@ -33,6 +46,27 @@ pub struct ViewportQuery {
     pub bounds: Bounds,
     pub limit: usize,
     pub types: Vec<String>,
+}
+
+/// Parsed `graph/health/orphans` query: a text filter, an offset and a page size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrphansQuery {
+    /// Matched case-insensitively against `qn` or `path` after trimming; never longer than
+    /// [`MAX_QUERY_CHARS`].
+    pub q: Option<String>,
+    /// An offset into the filtered candidate list, so two pages of one generation cannot overlap.
+    pub after: Option<usize>,
+    /// 1..=[`ORPHAN_PAGE_MAX`].
+    pub limit: usize,
+}
+
+/// Parsed `graph/node/:id/blast` query: how far the walk may go and how many dependents to list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlastQuery {
+    /// `None` walks every hop; `Some(n)` keeps hops `<= n`, for `n` in 1..=[`BLAST_DEPTH_MAX`].
+    pub depth: Option<u16>,
+    /// 1..=[`BLAST_DEPENDENTS_MAX`].
+    pub limit: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -96,6 +130,18 @@ pub enum Route {
     GraphNeighbors {
         project_id: ProjectId,
         id: i64,
+    },
+    GraphHealth {
+        project_id: ProjectId,
+    },
+    GraphHealthOrphans {
+        project_id: ProjectId,
+        query: OrphansQuery,
+    },
+    GraphNodeBlast {
+        project_id: ProjectId,
+        id: i64,
+        query: BlastQuery,
     },
     Tool {
         project_id: ProjectId,
@@ -383,6 +429,21 @@ pub trait Handler {
     fn graph_projection(&mut self, project_id: &ProjectId) -> Result<Value, ApiError>;
     /// `NotFound` when the node is not in the published graph.
     fn graph_neighbors(&mut self, project_id: &ProjectId, id: i64) -> Result<Value, ApiError>;
+    /// Cycles, hubs, orphans and the census, read from the published health columns.
+    fn graph_health(&mut self, project_id: &ProjectId) -> Result<Value, ApiError>;
+    /// One page of the orphan candidates, filtered in memory.
+    fn graph_health_orphans(
+        &mut self,
+        project_id: &ProjectId,
+        query: &OrphansQuery,
+    ) -> Result<Value, ApiError>;
+    /// One node's blast radius; `NotFound` when the published graph has no such node.
+    fn graph_node_blast(
+        &mut self,
+        project_id: &ProjectId,
+        id: i64,
+        query: &BlastQuery,
+    ) -> Result<Value, ApiError>;
     fn tool(
         &mut self,
         project_id: &ProjectId,
@@ -415,6 +476,19 @@ pub fn route(request: Request<'_>, handler: &mut impl Handler) -> Response {
             .map(|page| Response::json(200, page)),
         Ok(Route::GraphNeighbors { project_id, id }) => handler
             .graph_neighbors(&project_id, id)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphHealth { project_id }) => handler
+            .graph_health(&project_id)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphHealthOrphans { project_id, query }) => handler
+            .graph_health_orphans(&project_id, &query)
+            .map(|page| Response::json(200, page)),
+        Ok(Route::GraphNodeBlast {
+            project_id,
+            id,
+            query,
+        }) => handler
+            .graph_node_blast(&project_id, id, &query)
             .map(|page| Response::json(200, page)),
         Ok(Route::Tool {
             project_id,
@@ -489,6 +563,31 @@ pub fn parse_request(request: Request<'_>) -> Result<Route, ApiError> {
                 _ => return Err(invalid),
             };
             Ok(Route::Graph { project_id, after })
+        }
+        ["projects", id, "graph", "health"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            graph_fields(query, &[])?;
+            Ok(Route::GraphHealth { project_id })
+        }
+        ["projects", id, "graph", "health", "orphans"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            let fields = graph_fields(query, ORPHANS_KEYS)?;
+            Ok(Route::GraphHealthOrphans {
+                project_id,
+                query: orphans_query(&fields)?,
+            })
+        }
+        ["projects", id, "graph", "node", node, "blast"] if !id.is_empty() => {
+            require_request(&request, "GET")?;
+            let project_id = ProjectId::parse(id)?;
+            let fields = graph_fields(query, BLAST_KEYS)?;
+            Ok(Route::GraphNodeBlast {
+                project_id,
+                id: node_id(node)?,
+                query: blast_query(&fields)?,
+            })
         }
         ["projects", id, "graph", "viewport"] if !id.is_empty() => {
             require_request(&request, "GET")?;
@@ -633,6 +732,67 @@ fn viewport_query(fields: &[(String, String)]) -> Result<ViewportQuery, ApiError
         limit,
         types,
     })
+}
+
+/// One query value by key. [`graph_fields`] has already refused an unknown or repeated key.
+fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(k, _)| k.as_str() == key)
+        .map(|(_, value)| value.as_str())
+}
+
+/// A non-negative decimal offset. ASCII digits only, so `+1` and a sign are refused rather than
+/// accepted by `str::parse`'s own grammar.
+fn decimal(raw: &str) -> Result<usize, ApiError> {
+    let invalid = ApiError::InvalidArgument;
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid);
+    }
+    raw.parse().map_err(|_| invalid)
+}
+
+/// `graph/health/orphans`: `q` filters, `after` offsets into the filtered list, `limit` pages it.
+fn orphans_query(fields: &[(String, String)]) -> Result<OrphansQuery, ApiError> {
+    let invalid = ApiError::InvalidArgument;
+    let limit = match field(fields, "limit") {
+        None => ORPHAN_PAGE_DEFAULT,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=ORPHAN_PAGE_MAX).contains(n))
+            .ok_or(invalid)?,
+    };
+    let q = match field(fields, "q") {
+        None => None,
+        Some(raw) if raw.chars().count() > MAX_QUERY_CHARS => return Err(invalid),
+        Some(raw) => Some(raw.to_owned()),
+    };
+    let after = field(fields, "after").map(decimal).transpose()?;
+    Ok(OrphansQuery { q, after, limit })
+}
+
+/// `graph/node/:id/blast`: `depth` is `all` or 1..=[`BLAST_DEPTH_MAX`], `limit` 1..=[`BLAST_DEPENDENTS_MAX`].
+fn blast_query(fields: &[(String, String)]) -> Result<BlastQuery, ApiError> {
+    let invalid = ApiError::InvalidArgument;
+    let depth = match field(fields, "depth") {
+        None | Some("all") => None,
+        Some(raw) => Some(
+            raw.parse::<u16>()
+                .ok()
+                .filter(|n| (1..=BLAST_DEPTH_MAX).contains(n))
+                .ok_or(invalid)?,
+        ),
+    };
+    let limit = match field(fields, "limit") {
+        None => BLAST_DEPENDENTS_MAX,
+        Some(raw) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=BLAST_DEPENDENTS_MAX).contains(n))
+            .ok_or(invalid)?,
+    };
+    Ok(BlastQuery { depth, limit })
 }
 
 fn node_id(raw: &str) -> Result<i64, ApiError> {
@@ -894,6 +1054,36 @@ mod tests {
                 return Err(ApiError::NotFound);
             }
             self.answer(json!({"id": id.to_string()}))
+        }
+
+        fn graph_health(&mut self, project_id: &ProjectId) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(json!({"generation": "gen-1"}))
+        }
+
+        fn graph_health_orphans(
+            &mut self,
+            project_id: &ProjectId,
+            query: &OrphansQuery,
+        ) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            self.answer(json!({
+                "q": query.q, "after": query.after, "limit": query.limit,
+            }))
+        }
+
+        fn graph_node_blast(
+            &mut self,
+            project_id: &ProjectId,
+            id: i64,
+            query: &BlastQuery,
+        ) -> Result<Value, ApiError> {
+            assert_eq!(project_id.as_str(), ID);
+            if id == 404 {
+                self.calls += 1;
+                return Err(ApiError::NotFound);
+            }
+            self.answer(json!({"id": id.to_string(), "depth": query.depth, "limit": query.limit}))
         }
 
         fn tool(
@@ -1343,6 +1533,107 @@ mod tests {
                 next,
             };
             check_error(Response::tree(&id, &TreeMode::Files, page), 500, "internal");
+        }
+    }
+
+    #[test]
+    fn health_routes_parse_queries_and_reject_out_of_range_ones() {
+        let mut fake = Fake::default();
+        let base = format!("/webui/api/projects/{ID}/graph");
+        let health = fake.request("GET", &format!("{base}/health"), b"");
+        assert_eq!(health.status, 200);
+        assert_eq!(health.body, json!({"generation": "gen-1"}));
+        check_error(
+            fake.request("GET", &format!("{base}/health?limit=1"), b""),
+            400,
+            "invalid_argument",
+        );
+
+        let orphans = fake.request("GET", &format!("{base}/health/orphans"), b"");
+        assert_eq!(orphans.status, 200);
+        assert_eq!(
+            orphans.body,
+            json!({"q": null, "after": null, "limit": ORPHAN_PAGE_DEFAULT})
+        );
+        let filtered = fake.request(
+            "GET",
+            &format!("{base}/health/orphans?q=caf%C3%A9%20main&after=20&limit=5"),
+            b"",
+        );
+        assert_eq!(
+            filtered.body,
+            json!({"q": "café main", "after": 20, "limit": 5})
+        );
+        let longest = "a".repeat(MAX_QUERY_CHARS);
+        assert_eq!(
+            fake.request("GET", &format!("{base}/health/orphans?q={longest}"), b"")
+                .status,
+            200
+        );
+        for query in [
+            "limit=0".to_owned(),
+            "limit=201".to_owned(),
+            "after=-1".to_owned(),
+            "after=1.5".to_owned(),
+            "after=+1".to_owned(),
+            "q=".to_owned(),
+            "q=a&q=b".to_owned(),
+            "depth=1".to_owned(),
+            format!("q={longest}a"),
+        ] {
+            check_error(
+                fake.request("GET", &format!("{base}/health/orphans?{query}"), b""),
+                400,
+                "invalid_argument",
+            );
+        }
+
+        let blast = fake.request("GET", &format!("{base}/node/7/blast"), b"");
+        assert_eq!(blast.status, 200);
+        assert_eq!(
+            blast.body,
+            json!({"id": "7", "depth": null, "limit": BLAST_DEPENDENTS_MAX})
+        );
+        let bounded = fake.request("GET", &format!("{base}/node/7/blast?depth=3&limit=25"), b"");
+        assert_eq!(bounded.body, json!({"id": "7", "depth": 3, "limit": 25}));
+        assert_eq!(
+            fake.request("GET", &format!("{base}/node/7/blast?depth=all"), b"")
+                .body,
+            blast.body
+        );
+        for query in [
+            "depth=0",
+            "depth=65",
+            "depth=deep",
+            "limit=0",
+            "limit=501",
+            "after=1",
+        ] {
+            check_error(
+                fake.request("GET", &format!("{base}/node/7/blast?{query}"), b""),
+                400,
+                "invalid_argument",
+            );
+        }
+        check_error(
+            fake.request("GET", &format!("{base}/node/abc/blast"), b""),
+            400,
+            "invalid_argument",
+        );
+        check_error(
+            fake.request("GET", &format!("{base}/node/404/blast"), b""),
+            404,
+            "not_found",
+        );
+        let denied = fake.request("POST", &format!("{base}/health"), b"{}");
+        assert_eq!(denied.allow, Some("GET"));
+        // The health routes are canonical only: no `/api/graph` alias answers them.
+        for path in [
+            format!("/api/graph/health?project_id={ID}"),
+            format!("/api/graph/health/orphans?project_id={ID}"),
+            format!("/api/graph/node/7/blast?project_id={ID}"),
+        ] {
+            check_error(fake.request("GET", &path, b""), 404, "not_found");
         }
     }
 

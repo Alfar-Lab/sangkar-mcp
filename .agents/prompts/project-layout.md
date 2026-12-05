@@ -56,7 +56,8 @@ rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, 
   rust/crates/sangkar-store/src/publish.rs       stage → seal → rename, and the discard path
   rust/crates/sangkar-store/src/read/            the GraphReader boundary: nodes, edges, metrics, coverage,
                                                  files, health.rs (coupling, cycles, orphans, the census),
-                                                 reader.rs (the aggregate), context.rs (ToolContext)
+                                                 reader.rs (the aggregate), context.rs (ToolContext),
+                                                 blast.rs (the calls/imports adjacency, the hubs, a component's size)
 
 rust/crates/sangkar-domain/         the answers, over the reader
   rust/crates/sangkar-domain/src/resolve.rs      one free-text query to at most one node, or an honest ambiguity
@@ -66,6 +67,7 @@ rust/crates/sangkar-domain/         the answers, over the reader
   rust/crates/sangkar-domain/src/diff.rs         the one change-set computation
   rust/crates/sangkar-domain/src/freshness.rs    is the generation a reader serves still true of the tree?
   rust/crates/sangkar-domain/src/unresolved.rs   the unresolved taxonomy, its census and the `material` predicate
+  rust/crates/sangkar-domain/src/blast.rs        the unbounded reverse walk over `calls`/`imports`, with hops
 
 rust/crates/sangkar-tools/          one module per tool: manifest (description + arguments) + handler
   rust/crates/sangkar-tools/src/registry.rs      the seven tools in tools/list order — the one table
@@ -116,6 +118,10 @@ rust/crates/sangkar-cli/            the `sangkar` binary; the only crate that na
   rust/crates/sangkar-cli/src/store_lifecycle.rs what the handle opened, and when a newer generation landed
   rust/crates/sangkar-cli/src/webui/mod.rs        API router and standalone service; project registry,
                                                  telemetry snapshots, tree and project graph pages, tool calls
+  rust/crates/sangkar-cli/src/webui/health.rs     the health routes: `graph/health` for the census,
+                                                 `graph/health/orphans` for one page of candidates, and
+                                                 `graph/node/:id/blast` for one node's radius; cached per
+                                                 `(project, generation)`, read through `read::health` and `read::blast`
   rust/crates/sangkar-cli/src/webui/server.rs     the loopback HTTP transport: static dashboard and /webui/api, one origin,
                                                  and the opt-in password mode (`SANGKAR_PASSWORD`) with its session gate
   rust/crates/sangkar-cli/src/webui/assets.rs     serves the build.rs manifest; unavailable (503) without webui-assets
