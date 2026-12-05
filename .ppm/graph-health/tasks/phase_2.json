@@ -22,9 +22,18 @@
         ],
         "verify": "Read back both files against the handlers. Done when: every key named in TOOLS-SPEC.md and agent/SKILL.md exists in the emitted payload, every argument named exists in its manifest, no field is documented that the code does not produce, and the impact example's arithmetic reproduces against risk::score for the facts it states."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T11:22:17Z",
+          "detail": "TOOLS-SPEC §0.5/3/4/5/6/9/10 + agent/SKILL.md: payload.health (cycles, orphans, last), detail:health (cycle_nodes, ref_classes, circular_dependencies, orphan_symbols, cycles_total/orphans_total, 2500 default), impact multipliers + term-by-term 0.62->0.84 example, search instability/flags, trace cycle. Keys checked against handlers; summary + coverage_risk tests pass."
+        },
+        {
+          "time": "2026-12-05T11:24:01Z",
+          "detail": "TOOLS-SPEC: payload.health + detail health (keys, 2500 default, two totals), impact six terms then CYCLE_MULTIPLIER 0.25 / HUB_MULTIPLIER 0.20 + two drivers with worked example 0.62/0.84, search ranking instability/flags + hub thresholds (stale §5 rows fixed), trace cycle. SKILL.md mirrored. Also aligned search's manifest detail text; search 40, mcp_surface 26, fmt/clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-05T11:24:04Z"
     },
     {
       "agent": "implement",
@@ -45,9 +54,18 @@
         ],
         "verify": "Read back both files against the tree. Done when: every path named in them exists, the data model lists all four new columns, and each new test file has a test-map row naming the change it guards."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T11:13:20Z",
+          "detail": "project-layout.md: node_metrics + ca/ce/scc_id/in_cycle; store read block + health.rs; index persist block + health.rs. test-map.md: 3 new rows (read_health, golden_overlay, amendments.json via goldens.rs), 3 amended (migrate v5, risk multipliers, persist_finalize). 21 test fns verified; all paths ls OK; boundary gate 8 passed. rules.md untouched: no manifest/lock diff, no print macro."
+        },
+        {
+          "time": "2026-12-05T11:14:10Z",
+          "detail": "project-layout: read/health.rs + persist/health.rs in the tree blocks, node_metrics line gains ca/ce/scc_id/in_cycle + instability-on-read, raw/0003+0004 listed, golden count 19/57->20/60; the add-a-column recipe needed no change. test-map: 3 new rows, 4 amended. rules.md migration sentence updated. Verified: every path exists, 21 test fns grepped, boundary 8."
+        }
+      ],
+      "updated_at": "2026-12-05T11:14:13Z"
     },
     {
       "agent": "implement",
@@ -68,9 +86,18 @@
         ],
         "verify": "Every number written is reproducible by the query printed beside it, the file names the generation id it was measured at, and no line remains that asserts a count whose basis this change moved. Done when: re-running the printed queries at the same generation returns the written numbers exactly."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T11:20:22Z",
+          "detail": "Fresh full index g-fea9d1 (2026-12-05, 228 files, 5,274 nodes, 19,603 edges) in /tmp/gh-measure-mSehev. gaps-n-future-works.md: census 45 cycles/52 nodes, 852 orphans (895 pre-exclusion), 654/670 classes ca=0 (no instantiates edge), ca p50/p90/p99 0/4/25 all nodes and 1/6/29 coupling; ca>=25 gives 55 nodes, 53 hubs - plan's p90/47-of-5,056 wrong. Gap 1-4 numbers re-measured; queries printed."
+        },
+        {
+          "time": "2026-12-05T11:25:02Z",
+          "detail": "Fresh index g-fea9d1 (5,274 nodes, 19,603 edges): census 45 cycles / 52 cycle nodes / 852 orphans (895 pre-exclusion, 43 removed) / 3,534 coupling nodes; ref_classes 654 of 670; ca p50/p90/p99 = 0/4/25 (coupling-only 1/6/29); the 25 cut is the p99, selecting 55 of which 53 are hubs. Corrected the stale p90 and 47-of-5,056 claim in search/handler, TOOLS-SPEC, gaps. Printed queries re-run: identical"
+        }
+      ],
+      "updated_at": "2026-12-05T11:25:05Z"
     },
     {
       "agent": "verify",
@@ -95,10 +122,15 @@
         ],
         "verify": "cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test -p sangkar-boundary && cd .. && npm --prefix webui run build. Done when: every command exits 0, the suite count is at least the baseline 1,054 plus the new tests, no file under rust/tests/golden/ other than amendments.json or rust/tests/vectors/ was modified, and the five observations in plan.objective.md's Done-when section each reproduce."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T12:10:28Z",
+          "detail": "Independent audit PASS: fmt 0, clippy 0, workspace 1155 passed/0 failed/1 pre-existing ignored (72 suites, +101 over 1054), boundary 8, goldens 60/60 identical (14 appended + 8 replaced), webui build 0 and webui/ diff-free. Five Done-when observations 5/5 at g-73fac2: health 45/852, detail 5 cycles [4,3,2,2,1] + 25 orphans, search flags [hub,cycle], trace cycle true, impact cycle driver."
+        }
+      ],
+      "updated_at": "2026-12-05T12:10:31Z"
     }
   ],
-  "updated_at": "2026-12-04T09:53:44Z"
+  "updated_at": "2026-12-05T12:10:31Z"
 }

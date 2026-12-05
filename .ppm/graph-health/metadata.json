@@ -1,7 +1,7 @@
 {
   "title": "Graph health: SCC, instability and orphan candidates inside the seven tools",
   "created-at": "04-12-2026 09:48",
-  "updated-at": "04-12-2026 09:53",
+  "updated-at": "05-12-2026 12:10",
   "base-commit": "131d123633262e59654162782d5df7248bc881f8",
   "files": {
     "plan.objective.md": "plan.objective.md",

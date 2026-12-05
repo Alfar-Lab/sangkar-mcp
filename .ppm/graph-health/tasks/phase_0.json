@@ -24,9 +24,18 @@
         ],
         "verify": "cd rust && cargo test -p sangkar-store --test migrate && cargo test -p sangkar-boundary. Done when: the migrate suite passes, `SELECT name FROM pragma_table_info('node_metrics')` on a freshly migrated database lists ca, ce, scc_id and in_cycle, and schema_version() returns 5."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:07:58Z",
+          "detail": "Wrote raw/0004_graph_health.sql (4 ALTERs + 2 indexes), MIGRATIONS->5 and schema_version const 5, migrate tests (v4->v5 columns/indexes/version + v4-pin refusal), DATABASE.md mermaid/DDL/index plan/migration history. Verify: migrate 11 passed, boundary 8 passed, fmt clean, no warnings."
+        },
+        {
+          "time": "2026-12-05T09:08:41Z",
+          "detail": "raw/0004_graph_health.sql (4 ALTER + 2 INDEX), MIGRATIONS[5], schema_version 5, DATABASE.md. Tests: v4->v5 forward (pragma columns/issues, defaults, pre-migration row), v5 refused by v4-pinned build (const cannot be lowered: pair pinned as data). Verify: migrate 9->11 passed, boundary 8, fmt clean."
+        }
+      ],
+      "updated_at": "2026-12-05T09:08:43Z"
     },
     {
       "agent": "implement",
@@ -54,9 +63,18 @@
         ],
         "verify": "cd rust && cargo test -p sangkar-index --test persist_finalize && cargo test -p sangkar-index --test census && cargo test -p sangkar-boundary. Done when: a three-node cycle fixture reports one cycle of three members; a node with only contains edges reports ca=0, ce=0, scc_id set, in_cycle=0; a self-call reports in_cycle=1; a second publish that adds one edge closing a cycle reports the new cycle while the first publish reported none; the census suite passes unchanged."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:20:32Z",
+          "detail": "persist/health.rs: COUPLING_KINDS, HealthReport, derive_health (iterative Tarjan, explicit frame stack; self-loops). Called in finalize_generation after degrees/FTS, before the generation insert; GenerationResult.health added. Four columns written in ID_BATCH=400 batches, one prepared 5-param UPDATE. Verify: persist_finalize 13 passed, census 2 passed, boundary 8 passed; fmt+clippy clean."
+        },
+        {
+          "time": "2026-12-05T09:22:59Z",
+          "detail": "persist/health.rs: COUPLING_KINDS, HealthReport, derive_health, iterative Tarjan (frame stack), self-loop cycle-of-one, ca/ce from one edge read, per-node UPDATE in ID_BATCH chunks; called after sync_fts before tombstones/generation, unconditional. Verify: persist_finalize 11->13 passed, census 2, boundary 8, clippy/fmt clean, no rusqlite in index."
+        }
+      ],
+      "updated_at": "2026-12-05T09:23:03Z"
     },
     {
       "agent": "implement",
@@ -84,9 +102,22 @@
         ],
         "verify": "cd rust && cargo test -p sangkar-store --test read_health && cargo test -p sangkar-store --test read_reader && cargo test -p sangkar-store --test read_nodes_edges && cargo test -p sangkar-boundary. Done when: read_health passes, instability() returns None for a contains-only node and 0.05 for a node with ca=19, ce=1, health_census counts self-loops as cycles, and read_reader/read_nodes_edges are untouched and still pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:19:56Z",
+          "detail": "metrics.rs: +ca/ce/scc_id/in_cycle, instability() None at ca+ce==0, Some(0.05) at 19/1. health.rs: keys reader.health.census|cycles|orphans|sccIds, 4 GraphReader methods. reader_golden: comment+doc bullet only. read_health 7, read_reader 24, read_nodes_edges 8, boundary 8, reader_golden 1, migrate 11 pass; fmt+clippy clean. Deviation: read_nodes_edges.rs:607,619 literals needed the 4 fields."
+        },
+        {
+          "time": "2026-12-05T09:24:04Z",
+          "detail": "NodeMetrics{+ca,+ce,+scc_id,+in_cycle, instability() None when ca+ce==0}, read/health.rs (CycleRow/OrphanRow/HealthCensus, 4 static keys), 4 GraphReader methods, metrics_text projection, 7 read_health tests. Verify: read_health 7, read_reader 24, read_nodes_edges 8, reader_golden 1, migrate 11, boundary 8, clippy/fmt clean. Left broken (unowned): 9 E0046 impls + 4 literals."
+        },
+        {
+          "time": "2026-12-05T09:29:01Z",
+          "detail": "Follow-up: the 9 GraphReader impls + 4 NodeMetrics literals no task owned were repaired (StoreReader delegates to the inner reader; 8 test doubles answer zeros/empty/None; literals get ca:0,ce:0,scc_id:None,in_cycle:false). Additions only. Workspace check, fmt, clippy clean; tools 183, domain 94, store 112, index 176, boundary 8."
+        }
+      ],
+      "updated_at": "2026-12-05T09:29:01Z"
     },
     {
       "agent": "implement",
@@ -109,9 +140,18 @@
         ],
         "verify": "cd rust && cargo test -p sangkar-domain --test coverage_risk. Done when: a fact set with Default impact facts scores exactly the pre-change value; in_cycle alone lifts a 0.40 base to 0.50; widest_instability 0.05 with max_indegree 42 scores above the same facts at 0.95; the clamp holds at 1.0; the driver order is asserted; and the existing band-boundary tests at 0.33/0.66 pass unchanged."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:04:19Z",
+          "detail": "Implement: ImpactedFacts +widest_instability/+cycle_nodes/+in_cycle (Eq dropped: f64), CYCLE_MULTIPLIER 0.25, HUB_MULTIPLIER 0.20, fan_in_share, drivers_of hub parenthetical + cycle sentence, 6 new tests. Verify: coverage_risk 32 passed (was 26). Outside ownership: 5 sangkar-tools struct literals now E0063, needing ..ImpactedFacts::default()."
+        },
+        {
+          "time": "2026-12-05T09:10:31Z",
+          "detail": "risk.rs: ImpactedFacts{+widest_instability,+cycle_nodes,+in_cycle, Eq->PartialEq}, CYCLE_MULTIPLIER 0.25, HUB_MULTIPLIER 0.20, fan_in_share, cycle+hub drivers, bands untouched. Verify: coverage_risk 26->32 passed, clippy clean. Defect fixed: 4 lib + 1 test literal needed `..ImpactedFacts::default()` (impact+summary handler, tests/summary.rs); score-neutral."
+        }
+      ],
+      "updated_at": "2026-12-05T09:10:36Z"
     },
     {
       "agent": "implement",
@@ -134,9 +174,18 @@
         ],
         "verify": "cd rust && cargo test -p sangkar-core --test golden_overlay && cargo test -p sangkar-boundary. Done when: apply() inserts an absent key at the end of an object and the result re-serialises with that key last; apply() errors naming the pointer when the key is already present; added_keys reports a dotted path for a key the expected document lacks; and no dependency was added to Cargo.toml."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:05:44Z",
+          "detail": "Implement: core::golden_overlay (Amendment, amendments_from, apply, added_keys) registered in lib.rs + 14 tests. Verify: golden_overlay 14 passed, boundary 8 passed (3 suites), core 225 passed/1 pre-existing ignored, clippy -D warnings + fmt clean. No Cargo.toml/lock change; only the 3 owned files touched."
+        },
+        {
+          "time": "2026-12-05T09:10:28Z",
+          "detail": "core::golden_overlay: Amendment{pointer,value}, amendments_from (file-keyed table, RFC6901 checked), apply (creates parents, appends last, refuses an occupied site), added_keys (dotted, stops at a new subtree); lib.rs +1; 14 tests. Verify: golden_overlay 14 passed, boundary 8, core 225 passed, clippy/fmt clean, no Cargo.toml change."
+        }
+      ],
+      "updated_at": "2026-12-05T09:10:36Z"
     },
     {
       "agent": "verify",
@@ -161,10 +210,15 @@
         ],
         "verify": "cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p sangkar-core -p sangkar-store -p sangkar-domain -p sangkar-index -p sangkar-boundary && cargo test -p sangkar-index --test census. Done when: all of the above exits 0 and git status shows only task-owned paths (no fixture database modified)."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:51:23Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T09:36:58Z",
+          "detail": "Gate independent run by auditor: fmt 0, clippy 0, five crates 615 passed/0 failed/1 ignored (42 suites), census 2/0, cargo check 0. Scope exact 33/33 paths, nothing under tests/parity/fixtures, tests/golden, tests/vectors touched, migrations 0000-0003 untouched, zero rusqlite in index/domain/tools/core. PASS."
+        }
+      ],
+      "updated_at": "2026-12-05T09:37:02Z"
     }
   ],
-  "updated_at": "2026-12-04T09:51:23Z"
+  "updated_at": "2026-12-05T09:37:02Z"
 }
