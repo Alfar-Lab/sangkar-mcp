@@ -21,9 +21,14 @@
         ],
         "verify": "npm --prefix webui run build exits 0 and ! rg -n \"fetch\\(|api\\(\" webui/src/pages/sangkar/components/main_panel/HealthDrawer.jsx succeeds (no matches). Done when the component renders from props alone, exposes the three tabs with roles and arrow keys, and uses only theme tokens (rg -n \"#[0-9a-fA-F]{3,6}\" prints nothing)."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:33:38Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T19:28:25Z",
+          "detail": "Props-only HealthDrawer: Cycles/Hubs/Orphans tablist (aria-selected, roving tabIndex, arrows/Home/End, survives re-render), rows are named buttons, gte/truncated partial captions, em dash absence, orphan paging via onPage(cursor|null). rg fetch/api+hex empty; 119 unit, 17 graph: e2e, 41 e2e, build+cargo 0; /tmp render 23/23. file: webui/src/pages/sangkar/components/main_panel/HealthDrawer.jsx"
+        }
+      ],
+      "updated_at": "2026-12-05T19:29:27Z"
     },
     {
       "id": "TASK-014",
@@ -47,9 +52,18 @@
         ],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" all exit 0. Done when opening the drawer issues exactly one health request, a generation change refetches it, and a cycle click produces a highlight caption without a new projection request."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:54:28Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T19:43:08Z",
+          "detail": "Toggle+drawer wired in ProjectGraph/GraphHeader: census once per generation (settled guard, AbortController), orphans limit=100 with 250ms q debounce + after, offset trail for Previous, cycle/hub click -> onSelect + seq-stamped intent. Observed: open=1 health, tabs=0, gen1->gen2 refetch=2, cycle click digest changed, projection=1. files: ProjectGraph.jsx, GraphHeader.jsx"
+        },
+        {
+          "time": "2026-12-05T19:44:38Z",
+          "detail": "Health toggle in GraphHeader (aria-expanded + aria-controls=health-drawer) and ProjectGraph owns healthOpen/census/orphan state/query/intent. One census per generation (censusFor sentinel), 250ms debounce, abort per page, offset trail for Previous. Orchestrator fix: GraphBody ignored a null intent seq, so closing the drawer left the canvas dimmed; it now clears intentIds. 119 unit, 41 e2e pass."
+        }
+      ],
+      "updated_at": "2026-12-05T19:44:43Z"
     },
     {
       "id": "TASK-015",
@@ -68,9 +82,22 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"health:\" exits 0, then the whole suite (no grep) exits 0. Done when each new spec asserts a request count or a caption and no existing spec body changed."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:33:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T19:56:56Z",
+          "detail": "8 health: specs (toggle->1 census, tabs/arrows, cycle highlight, hub->trace qn, orphan debounce+q+after+total, partial census, 409 not_indexed, Esc); e2e 49/49, unit 119, build+cargo 0, append-only +311; defects: ProjectGraph:120 sends q= -> 400 on /graph/health/orphans; intent label has no caption. file: webui/e2e/dashboard.spec.js"
+        },
+        {
+          "time": "2026-12-05T20:02:59Z",
+          "detail": "Retry 2: 8 health: specs; 4 edited (cycle highlight caption, orphan default URL without q, 409 route override deleted + real orphan 409 asserted, Esc asserts caption then cleared). grep health: 8/8, full e2e 49/49, unit 119/119. Perturbation proved cycle caption bites. 31 HEAD test bodies byte-identical. files: webui/e2e/dashboard.spec.js"
+        },
+        {
+          "time": "2026-12-05T20:04:31Z",
+          "detail": "8 health: specs: toggle + one census, tab switch without refetch, arrow keys/aria-selected, cycle caption with no projection, hub select into the trace panel, orphan debounce/paging/total, partial note, 409 sentence, Esc clearing caption. Orchestrator fixed both defects they exposed (orphan q= 400; missing caption); retry dropped the test-only route override. 49 e2e, 119 unit, 9 webui_api pass."
+        }
+      ],
+      "updated_at": "2026-12-05T20:04:35Z"
     },
     {
       "id": "TASK-016",
@@ -89,10 +116,15 @@
         "steps": [],
         "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e all exit 0. Done when the report names the total spec count, states that scope graph and health specs both passed, and shows no modified line in a pre-existing spec."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:54:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T20:12:52Z",
+          "detail": "unit 119/119 (40 suites); build 0 (2212 mod); cargo 0; e2e 49/49, 0 fail (dash 43+pw 6, 39.8s); graph: 17/17; health: 8/8. Spec diff: 3 removed lines all in mockGraph helper (0 expects); +100 fixtures, +459 EOF (138 ph1 graph + 321 health), no hunk in a pre-existing test body; expect 151 to 297; no skip/fixme; drawer fetch none; no invalid_argument; bin 03:05:56 > src 02:57:51. PASS"
+        }
+      ],
+      "updated_at": "2026-12-05T20:13:25Z"
     }
   ],
-  "updated_at": "2026-12-04T10:33:44Z"
+  "updated_at": "2026-12-05T20:13:25Z"
 }

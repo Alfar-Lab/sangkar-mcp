@@ -1,7 +1,7 @@
 {
   "title": "Sangkar WebUI architectural health",
   "created-at": "04-12-2026 09:51",
-  "updated-at": "04-12-2026 10:34",
+  "updated-at": "05-12-2026 20:28",
   "base-commit": "131d123633262e59654162782d5df7248bc881f8",
   "files": {
     "plan.objective.md": "plan.objective.md",
@@ -18,6 +18,7 @@
     "04-12-2026 09:55": "added phase 0-3 task packets and corrected the parity claim to the changed-plus-impacted subset",
     "04-12-2026 09:58": "added hub_count/isolate_count to the domain surface, made hub/orphan relations explicit, and rewrote the parity spec to resolve ids via trace and match changed paths",
     "04-12-2026 10:00": "recorded the concurrent .ppm/graph-health plan, the colliding files and the dirty worktree baseline; added the reconciliation question",
-    "04-12-2026 10:33": "aligned with .ppm/graph-health: phase 0 now reads the published ca/ce/scc_id/in_cycle columns and reader surface, owns only the blast walk, and parity is asserted against summary/search/trace/impact"
+    "04-12-2026 10:33": "aligned with .ppm/graph-health: phase 0 now reads the published ca/ce/scc_id/in_cycle columns and reader surface, owns only the blast walk, and parity is asserted against summary/search/trace/impact",
+    "05-12-2026 17:49": "amended the phase_0 invariant: read/reader.rs takes five additive SqliteReader delegations to read::blast, because the plan reproduced the reader wiring for every other read module except this one and Conn::prepared is pub"
   }
 }

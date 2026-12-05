@@ -16,9 +16,18 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep parity: exits 0. Done when the spec fails if any displayed metric disagrees with the tool answer and the fixture repo is unmodified."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:32:09Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T20:20:35Z",
+          "detail": "parity spec passes: census totals & cycle-member qns = summary health; 3 blasts' in/out/instability = search ranking; helper's dependent run (via calls) = neighbors incoming; radius members vs impact seeds. Fixture has 0 cycles, 0 hubs, so those branches are vacuous (scc sets empty on both). 147 lines appended; suite 50/50; files: webui/e2e/dashboard.spec.js"
+        },
+        {
+          "time": "2026-12-05T20:21:09Z",
+          "detail": "One parity: spec over the real daemon, no route mocks: census totals + cycle member qns vs summary detail health, hubs gated ca>=25/I<=0.30 and checked against search ranking's hub flag, three radii vs trace/search/neighbors/impact. 50 e2e pass. Limit: the fixture has 0 cycles and 0 hubs (max ca 2), so those branches are vacuous; webui_api.rs proves them with a real hub and cycle."
+        }
+      ],
+      "updated_at": "2026-12-05T20:21:12Z"
     },
     {
       "id": "TASK-018",
@@ -38,9 +47,14 @@
         ],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast_scale exits 0 and the same command with --test blast still exits 0. Done when the test completes in a normal run, reports no stack overflow on the 5 000-node chain, and the progress entry records the measured duration."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:32:16Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T20:18:44Z",
+          "detail": "15k facts/130k edges: 5k chain (hops 1..4999), 200 hubs ~500 fan-in, 50 3-cycles, 9550 pool, 100 isolates, 25k dups; 7 tests pass; observed duration 1.49s; files: rust/crates/sangkar-domain/tests/blast_scale.rs"
+        }
+      ],
+      "updated_at": "2026-12-05T20:19:41Z"
     },
     {
       "id": "TASK-019",
@@ -57,9 +71,14 @@
         "steps": [],
         "verify": "git diff --check exits 0 and rg -n 'read_blast|blast_scale|graph-health' .agents/prompts/test-map.md finds the new rows after the other plan's rows. Done when both files keep their existing structure and no claim contradicts the seven-tool surface."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:32:22Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T20:19:18Z",
+          "detail": "test-map.md +7 rows (read_blast, domain blast, blast_scale, graph/health routes, webui helpers, blast+health e2e, parity). project-layout.md +3 module lines (store read/blast.rs, domain blast.rs, cli webui/health.rs with its 3 routes); graph-health text untouched bar one list comma. git diff --check clean; blast_scale.rs and parity: spec confirmed present."
+        }
+      ],
+      "updated_at": "2026-12-05T20:19:41Z"
     },
     {
       "id": "TASK-020",
@@ -78,10 +97,19 @@
         "steps": [],
         "verify": "export PATH=\"$(echo ~/.rustup/toolchains/1.100.0-*/bin):$PATH\"; npm --prefix webui test; npm --prefix webui run build; cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets; npm --prefix webui run test:e2e; cargo test --locked --manifest-path rust/Cargo.toml --workspace; git diff --check. All must exit 0. Done when the report names the workspace and spec counts and confirms tools/list and the migrations owned by .ppm/graph-health are unchanged by this plan."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:32:28Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T20:26:03Z",
+          "detail": "G1 unit 119 tests/40 suites pass; G2 vite build ok; G3 bundled build ok; G4 e2e 50/50 (44 dash+6 pwd); G5 workspace 1197 passed 0 failed (1 ign); G6 diff --check 0. mcp_surface 26, instructions 13 (5490-byte pin). 0004 node_metrics cols+instability+read::health+detail health/ranking present; graph-health plan complete; migrations+tools/list untouched. PASS"
+        },
+        {
+          "time": "2026-12-05T20:28:23Z",
+          "detail": "Delivery gate PASS: 1197 workspace tests (75 binaries), 121 node tests, 50 e2e specs, webui-assets build, git diff --check all green; migrations untouched (only 0004 from graph-health, committed at a073172), tools/list and the 5490-byte INSTRUCTIONS pin unchanged. Orchestrator then closed the last Done-when gap: cycles now render cross-file first via cyclesForAudit, pinned by 2 new tests."
+        }
+      ],
+      "updated_at": "2026-12-05T20:28:28Z"
     }
   ],
-  "updated_at": "2026-12-04T10:32:28Z"
+  "updated_at": "2026-12-05T20:28:28Z"
 }

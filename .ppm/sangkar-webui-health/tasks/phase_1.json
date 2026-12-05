@@ -22,9 +22,14 @@
         ],
         "verify": "npm --prefix webui test exits 0. Done when graph-health.test.js passes and its cases assert the hop orientation rule, the highlight sets under truncation, and that the validators reject a payload missing generation, absence or dependents."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:35Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:26:44Z",
+          "detail": "Added webui/src/pages/sangkar/health.ts: isGraphHealth/isOrphanPage/isGraphBlast, frozen CLOSURE_KINDS, blastDerived (string hop keys, hop-oriented edge keys), cycleEdgeKeys, instabilityText, hopCaption, orphanMatches. Tests 25/25; full suite 118/118; vite build ok; esbuild compiles module."
+        }
+      ],
+      "updated_at": "2026-12-05T18:30:41Z"
     },
     {
       "id": "TASK-008",
@@ -40,9 +45,14 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0. Done when the existing graph specs pass unchanged and the new stubs are inert (no spec asserts them yet)."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:43Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:30:05Z",
+          "detail": "mockGraph gained health/orphans/blast stubs (object override, paged candidate list, per-id callback) and calls.health/orphans/blast record path+query; orphans honours q/after/limit with server total/next/relation; defaults name fixture ids 1-6. e2e --grep graph: 13 passed; other mockGraph spec 1 passed; webui unit 118 passed; files: webui/e2e/dashboard.spec.js"
+        }
+      ],
+      "updated_at": "2026-12-05T18:30:45Z"
     },
     {
       "id": "TASK-009",
@@ -69,9 +79,14 @@
         ],
         "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" all exit 0. Done when the existing graph specs pass unchanged, the projection is still requested once per generation, and no selection triggers a layout request."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:53:50Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:40:57Z",
+          "detail": "GraphBody: blast fetch beside neighbours, one controller + generation check; blastDerived memo; dim pass 0.16/0.06, closure accent 1.6/1.0, seed foreground ring; intent seq sets ids+camera; Esc via onClear; status caption. ProjectGraph threads intent+onClear; helper.ts untouched (CLOSURE_KINDS in health.ts). 118 unit, build, cargo, 13/13 e2e; live: 1 blast per select, dim+caption verified."
+        }
+      ],
+      "updated_at": "2026-12-05T18:42:00Z"
     },
     {
       "id": "TASK-010",
@@ -95,9 +110,18 @@
         ],
         "verify": "npm --prefix webui run build exits 0 and npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0 after the bundled build. Done when the card renders only from props, uses no hard-coded colour (rg -n \"#[0-9a-fA-F]{3,6}\" on the new file prints nothing) and an absent degree renders as a dash rather than 0."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:34:15Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:57:27Z",
+          "detail": "NodeInspector.jsx (open/inspect/dependents/onSelect/onHighlight/onClose/onToggle) mounted in GraphBody beside the canvas; absent degrees/I/depth render as em dash, null cycle as 'no cycle'; no hex colours. 118 unit, 37 e2e (13 graph:) pass, build 0. files: NodeInspector.jsx, GraphBody.jsx. Gap: health.ts isReachedTest needs kind; /blast tests rows omit it."
+        },
+        {
+          "time": "2026-12-05T18:59:12Z",
+          "detail": "NodeInspector.jsx added (props-only, role=region + aria-expanded, dashes for absent fields, theme tokens only) and mounted in GraphBody. Orchestrator fix: health.ts isReachedTest demanded kind, but /blast tests[] rows carry only id/qn/path/start_line/hop, so every payload reaching a test was rejected; relaxed to the served shape + pinned. 119 node tests, 13 graph e2e, build pass."
+        }
+      ],
+      "updated_at": "2026-12-05T18:59:15Z"
     },
     {
       "id": "TASK-011",
@@ -116,9 +140,14 @@
         "steps": [],
         "verify": "npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e -- --grep \"graph:\" exits 0. Done when the new specs pass and git diff shows no changed line inside an existing test body."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:54:04Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T19:06:58Z",
+          "detail": "Four graph: specs: inspector In 2/Out 0/I 0.0000 + caption 'Blast radius of helper · 1 dependent within 1 hop · Esc to clear'; Esc clears card/caption/selection; stale blast generation discarded (no card/caption/41, no refetch, selection kept); click = one neighbors('2') + one blast. e2e graph: 17 passed 0 failed; webui test 119 pass. Diff +138/-0 at EOF, existing test bodies byte-identical."
+        }
+      ],
+      "updated_at": "2026-12-05T19:07:42Z"
     },
     {
       "id": "TASK-012",
@@ -139,10 +168,15 @@
         "steps": [],
         "verify": "npm --prefix webui test && npm --prefix webui run build && cargo build --locked --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets && npm --prefix webui run test:e2e all exit 0, then cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api exits 0. Done when the report names the unit and spec counts and states that no existing spec was modified."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T09:54:09Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T19:11:29Z",
+          "detail": "npm test 119/119; vite build ok (2211 mods); cargo build webui-assets ok; e2e 41/41 pass; cargo test webui_api 9/9. Binary 02:08:22 > src health.ts 01:58:20 > dist 02:08:16; fixture spawns target/debug/sangkar (include_bytes dist manifest). Spec diff +255/-3: 3 deleted lines all mockGraph helper old268-270; tests 31->35, expect 151->191, no skip/fixme; no existing spec modified. PASS"
+        }
+      ],
+      "updated_at": "2026-12-05T19:11:57Z"
     }
   ],
-  "updated_at": "2026-12-04T10:34:15Z"
+  "updated_at": "2026-12-05T19:11:57Z"
 }

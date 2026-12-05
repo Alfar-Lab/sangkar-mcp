@@ -23,9 +23,14 @@
         ],
         "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test read_blast && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test read_health && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-boundary` exit 0. Done when no file outside the three owned paths changed, `git status --porcelain rust/crates/sangkar-store/migrations` prints nothing, and the tests pin the kinds predicate, the cap flags and the hub ordering."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:30:39Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T17:41:19Z",
+          "detail": "read::blast: blast_nodes/blast_edges (cap+1 lookahead, complete flag; 60k nodes/400k edges), hub_rows/hub_count (ca>=25, ratio<=0.30 bound as params, ca DESC/ratio ASC/id ASC, negative limit clamped), cycle_size. read_blast 7 pass 4.0s, read_health 7 pass, boundary 8 pass, fmt+clippy clean. sangkar-domain files in worktree are another worker's, untouched."
+        }
+      ],
+      "updated_at": "2026-12-05T17:42:32Z"
     },
     {
       "id": "TASK-002",
@@ -48,9 +53,14 @@
         ],
         "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast` exits 0. Done when the tests pin hop values, order, cap/truncated/total, the seed-at-0 rule, the calls/imports-only filter (a `contains` or `tested_by` edge must not create a dependent) and deterministic output across two runs."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:30:47Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T17:38:51Z",
+          "detail": "Added sangkar_domain::blast: iterative reverse BFS over calls/imports, seed at hop 0, (hop,id) order, true non-seed total, cap+truncated, reachable_tests/hop_of/contains. 14 blast tests + 8 boundary pass (domain suite 108). Files: src/blast.rs, src/lib.rs, tests/blast.rs."
+        }
+      ],
+      "updated_at": "2026-12-05T17:42:34Z"
     },
     {
       "id": "TASK-003",
@@ -79,9 +89,22 @@
         ],
         "verify": "`cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::health && cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --lib webui::api` exit 0. Done when parsing rejects unknown/duplicate/out-of-range inputs, the three payloads carry the served generation and caps, and no existing route test changed."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:31:08Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T17:47:11Z",
+          "detail": "BLOCKED before edits: read::blast takes &Conn but SqliteReader has no accessor (private conn field; public: new/cache_stats/graph_*/paths_page/file_symbols_page; store_lifecycle::open_store is the CLI's only opener). Contract also lacks OrphanRow.end_line and BlastNodeRow.name. Baseline green: cli lib 70, webui::api 13, boundary 8. No files changed."
+        },
+        {
+          "time": "2026-12-05T18:03:49Z",
+          "detail": "Three GET routes: graph/health, graph/health/orphans, graph/node/:id/blast (canonical only); strict query parsing -> 400; WebUiApi holds Mutex<HealthCache> (4 (project,gen) Arc<HealthSnapshot>, built outside lock, FIFO, poison=miss). Files: webui/{health.rs new,api.rs,service.rs,mod.rs}. Tests: health 9, api 14, lib 80, webui_api 5, mcp_surface 26, boundary 8 all ok; fmt+clippy clean."
+        },
+        {
+          "time": "2026-12-05T18:06:33Z",
+          "detail": "Attempt 1 blocked: read::blast conn-first, SqliteReader.conn private. Orchestrator added 5 SqliteReader delegations in read/reader.rs. Retry: health.rs + 3 routes + Mutex<HealthCache> (4 gens, FIFO, poison=miss). 9 health/14 api/5 webui_api/26 mcp_surface/8 boundary pass. Orchestrator fix: truncated = raw.total > kept.len() so depth cut cannot pair an unbounded total with truncated:false."
+        }
+      ],
+      "updated_at": "2026-12-05T18:06:36Z"
     },
     {
       "id": "TASK-004",
@@ -105,9 +128,14 @@
         ],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api exits 0. Done when the parity assertions fail if a hub, cycle or degree disagrees with the tool answer, and no pre-existing assertion was weakened."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:31:44Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:17:47Z",
+          "detail": "webui_api.rs: 4 new health-route tests — column guard naming .ppm/graph-health, 200/400/404/409 shapes+cap boundaries, graph published through finalize_generation, parity vs summary(health)/search(ranking)/neighbors/impact, orphan paging+q, byte-identical repeat, second-publish rebuild. 9/9 webui_api, 26/26 mcp_surface, 8/8 boundary, fmt clean. files: rust/crates/sangkar-cli/tests/webui_api.rs"
+        }
+      ],
+      "updated_at": "2026-12-05T18:18:18Z"
     },
     {
       "id": "TASK-005",
@@ -126,9 +154,14 @@
         "steps": [],
         "verify": "rg -n 'graph/health|graph/blast' docs/my-product/WEBUI.md lists all three routes and git diff --check exits 0. Done when the documented caps, relations and absence rules match TASK-003 JSON exactly and no other doc file changed."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:31:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:13:21Z",
+          "detail": "3 route rows + 4 paragraphs in WEBUI.md: keys, caps 100x12/50/2000, 60k/400k, eq/gte, q/after/limit, depth/limit, metrics null, exact absence string, no /api/graph alias, published node_metrics/read::health source; repaired 2 stale api.rs citations + 404 row. rg 'graph/blast' cannot match /graph/node/:id/blast (corrected pattern lists all 3); diff --check 0; only WEBUI.md changed in docs/."
+        }
+      ],
+      "updated_at": "2026-12-05T18:14:00Z"
     },
     {
       "id": "TASK-006",
@@ -149,10 +182,15 @@
         "steps": [],
         "verify": "cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-store --test migrate --test read_health --test read_blast; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-index --test persist_finalize; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-domain --test blast; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-cli --test webui_api --test mcp_surface; cargo test --manifest-path rust/Cargo.toml --locked -p sangkar-boundary. All must exit 0. Done when the report names the counts, confirms the only migration under rust/crates/sangkar-store/migrations/raw/ newer than the baseline is 0004_graph_health.sql from the other plan (unmodified here), and confirms tools/list is unchanged."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-04T10:31:57Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-05T18:20:50Z",
+          "detail": "migrate 11 read_health 7 read_blast 7 persist_finalize 13 blast 14 webui_api 9 mcp_surface 26 boundary 8 instructions 13, all exit 0. 0004 ca/ce/scc_id/in_cycle L20-23; instability metrics.rs:55; read::health 177/197/226/243; summary DETAIL_HEALTH, search DETAIL_RANKING. migrations porcelain empty; only 0004 newer (graph-health, unmodified); tools/list + INSTRUCTIONS pins pass. PASS"
+        }
+      ],
+      "updated_at": "2026-12-05T18:21:22Z"
     }
   ],
-  "updated_at": "2026-12-04T10:31:57Z"
+  "updated_at": "2026-12-05T18:21:22Z"
 }
