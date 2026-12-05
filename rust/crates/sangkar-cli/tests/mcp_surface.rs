@@ -744,6 +744,9 @@ fn index_publishes_with_coverage_null_on_the_wire() {
     assert!(indexed["read_status"].get("decisive").is_none());
 }
 
+/// One graph answered on both surfaces: every envelope decodes to the same shape, key sets, key order,
+/// array lengths and values, numbers compared by *value* because TOON writes a whole-valued `f64` as an
+/// integer (`1.0` → `1`), which is what `search --detail ranking`'s `instability: 1.0` decodes back as.
 #[test]
 fn toon_and_json_decode_to_one_envelope_on_one_graph_with_no_aliases() {
     let machine = Machine::new("toon-json");
@@ -762,10 +765,9 @@ fn toon_and_json_decode_to_one_envelope_on_one_graph_with_no_aliases() {
         let parsed = without_clock(serde_json::from_str(&text_of(&json.answer(id))).expect("JSON"));
         let decoded =
             without_clock(serde_toon::decode_to_value(&text_of(&toon.answer(id))).expect("TOON"));
-        assert_eq!(
-            decoded, parsed,
-            "answer {id}: TOON and JSON decode differently"
-        );
+        if let Some(difference) = first_difference(&decoded, &parsed) {
+            panic!("answer {id}: TOON and JSON decode differently at {difference}");
+        }
         assert!(
             parsed["read_status"].get("decisive").is_none(),
             "answer {id}"
@@ -790,10 +792,121 @@ fn toon_and_json_decode_to_one_envelope_on_one_graph_with_no_aliases() {
     assert!(first.get("score").is_none() && first.get("degree").is_none());
     assert!(ranked["payload"]["results"][0]["score"].is_number());
     assert!(ranked["payload"]["results"][0]["degree"].is_object());
-    assert_eq!(
-        ranked_toon, ranked,
-        "ranking decodes equal on both surfaces"
-    );
+    if let Some(difference) = first_difference(&ranked_toon, &ranked) {
+        panic!("answer 5: the ranking answer decodes differently at {difference}");
+    }
+}
+
+/// The first place two decoded answers disagree, named by its JSON pointer, or `None` when they are
+/// the same envelope.
+///
+/// Shapes, key sets, key insertion order, array lengths and every non-number compare exactly. Numbers
+/// compare by value, because TOON keeps only one spelling of a whole-valued `f64`: it writes `1.0` as
+/// `1`, and a decoder reads that back as an integer, so only the value survives the round trip. An
+/// integer too large for an `f64` to carry (beyond 2^53) falls back to the exact comparison rather
+/// than rounding onto its neighbour.
+fn first_difference(toon: &Value, json: &Value) -> Option<String> {
+    /// One child step of a JSON pointer (RFC 6901 §3): `~` then `/`, in that order.
+    fn at(path: &str, token: &str) -> String {
+        format!("{path}/{}", token.replace('~', "~0").replace('/', "~1"))
+    }
+
+    /// The value's JSON type, so `1` and `"1"` cannot look alike in a report.
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "bool",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+
+    /// A number as the `f64` it carries, or `None` for an integer no `f64` holds exactly (beyond
+    /// 2^53), where the two numbers stay exact instead of comparing onto one rounded value.
+    fn value_of(number: &serde_json::Number) -> Option<f64> {
+        const EXACT_INT: i128 = 1 << 53;
+        if let Some(integer) = number.as_i64() {
+            return (i128::from(integer).abs() <= EXACT_INT).then_some(integer as f64);
+        }
+        if let Some(integer) = number.as_u64() {
+            return (i128::from(integer) <= EXACT_INT).then_some(integer as f64);
+        }
+        number.as_f64()
+    }
+
+    /// Walks both values in parallel, returning the first difference at its JSON pointer.
+    fn walk(toon: &Value, json: &Value, path: &str) -> Option<String> {
+        let shown = if path.is_empty() { "/" } else { path };
+        match (toon, json) {
+            (Value::Number(toon_number), Value::Number(json_number)) => {
+                let same = match (value_of(toon_number), value_of(json_number)) {
+                    (Some(toon_value), Some(json_value)) => toon_value == json_value,
+                    _ => toon_number == json_number,
+                };
+                if same {
+                    None
+                } else {
+                    Some(format!(
+                        "{shown}: number {toon_number} (TOON) vs number {json_number} (JSON)"
+                    ))
+                }
+            }
+            (Value::Object(toon_fields), Value::Object(json_fields)) => {
+                for key in toon_fields.keys() {
+                    if !json_fields.contains_key(key) {
+                        return Some(format!("{shown}: the key {key:?} is missing from JSON"));
+                    }
+                }
+                for key in json_fields.keys() {
+                    if !toon_fields.contains_key(key) {
+                        return Some(format!("{shown}: the key {key:?} is not in TOON"));
+                    }
+                }
+                // Key order is the envelope's own declaration order, which both surfaces share.
+                for (toon_key, json_key) in toon_fields.keys().zip(json_fields.keys()) {
+                    if toon_key != json_key {
+                        return Some(format!(
+                            "{shown}: the key {json_key:?} sits where TOON has {toon_key:?}"
+                        ));
+                    }
+                }
+                for (key, toon_value) in toon_fields {
+                    if let Some(json_value) = json_fields.get(key)
+                        && let Some(found) = walk(toon_value, json_value, &at(path, key))
+                    {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            (Value::Array(toon_items), Value::Array(json_items)) => {
+                if toon_items.len() != json_items.len() {
+                    return Some(format!(
+                        "{shown}: {} items (TOON) vs {} items (JSON)",
+                        toon_items.len(),
+                        json_items.len()
+                    ));
+                }
+                for (index, (toon_item, json_item)) in toon_items.iter().zip(json_items).enumerate()
+                {
+                    if let Some(found) = walk(toon_item, json_item, &at(path, &index.to_string())) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ if toon == json => None,
+            (toon_other, json_other) => Some(format!(
+                "{shown}: {} {toon_other} (TOON) vs {} {json_other} (JSON)",
+                kind(toon_other),
+                kind(json_other)
+            )),
+        }
+    }
+
+    walk(toon, json, "")
 }
 
 #[test]

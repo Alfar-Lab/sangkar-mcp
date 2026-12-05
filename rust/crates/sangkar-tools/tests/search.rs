@@ -38,6 +38,7 @@ use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::edges::NeighbourEdge;
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::metrics::NodeMetrics;
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
@@ -114,9 +115,108 @@ fn row(
             is_entry: false,
             tested_depth: None,
             reachable_count: None,
+            ca: 0,
+            ce: 0,
+            scc_id: None,
+            in_cycle: false,
         }),
         signature: signature.map(str::to_owned),
     }
+}
+
+/// A row's coupling, as the publish's health pass would have written it.
+///
+/// Kept apart from [`row`] because `in_degree`/`out_degree` and `ca`/`ce` are different
+/// measurements — the degree counts every edge kind, the coupling only `calls`/`imports`/`inherits`/
+/// `implements` — so a flag case names the coupling it is about without disturbing the degree an
+/// order assertion reads.
+fn coupled(mut entry: Row, ca: i64, ce: i64, in_cycle: bool) -> Row {
+    let metrics = entry
+        .metrics
+        .as_mut()
+        .expect("only a measured row can carry coupling degrees");
+    metrics.ca = ca;
+    metrics.ce = ce;
+    metrics.in_cycle = in_cycle;
+    entry
+}
+
+/// One row with a coupling measurement and nothing else a test has to name: no signature, and a
+/// score that keeps the reader's order whatever the flag under test is.
+fn coupling_row(
+    id: i64,
+    qn: &str,
+    kind: &str,
+    file: &str,
+    ca: i64,
+    ce: i64,
+    in_cycle: bool,
+) -> Row {
+    coupled(
+        row(
+            id,
+            qn,
+            kind,
+            file,
+            (1, 2),
+            -(id as f64) / 100.0,
+            Some((ca, ce)),
+            None,
+        ),
+        ca,
+        ce,
+        in_cycle,
+    )
+}
+
+/// The shape the plan names: 38 callers and 2 calls out, so `2 / (38 + 2)` is exactly `0.05` and 38
+/// clears the p99 fan-in cut. It carries a signature, so the wire order can show `signature`
+/// followed by `flags`.
+fn hub_row() -> Row {
+    coupled(
+        row(
+            31,
+            "src/core/hub.ts::Hub",
+            "class",
+            "src/core/hub.ts",
+            (10, 40),
+            -8.5,
+            Some((38, 2)),
+            Some("export class Hub"),
+        ),
+        38,
+        2,
+        false,
+    )
+}
+
+/// The same call the `detail: ranking` tests make, over whichever rows they built.
+fn ranking_answer(rows: Vec<Row>) -> SearchEnvelope {
+    handle(
+        &context(FakeReader::with_rows(rows)),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    )
+}
+
+fn first_result(envelope: &SearchEnvelope) -> &SearchResult {
+    results_of(envelope)
+        .first()
+        .expect("the fixture matched at least one row")
+}
+
+/// One result's keys in wire order: the serialised order, not the declaration's, because a moved
+/// `serde` attribute would move the bytes a client reads.
+fn keys_of(result: &SearchResult) -> Vec<String> {
+    serde_json::to_value(result)
+        .expect("a result is JSON")
+        .as_object()
+        .expect("a result object")
+        .keys()
+        .cloned()
+        .collect()
 }
 
 /// Five hits, best first. `src/core/widget.ts::Widget` is the exact name and the best score, which is
@@ -218,6 +318,9 @@ struct FakeReader {
     /// Every expression handed to `read_node_fts`, shared with the test so it can be read back after
     /// the reader has moved into a context.
     searches: Rc<RefCell<Vec<String>>>,
+    /// Every node id `metrics_for` was asked about, shared with the test for the same reason: a
+    /// non-ranking call must not pay for a join it never shows.
+    metrics_reads: Rc<RefCell<Vec<i64>>>,
     /// Makes the FTS read fail, which a handler must answer with an error envelope.
     broken: bool,
 }
@@ -233,6 +336,7 @@ impl FakeReader {
             generation: Some(GENERATION.to_owned()),
             indexed_at: Some(INDEXED_AT.to_owned()),
             searches: Rc::new(RefCell::new(Vec::new())),
+            metrics_reads: Rc::new(RefCell::new(Vec::new())),
             broken: false,
         }
     }
@@ -277,6 +381,11 @@ impl FakeReader {
     /// The handle a test keeps so it can see what the handler asked the reader for.
     fn searches(&self) -> Rc<RefCell<Vec<String>>> {
         Rc::clone(&self.searches)
+    }
+
+    /// The same handle for the metrics join, which only a ranking call may ask for.
+    fn metrics_reads(&self) -> Rc<RefCell<Vec<i64>>> {
+        Rc::clone(&self.metrics_reads)
     }
 }
 
@@ -341,6 +450,7 @@ impl GraphReader for FakeReader {
     }
 
     fn metrics_for(&self, node_id: i64) -> Result<Option<NodeMetrics>, AppError> {
+        self.metrics_reads.borrow_mut().push(node_id);
         Ok(self
             .rows
             .iter()
@@ -465,6 +575,28 @@ impl GraphReader for FakeReader {
             self.widened.clone()
         };
         Ok(source.into_iter().take(limit).collect())
+    }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        Ok(HealthCensus {
+            cycles: 0,
+            cycle_nodes: 0,
+            orphans: 0,
+            coupling_nodes: 0,
+        })
+    }
+
+    fn cycles(&self, _limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn orphan_candidates(&self, _limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        // No health pass ran behind this fake, so every node stays outside the coupling subgraph.
+        Ok(ids.iter().map(|&id| (id, None)).collect())
     }
 }
 
@@ -675,7 +807,9 @@ fn reports_bm25_mode_and_exactly_the_documented_payload_keys_never_source() {
     let payload = envelope.payload.as_ref().expect("a payload");
     assert_eq!(payload.mode, "bm25");
 
-    // Wire order, not just the key set: serde's declaration order is the contract.
+    // Wire order, not just the key set: serde's declaration order is the contract. The result keys
+    // are pinned in `the_wire_order_puts_instability_after_degree_and_flags_last`, over rows that
+    // carry the health fields this one has none of.
     let payload_value = serde_json::to_value(payload).expect("the payload is JSON");
     let keys: Vec<&str> = payload_value
         .as_object()
@@ -686,26 +820,6 @@ fn reports_bm25_mode_and_exactly_the_documented_payload_keys_never_source() {
     assert_eq!(keys, ["mode", "results"]);
 
     let first = serde_json::to_value(&payload.results[0]).expect("a result");
-    let result_keys: Vec<&str> = first
-        .as_object()
-        .expect("a result object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    // `signature` is last because `handler.ts` spreads it onto the base object after `score`.
-    assert_eq!(
-        result_keys,
-        [
-            "id",
-            "qn",
-            "kind",
-            "file",
-            "lines",
-            "degree",
-            "score",
-            "signature"
-        ]
-    );
     assert_eq!(first["file"], json!("src/core/widget.ts"));
     assert_eq!(first["lines"], json!([10, 40]));
     assert_eq!(first["degree"], json!({"in": 2, "out": 3}));
@@ -743,16 +857,23 @@ fn two_identical_calls_return_an_identical_payload_and_summary() {
 #[test]
 fn a_score_that_is_an_integer_renders_without_a_trailing_dot_zero() {
     // `JSON.stringify(0)` is `0`, `serde_json`'s writer for `0.0f64` is `0.0`: the difference is
-    // invisible to a `Value` comparison and visible on the wire.
-    let rows = vec![row(
-        21,
-        "src/a.ts::a",
-        "function",
-        "src/a.ts",
-        (1, 2),
-        0.0,
-        Some((0, 0)),
-        None,
+    // invisible to a `Value` comparison and visible on the wire. The row is a called function
+    // (`ca = 1`), so `score` is the object's last key and the assertion below is about spelling
+    // alone rather than about which flag happens to follow it.
+    let rows = vec![coupled(
+        row(
+            21,
+            "src/a.ts::a",
+            "function",
+            "src/a.ts",
+            (1, 2),
+            0.0,
+            Some((0, 0)),
+            None,
+        ),
+        1,
+        0,
+        false,
     )];
     let envelope = handle(
         &context(FakeReader::with_rows(rows)),
@@ -764,15 +885,20 @@ fn a_score_that_is_an_integer_renders_without_a_trailing_dot_zero() {
         "the compact default carries no score: {text}"
     );
     let ranked = handle(
-        &context(FakeReader::with_rows(vec![row(
-            21,
-            "src/a.ts::a",
-            "function",
-            "src/a.ts",
-            (1, 2),
-            0.0,
-            Some((0, 0)),
-            None,
+        &context(FakeReader::with_rows(vec![coupled(
+            row(
+                21,
+                "src/a.ts::a",
+                "function",
+                "src/a.ts",
+                (1, 2),
+                0.0,
+                Some((0, 0)),
+                None,
+            ),
+            1,
+            0,
+            false,
         )])),
         &SearchArgs {
             detail: Some(DETAIL_RANKING.to_owned()),
@@ -785,6 +911,303 @@ fn a_score_that_is_an_integer_renders_without_a_trailing_dot_zero() {
         "an integral score is written as an integer: {text}"
     );
     assert!(!text.contains("\"score\":0.0"));
+}
+
+// -------------------------------------------------------------------------------------------
+// The health annotation
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn the_wire_order_puts_instability_after_degree_and_flags_last() {
+    let envelope = ranking_answer(vec![hub_row()]);
+    // `instability` sits between `degree` and `score`; `flags` is appended after `signature`, so
+    // every key a capture already carries keeps its offset. Nothing here is `null`.
+    assert_eq!(
+        keys_of(first_result(&envelope)),
+        [
+            "id",
+            "qn",
+            "kind",
+            "file",
+            "lines",
+            "degree",
+            "instability",
+            "score",
+            "signature",
+            "flags"
+        ]
+    );
+
+    // The compact answer for the same row is the six keys the goldens carry: the health join never
+    // ran, so neither new key exists — not as `null`, not as `[]`.
+    let compact = handle(
+        &context(FakeReader::with_rows(vec![hub_row()])),
+        &SearchArgs::new(QUERY),
+    );
+    assert_eq!(
+        keys_of(first_result(&compact)),
+        ["id", "qn", "kind", "file", "lines", "signature"]
+    );
+
+    // A measured row that earned nothing keeps the pre-health order: both fields are omitted rather
+    // than written empty.
+    let unmeasured = ranking_answer(vec![coupling_row(
+        32,
+        "src/core/plain.ts::Plain",
+        "class",
+        "src/core/plain.ts",
+        0,
+        0,
+        false,
+    )]);
+    assert_eq!(
+        keys_of(first_result(&unmeasured)),
+        ["id", "qn", "kind", "file", "lines", "degree", "score"]
+    );
+}
+
+#[test]
+fn a_hub_reads_an_instability_of_five_percent_and_the_hub_flag() {
+    let envelope = ranking_answer(vec![hub_row()]);
+    let hub = first_result(&envelope);
+    // `2 / (38 + 2)`: the ratio is derived, never stored, and the payload carries the quotient.
+    assert_eq!(hub.instability, Some(0.05));
+    assert_eq!(hub.flags.as_deref(), Some(&["hub"][..]));
+
+    let value = serde_json::to_value(hub).expect("a result");
+    assert_eq!(value["instability"], json!(0.05));
+    // One JSON array of the names, with no brackets inside them.
+    assert_eq!(value["flags"], json!(["hub"]));
+
+    // The field is `&'static str`, so the derive cannot produce it: it reads back through the same
+    // closed set, and a name this tool never writes fails instead of arriving as a dropped flag.
+    let round_tripped: SearchResult =
+        serde_json::from_value(value).expect("a result with a flag round trips");
+    assert_eq!(round_tripped, *hub);
+    assert!(
+        serde_json::from_value::<SearchResult>(json!({
+            "id": 1,
+            "qn": "a",
+            "kind": "function",
+            "file": "a",
+            "lines": [1, 2],
+            "flags": ["hub", "sink"]
+        }))
+        .is_err(),
+        "a name outside the closed set is not a flag"
+    );
+}
+
+#[test]
+fn the_hub_cut_is_the_p99_fan_in_and_a_thirty_percent_instability() {
+    // 24 is one below the measured cut: a stable node just under it is not a hub, and it carries no
+    // `flags` key at all.
+    let below = ranking_answer(vec![coupling_row(
+        41,
+        "src/a.ts::a",
+        "function",
+        "src/a.ts",
+        24,
+        1,
+        false,
+    )]);
+    assert_eq!(first_result(&below).flags, None);
+
+    // 25 clears it, and 10 of 35 edges out (0.2857) is still a dependency.
+    let stable = ranking_answer(vec![coupling_row(
+        42,
+        "src/a.ts::b",
+        "function",
+        "src/a.ts",
+        25,
+        10,
+        false,
+    )]);
+    assert_eq!(first_result(&stable).flags.as_deref(), Some(&["hub"][..]));
+
+    // 11 of 36 (0.3056) is over the bound: the node calls out as much as it is called, so a change
+    // to it strands few dependants.
+    let coordinating = ranking_answer(vec![coupling_row(
+        43,
+        "src/a.ts::c",
+        "function",
+        "src/a.ts",
+        25,
+        11,
+        false,
+    )]);
+    assert_eq!(first_result(&coordinating).flags, None);
+}
+
+#[test]
+fn a_function_with_no_coupling_edge_is_an_orphan_candidate() {
+    let envelope = ranking_answer(vec![
+        coupling_row(
+            51,
+            "src/dead.ts::helper",
+            "function",
+            "src/dead.ts",
+            0,
+            0,
+            false,
+        ),
+        coupling_row(
+            52,
+            "src/dead.ts::Thing.size",
+            "method",
+            "src/dead.ts",
+            0,
+            0,
+            false,
+        ),
+    ]);
+    for result in results_of(&envelope) {
+        assert_eq!(
+            result.flags.as_deref(),
+            Some(&["orphan"][..]),
+            "{}",
+            result.qn
+        );
+        // `0 + 0` was measured and means no coupling at all, so no ratio is claimed beside it.
+        assert_eq!(result.instability, None, "{}", result.qn);
+    }
+    let value = serde_json::to_value(first_result(&envelope)).expect("a result");
+    assert_eq!(value["flags"], json!(["orphan"]));
+    assert!(value.get("instability").is_none());
+}
+
+#[test]
+fn a_class_a_test_and_an_entry_point_are_never_orphans() {
+    // A class is excluded because this graph stores no `instantiates` edge, so a class reached only
+    // by `contains` reads `ca = 0` for structural reasons; a test is excluded because nothing calls
+    // one from production code; and an entry point because the runtime calls it with no edge.
+    let mut rows = vec![
+        coupling_row(61, "src/a.ts::Thing", "class", "src/a.ts", 0, 0, false),
+        coupling_row(
+            62,
+            "tests/a.test.ts::helper",
+            "function",
+            "tests/a.test.ts",
+            0,
+            0,
+            false,
+        ),
+    ];
+    for (offset, name) in ["main", "index", "init", "setup", "run", "new"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = 63 + i64::try_from(offset).expect("a small offset");
+        rows.push(coupling_row(
+            id,
+            &format!("src/a.ts::{name}"),
+            "function",
+            "src/a.ts",
+            0,
+            0,
+            false,
+        ));
+    }
+
+    let envelope = ranking_answer(rows);
+    assert_eq!(results_of(&envelope).len(), 8);
+    for result in results_of(&envelope) {
+        assert_eq!(
+            result.flags, None,
+            "{} must not read as an orphan",
+            result.qn
+        );
+        let value = serde_json::to_value(result).expect("a result");
+        assert!(
+            value.get("flags").is_none(),
+            "an empty set is omitted, never written as []: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_cycle_member_is_flagged_and_a_hub_inside_one_keeps_the_documented_order() {
+    let member = ranking_answer(vec![coupling_row(
+        71,
+        "src/a.ts::a",
+        "function",
+        "src/a.ts",
+        2,
+        1,
+        true,
+    )]);
+    assert_eq!(first_result(&member).flags.as_deref(), Some(&["cycle"][..]));
+
+    // Both facts on one node: one array, in the documented order, with each name appearing once.
+    let hub_in_cycle = ranking_answer(vec![coupled(
+        row(
+            72,
+            "src/core/hub.ts::Hub",
+            "class",
+            "src/core/hub.ts",
+            (5, 2),
+            -2.0,
+            Some((38, 2)),
+            None,
+        ),
+        38,
+        2,
+        true,
+    )]);
+    assert_eq!(
+        first_result(&hub_in_cycle).flags.as_deref(),
+        Some(&["hub", "cycle"][..])
+    );
+    let value = serde_json::to_value(first_result(&hub_in_cycle)).expect("a result");
+    assert_eq!(value["flags"], json!(["hub", "cycle"]));
+}
+
+#[test]
+fn a_node_the_publish_never_measured_carries_no_health_claim() {
+    // `metrics_for` answered `None`: `ca == 0` was never measured, so `orphan` would be an assertion
+    // about a column nobody wrote. The degree still reads the documented `0/0`.
+    let envelope = ranking_answer(vec![row(
+        81,
+        "src/dead.ts::helper",
+        "function",
+        "src/dead.ts",
+        (1, 2),
+        -1.0,
+        None,
+        None,
+    )]);
+    let result = first_result(&envelope);
+    assert_eq!(result.degree, Some(SearchDegree { in_: 0, out: 0 }));
+    assert_eq!(result.instability, None);
+    assert_eq!(result.flags, None);
+}
+
+#[test]
+fn the_compact_answer_never_reads_a_metrics_row() {
+    let reader = FakeReader::widget();
+    let reads = reader.metrics_reads();
+    let compact = handle(&context(reader), &SearchArgs::new(QUERY));
+    assert_eq!(compact.status, Status::Ok);
+    assert!(
+        reads.borrow().is_empty(),
+        "the compact answer must not pay for the degree join"
+    );
+
+    let reader = FakeReader::widget();
+    let reads = reader.metrics_reads();
+    let ranked = handle(
+        &context(reader),
+        &SearchArgs {
+            detail: Some(DETAIL_RANKING.to_owned()),
+            ..SearchArgs::new(QUERY)
+        },
+    );
+    assert_eq!(ranked.status, Status::Ok);
+    assert_eq!(
+        *reads.borrow(),
+        ROW_IDS,
+        "one read per shown row, and never a second one for the health fields"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -1446,6 +1869,7 @@ fn polyglot_reader(rows: Vec<Row>) -> FakeReader {
         generation: Some(PARITY_GENERATION.to_owned()),
         indexed_at: Some(PARITY_INDEXED_AT.to_owned()),
         searches: Rc::new(RefCell::new(Vec::new())),
+        metrics_reads: Rc::new(RefCell::new(Vec::new())),
         broken: false,
     }
 }

@@ -8,30 +8,36 @@
 //! read.
 //!
 //! The free functions in [`crate::read::nodes`], [`crate::read::edges`], [`crate::read::metrics`],
-//! [`crate::read::coverage`] and [`crate::read::files`] keep the `conn`-first shape, because they
-//! are the kernel and a caller inside this crate may hold a raw handle. This module is the seam
-//! above them: it maps each of the 22 methods to one prepared statement and returns the row types
-//! those primitives already define, so no handler ever names a column.
+//! [`crate::read::health`], [`crate::read::coverage`] and [`crate::read::files`] keep the
+//! `conn`-first shape, because they are the kernel and a caller inside this crate may hold a raw
+//! handle. This module is the seam above them: it maps each of the 26 methods to one prepared
+//! statement and returns the row types those primitives already define, so no handler ever names a
+//! column.
 //!
 //! Every query is a fixed shape assembled once by [`Conn::prepared`]; the only shape that varies is
-//! an `IN (…)` list, whose arity is part of the SQL text. Two families vary that way —
-//! [`GraphReader::find_by_name`]'s kind filter (an arity ladder in `nodes.rs`) and
-//! [`GraphReader::test_gaps`]'s id list — and both are keyed by query *family* here, because a
-//! `&'static str` key cannot carry a caller's cardinality; the arity-varying SQL stays bounded by
-//! the driver's own cache, which is keyed by SQL text and capped at the same
-//! [`crate::db::STATEMENT_CACHE_CAPACITY`] (the note in `coverage.rs` makes the same call for its
-//! prefix list).
+//! an `IN (…)` list, whose arity is part of the SQL text. Three families vary that way —
+//! [`GraphReader::find_by_name`]'s kind filter (an arity ladder in `nodes.rs`),
+//! [`GraphReader::test_gaps`]'s id list and [`GraphReader::scc_ids`]'s — and the two id lists are
+//! keyed by query *family* here, because a `&'static str` key cannot carry a caller's cardinality;
+//! the arity-varying SQL stays bounded by the driver's own cache, which is keyed by SQL text and
+//! capped at the same [`crate::db::STATEMENT_CACHE_CAPACITY`] (the note in `coverage.rs` makes the
+//! same call for its prefix list).
 //!
-//! `limit` on [`GraphReader::entry_points`], [`GraphReader::hotspots`] and
-//! [`GraphReader::read_node_fts`] is a statement bound, not a product knob: this module decides
-//! what is true and in which stable order, the tool decides what to show and how much of it.
+//! `limit` on [`GraphReader::entry_points`], [`GraphReader::hotspots`],
+//! [`GraphReader::read_node_fts`], [`GraphReader::cycles`] and [`GraphReader::orphan_candidates`] is
+//! a statement bound, not a product knob: this module decides what is true and in which stable
+//! order, the tool decides what to show and how much of it.
+//!
+//! The four health methods ([`GraphReader::health_census`], `cycles`, `orphan_candidates` and
+//! `scc_ids`) are Rust-only: the TypeScript reader computed no coupling, components or orphans, so
+//! they are outside the 22 the reader golden correlates with its own answers.
 //!
 //! Two members of the TypeScript interface are deliberately absent:
 //!
 //! - `inboundMany`/`outboundMany` (optional in `reader.ts:201-202`, defined in `edges.ts`) are the
-//!   batched frontier pair. Neither is one of the 22, and no task owns them.
+//!   batched frontier pair. Neither is one of the 26, and no task owns them.
 //! - `statementCacheEntries` (`reader.ts:229`) reports the handle's LRU size. It is not one of the
-//!   22 either; [`SqliteReader::cache_stats`] is the inherent method a status report reads, and
+//!   26 either; [`SqliteReader::cache_stats`] is the inherent method a status report reads, and
 //!   [`crate::db::statement_cache_stats`] is the process-wide sum.
 //!
 //! The row types carry no `serde` derives: this crate depends on neither `serde` nor `serde_json`,
@@ -51,6 +57,9 @@ use crate::read::coverage::{
 use crate::read::edges::{NeighbourEdge, inbound, outbound};
 use crate::read::files::{
     LanguageCensus, all_files, census_by_language, file_by_path, paths_page, tests_census,
+};
+use crate::read::health::{
+    CycleRow, HealthCensus, OrphanRow, cycles, health_census, orphan_candidates, scc_ids,
 };
 use crate::read::metrics::{NodeMetrics, metrics_for};
 use crate::read::nodes::{
@@ -242,6 +251,15 @@ pub trait GraphReader {
     fn test_gaps(&self, ids: &[i64]) -> Result<Vec<TestGapRow>, AppError>;
     /// FTS5 `MATCH`, ordered by `bm25` ascending, then `in_degree` descending, then `id` ascending.
     fn read_node_fts(&self, match_query: &str, limit: usize) -> Result<Vec<FtsHit>, AppError>;
+    /// Cycles, their members, orphan candidates and coupling coverage, counted by one statement.
+    fn health_census(&self) -> Result<HealthCensus, AppError>;
+    /// Dependency components that are a cycle (two or more members, or one member that calls
+    /// itself), `size` descending, ties by smallest member id.
+    fn cycles(&self, limit: i64) -> Result<Vec<CycleRow>, AppError>;
+    /// Functions and methods nothing calls (`ca = 0`), by `qn`; `limit` components of the answer.
+    fn orphan_candidates(&self, limit: i64) -> Result<Vec<OrphanRow>, AppError>;
+    /// The component of each measured node in `ids`; `None` means outside the coupling subgraph.
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError>;
 }
 
 /// The one implementation: [`GraphReader`] over a [`Conn`].
@@ -735,6 +753,22 @@ impl GraphReader for SqliteReader {
             NODE_FTS_KEY,
             FtsHit::from_row,
         )
+    }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        health_census(&self.conn)
+    }
+
+    fn cycles(&self, limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        cycles(&self.conn, limit)
+    }
+
+    fn orphan_candidates(&self, limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        orphan_candidates(&self.conn, limit)
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        scc_ids(&self.conn, ids)
     }
 }
 

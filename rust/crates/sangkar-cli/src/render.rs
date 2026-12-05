@@ -71,8 +71,14 @@ pub fn render_json<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<S
 
 /// The default rendering: the envelope as TOON (`Token-Oriented Object Notation`) plus a terminating
 /// newline. TOON spells the same JSON data model in fewer tokens, which is what an agent pays for on
-/// every answer; a decoder turns it back into the identical value, so nothing is lost by not being
-/// JSON.
+/// every answer, and a decoder turns it back into the same data — with one exception: TOON writes a
+/// whole-valued `f64` as an integer (`1.0` renders as `1`), so a decoder reads it back as an integer.
+/// `serde_toon_format` trims the fraction, and the reference `@toon-format/toon` encoder writes the
+/// same bytes, since JavaScript's one number type prints `1.0` as `1`; the Phase 0 spike compared the
+/// two byte for byte on that basis (`rust/spikes/toon/DECISION.md`). A caller comparing this surface
+/// against `--json` must therefore compare numbers by value, never as `serde_json::Value`: `search`'s
+/// `instability: 1.0` is the first field to carry a whole-valued float, and `search --detail ranking`
+/// is where it shows.
 pub fn render_toon<T: Serialize>(envelope: &Envelope<T>, tool: &str) -> Result<String, AppError> {
     let mut rendered = serde_toon::to_string(&project(envelope, tool)?).map_err(|error| {
         AppError::internal(format!(

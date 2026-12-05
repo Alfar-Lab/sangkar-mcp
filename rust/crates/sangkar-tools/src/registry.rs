@@ -442,6 +442,7 @@ fn summary_answer(ctx: &ToolContext, args: &Args) -> Envelope<Value> {
             budget: tokens_of(args, "budget"),
             cursor: text_of(args, "cursor"),
             repo: text_of(args, "repo"),
+            detail: text_of(args, "detail"),
         },
     )
 }

@@ -557,6 +557,7 @@ fn impact(nodes: usize, files: usize, max_indegree: usize, top_qn: Option<&str>)
         files,
         max_indegree,
         top_qn: top_qn.map(str::to_owned),
+        ..ImpactedFacts::default()
     }
 }
 
@@ -730,6 +731,180 @@ fn saturating_counts_cannot_produce_an_unbounded_score() {
     assert_eq!(none.score, 0.0);
     assert_eq!(none.band, RiskBand::Low);
     assert!(!none.drivers.is_empty());
+}
+
+// -------------------------------------------------------------------------------------------
+// risk: cycle participation and the widest dependant's instability
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn the_multipliers_leave_a_fact_set_without_cycle_or_instability_unchanged() {
+    // The six terms alone: `0.55` is the value the pre-change formula returns for the published
+    // example, and the drivers are the pre-change list.
+    let published = score(
+        &change(5, 3, 1, 2, 0),
+        &impact(41, 10, 12, Some("code_review_graph/graph.py::GraphStore")),
+    );
+    assert_eq!(published.score, 0.55);
+    assert_eq!(
+        published.drivers,
+        vec![
+            "41 dependents sit inside the expanded radius".to_owned(),
+            "the widest single impact is code_review_graph/graph.py::GraphStore with 12 direct dependents"
+                .to_owned(),
+            "5 changed symbols span 3 files".to_owned(),
+            "2 changed symbols have no reachable test".to_owned(),
+            "1 changed symbols are entry points".to_owned(),
+        ]
+    );
+
+    // Default impact facts: nothing was reached, so neither multiplier has a fact to act on.
+    let default_impact = score(&change(5, 3, 1, 2, 0), &ImpactedFacts::default());
+    assert_eq!(default_impact.score, 0.23);
+    assert_eq!(default_impact.band, RiskBand::Low);
+}
+
+#[test]
+fn a_cycle_lifts_a_0_40_base_to_0_50() {
+    // 0.3 (fifty dependants saturate the term) + 0.1 (two entry points) = 0.40.
+    let before = score(&change(0, 0, 2, 0, 0), &impact(50, 0, 0, None));
+    assert_eq!(before.score, 0.40);
+
+    // ×1.25 for reaching a cycle, and the hub factor stays 1 because the instability is unmeasured.
+    let cycled = score(
+        &change(0, 0, 2, 0, 0),
+        &ImpactedFacts {
+            in_cycle: true,
+            cycle_nodes: 3,
+            ..impact(50, 0, 0, None)
+        },
+    );
+    assert_eq!(cycled.score, 0.50);
+    assert_eq!(cycled.band, RiskBand::Medium);
+}
+
+#[test]
+fn a_stable_hub_scores_above_an_unstable_one() {
+    // max_indegree 42 of the 50-dependant scale: fan_in_share 0.84.
+    let stable = score(
+        &change(0, 0, 2, 0, 0),
+        &ImpactedFacts {
+            widest_instability: Some(0.05),
+            ..impact(50, 0, 42, Some("src/a.ts::Hub"))
+        },
+    );
+    let unstable = score(
+        &change(0, 0, 2, 0, 0),
+        &ImpactedFacts {
+            widest_instability: Some(0.95),
+            ..impact(50, 0, 42, Some("src/a.ts::Hub"))
+        },
+    );
+
+    assert_eq!(stable.score, 0.46);
+    assert_eq!(unstable.score, 0.40);
+    assert!(stable.score > unstable.score);
+
+    // Past the scale the share is 1, so the hub factor stops growing.
+    let saturated_share = score(
+        &change(0, 0, 2, 0, 0),
+        &ImpactedFacts {
+            widest_instability: Some(0.05),
+            ..impact(50, 0, 500, Some("src/a.ts::Hub"))
+        },
+    );
+    assert_eq!(saturated_share.score, 0.48);
+}
+
+#[test]
+fn the_clamp_holds_at_one_when_both_multipliers_fire() {
+    // The base is already at 1, and ×1.25 (cycle) ×1.2 (perfectly stable, saturated hub) would be
+    // 1.5: the clamp, not the factors, is what keeps the score in `[0, 1]`.
+    let saturated = score(
+        &change(usize::MAX, usize::MAX, usize::MAX, usize::MAX, usize::MAX),
+        &ImpactedFacts {
+            widest_instability: Some(0.0),
+            cycle_nodes: usize::MAX,
+            in_cycle: true,
+            ..impact(usize::MAX, usize::MAX, usize::MAX, Some("src/a.ts::Hub"))
+        },
+    );
+
+    assert_eq!(saturated.score, 1.0);
+    assert_eq!(saturated.band, RiskBand::High);
+}
+
+#[test]
+fn the_cycle_and_hub_drivers_keep_the_declared_order() {
+    let result = score(
+        &change(4, 2, 3, 1, 2),
+        &ImpactedFacts {
+            widest_instability: Some(0.05),
+            cycle_nodes: 3,
+            in_cycle: true,
+            ..impact(7, 2, 4, Some("src/a.ts::Hub"))
+        },
+    );
+
+    assert_eq!(
+        result.drivers,
+        vec![
+            "7 dependents sit inside the expanded radius".to_owned(),
+            "the widest single impact is src/a.ts::Hub with 4 direct dependents (instability 0.05)"
+                .to_owned(),
+            "the change reaches 3 symbols inside a dependency cycle".to_owned(),
+            "4 changed symbols span 2 files".to_owned(),
+            "1 changed symbols have no reachable test".to_owned(),
+            "3 changed symbols are entry points".to_owned(),
+            "2 removed symbols are still referenced".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_hub_fact_extends_the_widest_dependant_sentence_and_nothing_else() {
+    // An instability with no counted, named dependant adds no sentence: the one it belongs to is
+    // gated on `max_indegree > 0`.
+    let unnamed = score(
+        &change(1, 1, 0, 0, 0),
+        &ImpactedFacts {
+            widest_instability: Some(0.05),
+            ..impact(1, 1, 0, Some("src/a.ts::Hub"))
+        },
+    );
+    assert!(
+        !unnamed
+            .drivers
+            .iter()
+            .any(|driver| driver.starts_with("the widest single impact"))
+    );
+    assert!(
+        !unnamed
+            .drivers
+            .iter()
+            .any(|driver| driver.contains("instability"))
+    );
+
+    // Measured: the sentence carries both numbers, and only one sentence is added.
+    let measured = score(
+        &change(1, 1, 0, 0, 0),
+        &ImpactedFacts {
+            widest_instability: Some(0.5),
+            ..impact(1, 1, 3, Some("src/a.ts::Hub"))
+        },
+    );
+    assert_eq!(
+        measured
+            .drivers
+            .iter()
+            .filter(|driver| driver.starts_with("the widest single impact"))
+            .count(),
+        1
+    );
+    assert!(measured.drivers.contains(
+        &"the widest single impact is src/a.ts::Hub with 3 direct dependents (instability 0.50)"
+            .to_owned()
+    ));
 }
 
 // -------------------------------------------------------------------------------------------

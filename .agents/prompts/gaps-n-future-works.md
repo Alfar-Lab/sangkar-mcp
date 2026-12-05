@@ -12,8 +12,9 @@ The gate passed 1,075 Rust workspace tests (one ignored), 23 frontend tests and 
 passed, one ignored, and 60 golden comparisons matched with none skipped. No release was cut.
 A separate isolated full index of the dirty cutover tree based on `47ab249` published `g-87925f`.
 Its stored rows: 169 files, 4,485 nodes, 15,959 edges, 28,898 unresolved sites, and 264
-`not_indexed` paths (SQLite `quick_check`: `ok`). The measurements below describe the earlier
-Rust migration run, not this index.
+`not_indexed` paths (SQLite `quick_check`: `ok`). The measurements below were re-taken at `g-fea9d1`
+on 2026-12-05 from a fresh full index of this tree; that cutover index is a different generation and
+is quoted only here.
 
 One implementation: the nine-crate Rust workspace under `rust/`, shipped as one tarball per release —
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which the root `install.sh` verifies and installs. The
@@ -27,67 +28,137 @@ Everything below was measured on this tree, not carried over from the TypeScript
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --release --locked --manifest-path rust/Cargo.toml -p sangkar-cli --target x86_64-unknown-linux-gnu
-./rust/target/x86_64-unknown-linux-gnu/release/sangkar index --repo-root . --data-dir /tmp/sangkar-gaps --mode full
+cargo build --release --manifest-path rust/Cargo.toml -p sangkar-cli
+./rust/target/release/sangkar index --repo-root . --data-dir /tmp/gh-measure-mSehev --mode full
 ```
 
-That published generation `g-a8c053` from base commit `6835f17` with the worktree dirty (the phase-5 diff),
-in 1 462 ms: **177 files** (168 rust, 7 typescript, 1 javascript, 1 python), **4 375 nodes**, **15 220 edges**
-(7 568 `calls`, 4 198 `contains`, 2 055 `references`, 1 119 `tested_by`, 280 `imports`; 8 640 `extracted`,
-6 580 `inferred`), **27 709 unresolved** call sites, **2 406 `not_indexed`** paths. Four things the suite does
-**not** catch, each with the query that produced its numbers:
+That published generation `g-fea9d1` from base commit `a3e536d` with the worktree dirty (the graph-health
+diff), in 1 750 ms: **228 files** (184 rust, 31 javascript, 12 typescript, 1 python), **5 274 nodes**,
+**19 603 edges** (9 933 `calls`, 5 046 `contains`, 2 714 `references`, 1 467 `tested_by`, 443 `imports`;
+10 977 `extracted`, 8 626 `inferred`), **34 456 unresolved** call sites, **2 458 `not_indexed`** paths. Four
+things the suite does **not** catch, each with the query that produced its numbers:
 
 1. **`kind: "test"` is a name match, and only a name match.** `rust/crates/sangkar-index/src/extract/declare.rs:116-118`
    derives `is_test = is_test_file || reads_as_test` but hands `kind_of` only `reads_as_test`, so a test body
-   with an ordinary name keeps its structural kind. This tree has **2 098** nodes with `is_test = 1` and only
-   **68** with `kind = "test"`; **1 866** of the 2 098 are `function` (112 `class`, 52 `file`). Of the 68, 44 sit
+   with an ordinary name keeps its structural kind. This tree has **2 370** nodes with `is_test = 1` and only
+   **70** with `kind = "test"`; **2 122** of the 2 370 are `function` (113 `class`, 65 `file`). Of the 70, 46 sit
    under a `tests/` directory and **24 do not** — `verb_spec`, `TestCensus`, `tests_census`, `spec_for`,
    `base_spec` — so the kind both under-fires under test paths and mis-fires outside them. Every payload that
    renders `kind` carries the mislabel; `search` cannot compensate, since its `kind` enum has five values and
    `test` is not one of them — the fact lives in `node.is_test`.
-2. **`kind: "class"` counts declarations, and `kind: "method"` counts trait members.** **607** nodes are
-   `class` — 588 Rust and 19 TypeScript. The Rust language row lists `struct_item`, `enum_item` and
-   `trait_item` as its class types (`impl_item` deliberately is not one), so the 588 are structs, enums and
-   traits — Rust has no `class` to count — and of the 19 TypeScript ones, 18 are interface/type aliases in
-   `scripts/parity/` and one (`Session`) is the retired harness's own class. **45** nodes are `method`: the
-   39 Rust rows are trait method signatures — a trait is a class type, an `impl` block is not, so impl members
-   come out as `function` — and the 6 TypeScript rows are members of that harness class. Nothing asserts the
-   split: the census goldens pin the labels as they are, so a wrong one would have to be caught by reading
-   this paragraph, not by a test.
-3. **Binding recall is still the product bottleneck.** **27 709** unresolved call sites against **7 568**
-   `calls` edges — 78.5 % of all 35 277 call sites, ≈3.7:1 — of which **14 734** are `material` (the narrow
-   population that could be user-defined code). The census the payloads carry splits them: 13 948
-   `receiver_type_unknown`, 8 049 `dynamic_property_call`, 3 222 `external_package`, 1 854 `builtin_stdlib`,
-   631 `ambiguous`, 5 `internal_module`. `total_relation` is therefore `gte` almost everywhere: only **419**
-   of 4 375 nodes have a test within two hops (190 at depth 1, 229 at depth 2) and **3 956** have none, so
+2. **`kind: "class"` counts declarations, and `kind: "method"` counts trait members.** **670** nodes are
+   `class` — 649 Rust and 21 TypeScript. The Rust language row lists `struct_item`, `enum_item` and
+   `trait_item` as its class types (`impl_item` deliberately is not one), so the 649 are structs, enums and
+   traits — Rust has no `class` to count — and of the 21 TypeScript ones, 18 are interface/type aliases in
+   `scripts/parity/`, one (`Session`) is the retired harness's own class, and two (`LayoutRequest`,
+   `Quadtree`) sit under `webui/src/pages/sangkar/`. **64** nodes are `method`: the 53 Rust rows are trait
+   method signatures — a trait is a class type, an `impl` block is not, so impl members come out as
+   `function` — and the 11 TypeScript rows are members of those two webui classes (6 of `Session`, 5 of
+   `Quadtree`). Nothing asserts the split: the census goldens pin the labels as they are, so a wrong one
+   would have to be caught by reading this paragraph, not by a test.
+3. **Binding recall is still the product bottleneck.** **34 456** unresolved call sites against **9 933**
+   `calls` edges — 77.6 % of all 44 389 call sites, ≈3.5:1 — of which **19 113** are `material` (the narrow
+   population that could be user-defined code). The census the payloads carry splits them: 17 555
+   `receiver_type_unknown`, 10 251 `dynamic_property_call`, 3 604 `external_package`, 1 661 `builtin_stdlib`,
+   1 378 `ambiguous`, 7 `internal_module`. `total_relation` is therefore `gte` almost everywhere: only **458**
+   of 5 274 nodes have a test within two hops (222 at depth 1, 236 at depth 2) and **4 816** have none, so
    `test_gaps` lists unproven coverage beside absent coverage and cannot tell them apart.
 4. **Discovery walks a nested `target/` it cannot see the ignore rules for.** `ALWAYS_EXCLUDED` is
    `.git`, `node_modules`, `.sangkar`, `dist`, `vendor`, and the ignore rules come from the root `.gitignore`
    and `.sangkarignore` only — a crate's own `.gitignore` is not read. The two spike workspaces under
    `rust/spikes/` therefore have their 930 MB `target/` trees walked: **9** build-script outputs are indexed as
-   real files (9 nodes, 14 unresolved rows) and **2 143** of the 2 406 `not_indexed` rows are under
+   real files (9 nodes, 14 unresolved rows) and **2 143** of the 2 458 `not_indexed` rows are under
    `rust/spikes/*/target/` (`.o`, `.rlib`, `.rmeta`, `.d`, `.json`, build-script stdout/stderr). The root
    `rust/target/` is pruned because the root `.gitignore` names it; a third-party crate's is not.
 
-The queries behind 1–4, against the database the run above publishes:
+**The graph-health columns, measured at the same generation.** The publish derives `ca`, `ce`, `scc_id` and
+`in_cycle` over `('calls','imports','inherits','implements')`, and on this tree that subgraph is **10 376**
+edges — 9 933 `calls` and 443 `imports`, with no `inherits` and no `implements` edge anywhere — landing on
+**3 534** of the 5 274 nodes (`ca + ce > 0`). The census is **45 cycles** and **52 cycle nodes**: four
+components hold more than one member (sizes 4, 3, 2 and 2, 11 nodes; the largest is still the four files
+under `rust/crates/sangkar-cli/src/webui/` — `mcp.rs`, `service.rs`, `tools.rs`, `tree.rs`) and the other 41
+are a single node with a `calls` edge to itself. The census and `circular_dependencies` count and list the
+same population, so a self-loop is a component the list can show (last, because the order is by size). **852**
+nodes are orphan candidates — `function`/`method`,
+not a test, `ca = 0`, and not one of the six framework names. The predicate is 895 rows before the name
+exclusion; that exclusion removes 43 (`new` 34, `main` 5, `run` 4), and a further 1 563 `function` rows read
+`ca = 0` but are excluded as tests. **654** of the 670 `class` nodes carry `ca = 0` for a structural reason,
+not an absence: the graph has no `instantiates` edge kind, `contains` is containment rather than dependency,
+and a class is otherwise reached only as a `calls` operand. Only 16 classes have any coupling inbound at
+all, and widening afferent coupling to `references` would rescue just 10 of the 654 (1.5 %). That is why
+`summary`'s health block reports the count as `ref_classes` and not as dead code.
+
+The hub threshold needs its distribution beside it. Over all 5 274 measured nodes `ca`'s p50 is **0**, p90
+**4** and p99 **25** (nearest rank); over the 3 534 nodes with a measured coupling it is **1**, **6** and
+**29**. So `HUB_MIN_FAN_IN = 25` sits at this graph's p99, not its p90, and with
+`HUB_MAX_INSTABILITY = 0.30` it selects **55** nodes of which **53** are hubs (48 `function`, 5 `file`). The
+`search` handler's comment and `.ppm/graph-health` recorded 25 as this repository's p90 and 47 hubs of
+5 056 nodes; both halves were wrong, and the comment now carries the measurement above.
+
+The queries behind every number above, against the database the run above publishes:
 
 ```sh
-./rust/target/x86_64-unknown-linux-gnu/release/sangkar status --repo-root . --data-dir /tmp/sangkar-gaps --json
-python3 - /tmp/sangkar-gaps <<'PY'
+./rust/target/release/sangkar status --repo-root . --data-dir /tmp/gh-measure-mSehev --json --detail diagnostics
+python3 - /tmp/gh-measure-mSehev <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(f"file:{sys.argv[1]}/graph.db?mode=ro", uri=True)
-q = lambda s: con.execute(s).fetchall()
-print(q("select kind, is_test, count(*) from node group by 1,2"))                 # gap 1 and 2
+q = lambda s, *a: con.execute(s, a).fetchall()
+print(q("select language, count(*) from file group by 1 order by 2 desc"))            # the file rows
+print(q("select count(*), (select count(*) from edge) from node"))                    # nodes, edges
+print(q("select kind, count(*) from edge group by 1 order by 2 desc"))                # the edge split
+print(q("select tier, count(*) from edge group by 1"))                               # extracted/inferred
+print(q("select kind, is_test, count(*) from node group by 1,2 order by 1,2"))        # gaps 1 and 2
 print(q("select count(*) from node n join file f on f.id=n.file_id "
-        "where n.kind='test' and f.path not like '%/tests/%'"))                  # gap 1, the misfires
-print(q("select tested_depth, count(*) from node_metrics group by 1"))           # gap 3
-print(q("select reason, count(*) from not_indexed group by 1"))                  # gap 4
+        "where n.kind='test' and f.path like '%/tests/%'"))                           # gap 1, the split
+print(q("select f.language, n.kind, count(*) from node n join file f on f.id=n.file_id "
+        "where n.kind in ('class','method') group by 1,2 order by 1,2"))              # gap 2, by language
+print(q("select tested_depth, count(*) from node_metrics group by 1"))                # gap 3
+print(q("select reason, sum(path like '%/target/%'), count(*) from not_indexed group by 1"))  # gap 4
+print(q("select count(*) from file where path like '%/target/%'"))                    # gap 4, the 9 files
+print(q("select count(*) from unresolved u join file f on f.id=u.file_id "
+        "where f.path like '%/target/%'"))                                            # gap 4, their 14 rows
+print(q("""select
+ (select count(*) from (select scc_id from node_metrics where in_cycle=1
+   and scc_id is not null group by scc_id)) cycles,
+ (select count(*) from node_metrics where in_cycle=1) cycle_nodes,
+ (select count(*) from node_metrics m join node n on n.id=m.node_id
+   where n.kind in ('function','method') and n.is_test=0 and m.ca=0
+   and n.name not in ('main','index','init','setup','run','new')) orphans,
+ (select count(*) from node_metrics where ca>0 or ce>0) coupling_nodes"""))           # the census
+print(q("select size, count(*) from (select scc_id, count(*) size from node_metrics "
+        "where scc_id in (select scc_id from node_metrics where in_cycle=1) group by 1) "
+        "group by 1 order by 1"))                                                      # cycles by size
+print(q("select m.scc_id, count(*), group_concat(n.name, ' -> ') from node_metrics m "
+        "join node n on n.id=m.node_id where m.scc_id in (select scc_id from node_metrics "
+        "where scc_id is not null group by 1 having count(*) > 1) group by 1"))        # multi-member
+print(q("select count(*) from node n join node_metrics m on m.node_id=n.id "
+        "where n.kind='function' and n.is_test=1 and m.ca=0"))                        # excluded as tests
+for p in (0.5, 0.9, 0.99):                                                            # ca percentiles
+    print(p, q("select min(ca) from (select ca, row_number() over (order by ca) rn, "
+               "count(*) over () n from node_metrics) where rn >= cast(?*n as int)", p),
+          q("select min(ca) from (select ca, row_number() over (order by ca) rn, "
+            "count(*) over () n from node_metrics where ca>0 or ce>0) "
+            "where rn >= cast(?*n as int)", p))
+print(q("select count(*) from node_metrics where ca >= 25"))                         # the threshold
+print(q("select count(*) from node_metrics where ca >= 25 "
+        "and cast(ce as real)/(ca+ce) <= 0.30"))                                     # its hubs
+print(q("select n.kind, count(*) from node_metrics m join node n on n.id=m.node_id "
+        "where m.ca >= 25 and cast(m.ce as real)/(m.ca+m.ce) <= 0.30 group by 1"))   # hub kinds
+print(q("select count(*) from node_metrics m join node n on n.id=m.node_id "
+        "where n.kind='class' and m.ca=0"))                                          # ref_classes
+print(q("select count(*) from node n join node_metrics m on m.node_id=n.id "
+        "where n.kind='class' and m.ca=0 and exists (select 1 from edge e "
+        "where e.dst_id=n.id and e.kind='references')"))                             # references would rescue
+print(q("select n.name, count(*) from node n join node_metrics m on m.node_id=n.id "
+        "where n.kind in ('function','method') and n.is_test=0 and m.ca=0 "
+        "and n.name in ('main','index','init','setup','run','new') group by 1"))      # the excluded names
 PY
 ```
 
-`status --json` is where the unresolved census comes from (`payload.unresolved`: `total`, `material` and the
-six buckets). `entryPoints` is also empty on this tree, for a reason the suite pins rather than catches:
-`node_metrics.is_entry` is **0** for all 4 375 nodes, so `summary`'s flows are empty and the census goldens
+`status --json --detail diagnostics` is where the unresolved census comes from (`payload.unresolved`:
+`material` and the six buckets, with `coverage.unresolved_edges` the flat total the buckets sum to).
+`entryPoints` is also empty on this tree, for a reason the suite pins rather than catches:
+`node_metrics.is_entry` is **0** for all 5 274 nodes, so `summary`'s flows are empty and the census goldens
 record agreement with the TypeScript build, not an ordering.
 
 One grammar substitution is **measured**, not assumed, and it is the only allowance the Rust census golden

@@ -4,8 +4,9 @@
 //! Ported from `tests/tools-summary.test.ts`. What is asserted is the tool's own policy — one
 //! envelope and three payloads, the two filed-bug behaviours (an empty change set claims no test
 //! coverage; a rename is one entry with `from`), the census that explains an unresolved total, the
-//! area scope's `incoming_edges_total`, and the scope-specific `next_tools` — plus the three captured
-//! goldens (`rust/tests/golden/polyglot/summary*.json`) and the page golden's own cursor token.
+//! area scope's `incoming_edges_total`, the scope-specific `next_tools`, and the two health counts
+//! with the `detail: "health"` lists they widen to — plus the three captured goldens
+//! (`rust/tests/golden/polyglot/summary*.json`) and the page golden's own cursor token.
 //!
 //! The goldens are the oracle: the Rust envelope is compared field by field with what the TypeScript
 //! CLI wrote, after applying the two post-conditions the composition root owns (`next_tools` from the
@@ -33,11 +34,13 @@ use sangkar_core::config::load_config;
 use sangkar_core::cursor::Cursor;
 use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry};
 use sangkar_core::errors::AppError;
+use sangkar_core::golden_overlay::{Amendment, amendments_from, apply};
 use sangkar_domain::diff::sha256_hex;
 use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::edges::NeighbourEdge;
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleMember, CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::metrics::NodeMetrics;
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
@@ -46,10 +49,11 @@ use sangkar_store::read::reader::{
 };
 use serde_json::Value;
 
-use sangkar_tools::summary::handler::{args_hash_of, handle};
+use sangkar_tools::summary::handler::{args_hash_of, args_hash_with_detail, handle};
 use sangkar_tools::summary::manifest::{
-    DEFAULT_BUDGET_TOKENS, DESCRIPTION, EXAMPLE, ExampleValue, NAME, PARAMETERS, Param,
-    ParamDefault, ParamType, SCOPES, Scope, SummaryArgs,
+    DEFAULT_BUDGET_TOKENS, DESCRIPTION, DETAIL_HEALTH, EXAMPLE, ExampleValue,
+    HEALTH_DEFAULT_BUDGET_TOKENS, HEALTHS, NAME, PARAMETERS, Param, ParamDefault, ParamType,
+    SCOPES, Scope, SummaryArgs,
 };
 
 /// The generation the goldens were captured in, and its publish time (which is `indexed_at`).
@@ -222,13 +226,54 @@ struct Polyglot {
     gaps: bool,
     /// Per-node in-degree overrides, for a caller that reaches more than one symbol.
     indegree: BTreeMap<i64, i64>,
+    /// Per-node coupling in-degree: the one number `ref_classes` counts. Every other node measures
+    /// `ca = 0`, which is what the real census sees for a class reached only by `contains`.
+    coupling: BTreeMap<i64, i64>,
+    /// The whole-graph health the publish measured: one two-member component, no self-loop in the
+    /// components this fake lists, and three functions nothing calls.
+    health: HealthCensus,
+    /// The component list `cycles(limit)` returns, ranked as the statement ranks it.
+    cycle_rows: Vec<CycleRow>,
+    /// The orphan candidates `orphan_candidates(limit)` returns, by `qn`.
+    orphan_rows: Vec<OrphanRow>,
 }
 
 impl Polyglot {
     /// The polyglot fixture: each path's bytes are written under `root` first, so the stored digest
     /// is the working tree's own and the change set is empty.
     fn fixture(root: &Path) -> Self {
-        Self::of(root, &POLYGLOT_FILES)
+        let mut reader = Self::of(root, &POLYGLOT_FILES);
+        // The capture's graph declares `Account` in `src/Account.cs` and `Service` in
+        // `src/Service.java`. Both are members of their file node, so neither joins the area scope's
+        // surface; `Account` measures no coupling in-degree and `Service` measures three, which is
+        // the difference `ref_classes` reports.
+        for (id, file, name, ca, line) in [
+            (9_001_i64, "src/Account.cs", "Account", 0_i64, 3_i64),
+            (9_002, "src/Service.java", "Service", 3, 5),
+        ] {
+            let row = reader
+                .file_of(file)
+                .cloned()
+                .expect("the fixture indexes the class's file");
+            reader.nodes.push(NodeRow {
+                id,
+                file_id: row.id,
+                path: row.path.clone(),
+                parent_id: Some(FILE_NODE_BASE + row.id),
+                kind: "class".to_owned(),
+                subkind: None,
+                name: name.to_owned(),
+                qn: format!("{}::{name}", row.path),
+                start_line: line,
+                end_line: line + 6,
+                signature: None,
+                docstring: None,
+                is_test: false,
+                props: "{}".to_owned(),
+            });
+            reader.coupling.insert(id, ca);
+        }
+        reader
     }
 
     fn of(root: &Path, files: &[(&str, &str)]) -> Self {
@@ -276,6 +321,58 @@ impl Polyglot {
             published_at: INDEXED_AT.to_owned(),
             gaps: true,
             indegree: BTreeMap::new(),
+            coupling: BTreeMap::new(),
+            health: HealthCensus {
+                cycles: 1,
+                cycle_nodes: 2,
+                orphans: 22,
+                coupling_nodes: 40,
+            },
+            // `src/duplicate.ts ↔ src/chain.ts` is the capture's one component with more than one
+            // member; members are ordered by `qn`, which is the statement's own order.
+            cycle_rows: vec![CycleRow {
+                scc_id: 7,
+                size: 2,
+                members: vec![
+                    CycleMember {
+                        id: 5_101,
+                        qn: "src/chain.ts::parseInput".to_owned(),
+                        kind: "function".to_owned(),
+                        file: "src/chain.ts".to_owned(),
+                        line: 4,
+                    },
+                    CycleMember {
+                        id: 5_102,
+                        qn: "src/duplicate.ts::parse".to_owned(),
+                        kind: "function".to_owned(),
+                        file: "src/duplicate.ts".to_owned(),
+                        line: 2,
+                    },
+                ],
+            }],
+            orphan_rows: vec![
+                OrphanRow {
+                    id: 5_201,
+                    qn: "src/legacy.js::orphan_helper".to_owned(),
+                    kind: "function".to_owned(),
+                    file: "src/legacy.js".to_owned(),
+                    line: 3,
+                },
+                OrphanRow {
+                    id: 5_202,
+                    qn: "src/lib.rs::unused_helper".to_owned(),
+                    kind: "function".to_owned(),
+                    file: "src/lib.rs".to_owned(),
+                    line: 11,
+                },
+                OrphanRow {
+                    id: 5_203,
+                    qn: "src/shapes.py::draw".to_owned(),
+                    kind: "function".to_owned(),
+                    file: "src/shapes.py".to_owned(),
+                    line: 6,
+                },
+            ],
         }
     }
 
@@ -520,6 +617,10 @@ impl GraphReader for Polyglot {
             is_entry: false,
             tested_depth: Some(0),
             reachable_count: None,
+            ca: self.coupling.get(&node_id).copied().unwrap_or(0),
+            ce: 0,
+            scc_id: None,
+            in_cycle: false,
         }))
     }
 
@@ -684,6 +785,33 @@ impl GraphReader for Polyglot {
     fn read_node_fts(&self, _match_query: &str, _limit: usize) -> Result<Vec<FtsHit>, AppError> {
         unreachable!("summary resolves no free text, so it never searches")
     }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        Ok(self.health.clone())
+    }
+
+    fn cycles(&self, limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        Ok(self
+            .cycle_rows
+            .iter()
+            .take(usize::try_from(limit).unwrap_or(0))
+            .cloned()
+            .collect())
+    }
+
+    fn orphan_candidates(&self, limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        Ok(self
+            .orphan_rows
+            .iter()
+            .take(usize::try_from(limit).unwrap_or(0))
+            .cloned()
+            .collect())
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        // No health pass ran behind this fake, so every node stays outside the coupling subgraph.
+        Ok(ids.iter().map(|&id| (id, None)).collect())
+    }
 }
 
 /// The context one call runs in: the reader, the cursor, a silent log sink, the injected clock and
@@ -742,6 +870,17 @@ fn keys_of(value: &Value) -> Vec<String> {
     keys
 }
 
+/// The keys of a payload object in wire order: serde's declaration order is the contract, and
+/// [`keys_of`] sorts, which would hide a key that moved.
+fn wire_keys_of(value: &Value) -> Vec<String> {
+    value
+        .as_object()
+        .expect("a payload object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
 /// The `id` of every changed symbol a page delivered, in payload order.
 fn symbol_ids(envelope: &Envelope<Value>) -> Vec<i64> {
     payload_of(envelope)["changed_symbols"]
@@ -766,12 +905,31 @@ fn as_captured(envelope: &Envelope<Value>) -> Value {
     value
 }
 
-/// The same projection on the captured side, so the comparison is apples to apples.
-fn golden_as_captured(mut captured: Value) -> Value {
+/// The same projection on the captured side, so the comparison is apples to apples: the
+/// `read_status.decisive` the composition root owns, then every declaration the one amendment
+/// table holds for this golden.
+///
+/// The capture is the authority and this build deliberately adds keys to it. Those additions are
+/// declared in `rust/tests/golden/amendments.json` — the same rows `crates/sangkar-cli/tests/goldens.rs`
+/// applies during the replay — and reading them here is what stops this suite and the replay from
+/// disagreeing about what the oracle says.
+fn golden_as_captured(name: &str, mut captured: Value) -> Value {
     if let Some(status) = captured["read_status"].as_object_mut() {
         status.remove("decisive");
     }
+    apply(&mut captured, &declared(name)).expect("the declared amendments fit this capture");
     captured
+}
+
+/// The amendments the table declares for one polyglot golden, in the table's own order.
+fn declared(name: &str) -> Vec<Amendment> {
+    let table = amendments_from(include_str!("../../../tests/golden/amendments.json"))
+        .expect("the amendment table parses");
+    let wanted = format!("polyglot/{name}");
+    table
+        .into_iter()
+        .find(|(file, _)| file == &wanted)
+        .map_or_else(Vec::new, |(_, rows)| rows)
 }
 
 /// One captured golden's envelope, from the golden bank.
@@ -806,8 +964,10 @@ fn the_manifest_keeps_the_description_verbatim_and_the_documented_defaults() {
     let declared: Vec<&str> = PARAMETERS.iter().map(|param| param.name).collect();
     assert_eq!(
         declared,
-        vec!["scope", "target", "base", "budget", "cursor", "repo"],
-        "the properties are published in the TypeScript literal's order"
+        vec![
+            "scope", "target", "base", "budget", "cursor", "repo", "detail"
+        ],
+        "the properties are published in the TypeScript literal's order, with `detail` last"
     );
 
     // The vocabulary is the rich one — an `Enum` carrying its values and, where a bound exists, a
@@ -865,6 +1025,21 @@ fn the_manifest_keeps_the_description_verbatim_and_the_documented_defaults() {
     assert_eq!(EXAMPLE.len(), 1);
     assert_eq!(EXAMPLE[0].0, "scope");
     assert_eq!(EXAMPLE[0].1, ExampleValue::Text("change"));
+
+    // `detail` is the seventh and last argument, as `status` and `search` order theirs: one declared
+    // value, no default, so an absent `detail` is the compact answer rather than a named one.
+    assert_eq!(DETAIL_HEALTH, "health");
+    assert_eq!(HEALTHS, [DETAIL_HEALTH]);
+    assert_eq!(HEALTH_DEFAULT_BUDGET_TOKENS, 2_500);
+    let detail = &PARAMETERS[6];
+    assert_eq!(detail.name, "detail");
+    assert_eq!(detail.ty, ParamType::Enum(&HEALTHS));
+    assert_eq!(detail.default, None);
+    assert!(!detail.required);
+    assert_eq!(
+        detail.description,
+        "Set to health to list the circular dependency chains and orphan symbol candidates. Absent returns the counts only."
+    );
 
     // The scope enum's spellings are what a payload and a cursor carry.
     assert_eq!(
@@ -946,6 +1121,7 @@ fn the_change_scope_publishes_the_documented_keys() {
             "base",
             "changed_files",
             "changed_symbols",
+            "health",
             "removed_symbols",
             "risk",
             "suggested_next",
@@ -1122,7 +1298,13 @@ fn the_area_scope_counts_the_dependents_of_its_own_surface() {
     let payload = payload_of(&envelope);
     assert_eq!(
         keys_of(payload),
-        vec!["incoming_edges_total", "risk", "surface", "target"]
+        vec![
+            "health",
+            "incoming_edges_total",
+            "risk",
+            "surface",
+            "target"
+        ]
     );
     assert_eq!(payload["target"], Value::from("src"));
     let surface = payload["surface"].as_array().expect("a surface list");
@@ -1196,6 +1378,7 @@ fn the_area_scope_sums_incoming_edges_across_symbols_one_caller_reaches() {
             files: 2,
             max_indegree: 1,
             top_qn: Some("src/chain.ts::chain.ts".to_owned()),
+            ..sangkar_domain::risk::ImpactedFacts::default()
         },
     );
     assert_eq!(
@@ -1232,6 +1415,7 @@ fn the_repo_scope_publishes_the_documented_keys() {
         vec![
             "coupling_hotspots",
             "entry_points",
+            "health",
             "languages",
             "not_indexed",
             "size",
@@ -1284,7 +1468,7 @@ fn the_change_scope_matches_the_captured_answer() {
     );
     assert_eq!(
         as_captured(&envelope),
-        golden_as_captured(captured!("summary.change.json")),
+        golden_as_captured("summary.change.json", captured!("summary.change.json")),
         "the change scope's envelope is the captured answer"
     );
 }
@@ -1307,7 +1491,7 @@ fn the_repo_scope_matches_the_captured_answer() {
     );
     assert_eq!(
         as_captured(&envelope),
-        golden_as_captured(captured!("summary.json")),
+        golden_as_captured("summary.json", captured!("summary.json")),
         "the repository scope's envelope is the captured answer"
     );
 }
@@ -1331,7 +1515,7 @@ fn the_area_scope_matches_the_captured_answer() {
     );
     assert_eq!(
         as_captured(&envelope),
-        golden_as_captured(captured!("summary.area.json")),
+        golden_as_captured("summary.area.json", captured!("summary.area.json")),
         "the area scope's envelope is the captured answer"
     );
 }
@@ -1375,7 +1559,7 @@ fn the_page_golden_mints_the_same_next_token_byte_for_byte() {
     let served = as_captured(&envelope);
     // The golden's `next` is the same token the handler just minted; comparing the envelopes whole
     // keeps every other field honest.
-    let wanted = golden_as_captured(expected);
+    let wanted = golden_as_captured("summary.page.json", expected);
     assert_eq!(served, wanted, "the page's envelope is the captured answer");
 }
 
@@ -1624,4 +1808,328 @@ fn a_rename_is_one_entry_carrying_from_and_counts_as_one_changed_file() {
     );
     // The working tree moved since the publish, so the answer is stale rather than wrong.
     assert!(envelope.read_status.stale);
+}
+
+#[test]
+fn every_scope_appends_the_two_health_counts_last() {
+    let tree = TempTree::new("health-block");
+    let ctx = context(
+        Polyglot::fixture(tree.path()),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+
+    for (scope, args) in [
+        (Scope::Change, SummaryArgs::default()),
+        (
+            Scope::Repo,
+            SummaryArgs {
+                scope: Some(Scope::Repo),
+                ..SummaryArgs::default()
+            },
+        ),
+        (
+            Scope::Area,
+            SummaryArgs {
+                scope: Some(Scope::Area),
+                target: Some("src".to_owned()),
+                ..SummaryArgs::default()
+            },
+        ),
+    ] {
+        let envelope = handle(&ctx, &args);
+        assert_eq!(envelope.status, Status::Ok, "{scope}: {:?}", envelope.error);
+        let payload = payload_of(&envelope);
+        // Appended last, so every captured key keeps its own offset.
+        assert_eq!(
+            wire_keys_of(payload).last().map(String::as_str),
+            Some("health"),
+            "{scope} publishes `health` last"
+        );
+        // The compact block is the two counts and nothing else: the lists are a whole-graph
+        // question an ordinary call does not pay for.
+        assert_eq!(
+            payload["health"],
+            serde_json::json!({"cycles": 1, "orphans": 22}),
+            "{scope}"
+        );
+        assert_eq!(wire_keys_of(&payload["health"]), vec!["cycles", "orphans"]);
+        // Both counts are exact, so the compact answer has no `<list>_total` for either.
+        assert!(envelope.totals.get("cycles_total").is_none(), "{scope}");
+        assert!(envelope.totals.get("orphans_total").is_none(), "{scope}");
+    }
+
+    // A `detail` value this tool does not declare is the compact answer, never a second vocabulary.
+    let unknown = handle(
+        &ctx,
+        &SummaryArgs {
+            detail: Some("ranking".to_owned()),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(
+        payload_of(&unknown)["health"],
+        serde_json::json!({"cycles": 1, "orphans": 22})
+    );
+    assert!(unknown.totals.get("cycles_total").is_none());
+}
+
+#[test]
+fn detail_health_lists_every_cycle_and_orphan_candidate_with_a_location() {
+    let tree = TempTree::new("health-detail");
+    let ctx = context(
+        Polyglot::fixture(tree.path()),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+
+    // Every scope, not just `repo`: the census is a whole-graph fact, and a scope that summarized a
+    // path must not report a different graph than its neighbour.
+    for scope in [Scope::Change, Scope::Repo, Scope::Area] {
+        let envelope = handle(
+            &ctx,
+            &SummaryArgs {
+                scope: Some(scope),
+                target: Some("src".to_owned()),
+                detail: Some(DETAIL_HEALTH.to_owned()),
+                ..SummaryArgs::default()
+            },
+        );
+        assert_eq!(envelope.status, Status::Ok, "{scope}: {:?}", envelope.error);
+        // The item cap is the repo scope's own bound (ten hotspots); the budget cut nothing, which
+        // is what the raised default buys.
+        assert_ne!(
+            envelope.truncation_reason,
+            Some(sangkar_core::envelope::TruncationReason::Budget),
+            "{scope}: the raised default fits the lists"
+        );
+        assert_eq!(envelope.next, None, "{scope}");
+        let payload = payload_of(&envelope);
+        assert_eq!(
+            wire_keys_of(payload).last().map(String::as_str),
+            Some("health"),
+            "{scope}"
+        );
+        let health = &payload["health"];
+        assert_eq!(
+            wire_keys_of(health),
+            vec![
+                "cycles",
+                "cycle_nodes",
+                "orphans",
+                "ref_classes",
+                "circular_dependencies",
+                "orphan_symbols",
+            ],
+            "{scope}: the widened block's declaration order"
+        );
+        assert_eq!(health["cycles"], serde_json::json!(1), "{scope}");
+        assert_eq!(health["cycle_nodes"], serde_json::json!(2), "{scope}");
+        assert_eq!(health["orphans"], serde_json::json!(22), "{scope}");
+        // One class measures `ca = 0`, the other is a referenced class: a number, never a list,
+        // because the graph has no `instantiates` edge to tell them apart by.
+        assert_eq!(
+            health["ref_classes"],
+            serde_json::json!(1),
+            "{scope}: only the class with no coupling in-degree is counted"
+        );
+        assert_eq!(
+            health["circular_dependencies"],
+            serde_json::json!([{
+                "scc_id": 7,
+                "size": 2,
+                "members": [
+                    {"qn": "src/chain.ts::parseInput", "kind": "function", "file": "src/chain.ts", "line": 4},
+                    {"qn": "src/duplicate.ts::parse", "kind": "function", "file": "src/duplicate.ts", "line": 2},
+                ],
+            }]),
+            "{scope}: the chain and every member with its location"
+        );
+        assert_eq!(
+            health["orphan_symbols"],
+            serde_json::json!([
+                {"qn": "src/legacy.js::orphan_helper", "kind": "function", "file": "src/legacy.js", "line": 3},
+                {"qn": "src/lib.rs::unused_helper", "kind": "function", "file": "src/lib.rs", "line": 11},
+                {"qn": "src/shapes.py::draw", "kind": "function", "file": "src/shapes.py", "line": 6},
+            ]),
+            "{scope}: every candidate with its location"
+        );
+        // The lists are counted exactly, and only under the detail that publishes them.
+        assert_eq!(
+            envelope.totals.get("cycles_total"),
+            Some(&Value::from(1_u64)),
+            "{scope}"
+        );
+        assert_eq!(
+            envelope.totals.get("orphans_total"),
+            Some(&Value::from(22_u64)),
+            "{scope}"
+        );
+    }
+}
+
+#[test]
+fn the_health_detail_raises_only_the_default_budget() {
+    let compact = SummaryArgs::default();
+    assert!(!compact.health());
+    assert_eq!(compact.budget_or_default(), DEFAULT_BUDGET_TOKENS);
+    assert_eq!(DEFAULT_BUDGET_TOKENS, 1_200);
+
+    let detail = SummaryArgs {
+        detail: Some(DETAIL_HEALTH.to_owned()),
+        ..SummaryArgs::default()
+    };
+    assert!(detail.health());
+    assert_eq!(detail.budget_or_default(), HEALTH_DEFAULT_BUDGET_TOKENS);
+
+    // An explicit ceiling is the caller's in either mode, and a zero is passed through to the
+    // refusal rather than quietly upgraded.
+    assert_eq!(
+        SummaryArgs {
+            budget: Some(400),
+            ..detail.clone()
+        }
+        .budget_or_default(),
+        400
+    );
+    assert_eq!(
+        SummaryArgs {
+            budget: Some(0),
+            ..detail.clone()
+        }
+        .budget_or_default(),
+        0
+    );
+
+    // Any other detail value is the compact answer, and pays the compact default.
+    let other = SummaryArgs {
+        detail: Some("ranking".to_owned()),
+        ..SummaryArgs::default()
+    };
+    assert!(!other.health());
+    assert_eq!(other.budget_or_default(), DEFAULT_BUDGET_TOKENS);
+}
+
+#[test]
+fn a_cursor_minted_without_detail_keeps_yesterdays_bytes_and_still_verifies() {
+    // The digest inside `rust/tests/golden/polyglot/summary.page.json`'s own `next` token: a page
+    // minted before `detail` existed has to keep verifying, so the compact hash is that byte string.
+    let captured = "sha256:d9066b1dbe6e24411d0d35e4013882e2d5b2c8e25ed00b66bb4026cfaa64815f";
+    assert_eq!(
+        args_hash_with_detail(Scope::Repo, "", "", 400, None),
+        captured
+    );
+    assert_eq!(
+        args_hash_with_detail(Scope::Repo, "", "", 400, None),
+        args_hash_of(Scope::Repo, "", "", 400)
+    );
+    // A `detail` call answers a different payload, so it is a different call and a different page.
+    assert_ne!(
+        args_hash_with_detail(Scope::Repo, "", "", 400, Some(DETAIL_HEALTH)),
+        captured
+    );
+
+    let tree = TempTree::new("cursor-detail");
+    let ctx = context(
+        Polyglot::paging(tree.path()),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+    // The functional half: a compact page still resumes with its own token.
+    let first = handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(700),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(first.status, Status::Ok, "{:?}", first.error);
+    let token = first.next.clone().expect("a truncated page mints a token");
+    let resumed = handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(700),
+            cursor: Some(token.clone()),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(resumed.status, Status::Ok, "{:?}", resumed.error);
+    assert!(
+        !symbol_ids(&resumed).is_empty(),
+        "the continuation still delivers ranked items"
+    );
+
+    // The other half: the same token may not resume the health page, because the two payloads
+    // differ and a cursor is an index into one of them.
+    let refused = handle(
+        &ctx,
+        &SummaryArgs {
+            budget: Some(700),
+            cursor: Some(token),
+            detail: Some(DETAIL_HEALTH.to_owned()),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(refused.status, Status::Error);
+    assert_eq!(
+        refused.error.as_ref().map(|error| error.code),
+        Some(sangkar_core::errors::ErrorCode::CURSOR_MISMATCH)
+    );
+    assert_eq!(refused.payload, None);
+}
+
+#[test]
+fn a_budget_of_one_is_refused_with_the_floor_under_detail_health() {
+    let tree = TempTree::new("health-floor");
+    let ctx = context(
+        Polyglot::fixture(tree.path()),
+        tree.path(),
+        NOW_TEST_CLOCK,
+        cursor(),
+    );
+
+    let envelope = handle(
+        &ctx,
+        &SummaryArgs {
+            scope: Some(Scope::Repo),
+            detail: Some(DETAIL_HEALTH.to_owned()),
+            budget: Some(1),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(envelope.status, Status::Error);
+    let error = envelope.error.expect("an error answer carries one");
+    assert_eq!(
+        error.code,
+        sangkar_core::errors::ErrorCode::BUDGET_TOO_LARGE
+    );
+    let hint = error.hint.unwrap_or_default();
+    assert!(
+        hint.starts_with("raise the budget to at least "),
+        "the refusal names the floor: {hint}"
+    );
+    // A refusal carries no payload: the lists are what the caller was told to make room for.
+    assert_eq!(envelope.payload, None);
+
+    // The same call at the detail default is served whole, which is what the raised default is for.
+    let served = handle(
+        &ctx,
+        &SummaryArgs {
+            detail: Some(DETAIL_HEALTH.to_owned()),
+            ..SummaryArgs::default()
+        },
+    );
+    assert_eq!(served.status, Status::Ok, "{:?}", served.error);
+    assert!(
+        !served.truncated,
+        "the change scope fits the raised default"
+    );
+    assert_eq!(served.next, None);
+    assert_eq!(
+        payload_of(&served)["health"]["cycle_nodes"],
+        serde_json::json!(2)
+    );
 }

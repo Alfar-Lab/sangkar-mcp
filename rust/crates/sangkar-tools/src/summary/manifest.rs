@@ -1,4 +1,4 @@
-//! `summary`'s manifest: the description a model routes on and the six arguments the handler parses
+//! `summary`'s manifest: the description a model routes on and the seven arguments the handler parses
 //! (`TECH-SPEC.md` §6), ported from `src/tools/summary/manifest.ts`.
 //!
 //! The description is reproduced verbatim, first sentence included: `TOOLS-SPEC.md` §4 opens with
@@ -132,19 +132,37 @@ pub const SCOPES: [&str; 3] = ["change", "repo", "area"];
 /// and the cold `repo` scope must not raise the ceiling every ordinary call pays.
 pub const DEFAULT_BUDGET_TOKENS: u64 = 1_200;
 
+/// The only `detail` value: the cycle components and orphan candidates with their locations. Absent
+/// `detail` is the compact answer, which carries the two graph-wide counts alone.
+pub const DETAIL_HEALTH: &str = "health";
+
+/// The declared values of `detail`, in declaration order: the enum row's `values` and the set a
+/// parser validates a call against are one list.
+pub const HEALTHS: [&str; 1] = [DETAIL_HEALTH];
+
+/// The default token budget of the `detail: "health"` answer, which is not the hot path's.
+///
+/// 2500 because the widened block lists five dependency chains and twenty-five orphan candidates
+/// with a file and a line each: at 1200 the floor refusal would reject the very answer `detail`
+/// asked for. The compact answer keeps [`DEFAULT_BUDGET_TOKENS`], so an ordinary call pays nothing
+/// for a mode it did not request.
+pub const HEALTH_DEFAULT_BUDGET_TOKENS: u64 = 2_500;
+
 /// The `repo` description every manifest carries, byte for byte.
 const REPO_DESCRIPTION: &str = concat!(
     "Registered repository to answer from — its path or basename. ",
     "Omit it to use the working directory's repository, or the only registered one."
 );
 
-/// The six arguments, in the order `tools/list` publishes the properties.
+/// The seven arguments, in the order `tools/list` publishes the properties.
 ///
 /// The order is the TypeScript literal's: `scope` first because it selects the payload, then the one
 /// argument that belongs to a single scope (`target`), then `base`, `budget`, `cursor` and `repo`.
+/// `detail` is appended last, as `status` and `search` append theirs: a root-level argument a caller
+/// adds without moving a declared position, so every captured schema keeps its byte offsets.
 /// Nothing is required: the default scope answers from the generation's own base commit, so the
 /// cheapest useful call is the empty argument list.
-pub const PARAMETERS: [Param; 6] = [
+pub const PARAMETERS: [Param; 7] = [
     Param {
         name: "scope",
         ty: ParamType::Enum(&SCOPES),
@@ -205,6 +223,18 @@ pub const PARAMETERS: [Param; 6] = [
         max: None,
         description: REPO_DESCRIPTION,
     },
+    // Appended after `repo`, for the reason in the table's own doc: the lists are a whole-graph
+    // question the hot path cannot afford, so they travel behind the argument that asks for them
+    // rather than in the default payload.
+    Param {
+        name: "detail",
+        ty: ParamType::Enum(&HEALTHS),
+        required: false,
+        default: None,
+        min: None,
+        max: None,
+        description: "Set to health to list the circular dependency chains and orphan symbol candidates. Absent returns the counts only.",
+    },
 ];
 
 /// A call an agent can paste: the default scope, which needs no other argument because the diff is
@@ -226,6 +256,10 @@ pub const EXAMPLE: [(&str, ExampleValue); 1] = [("scope", ExampleValue::Text("ch
 /// `repo` is declared but never read by this handler: it selects which reader the composition root
 /// builds, and a tool that resolved it itself would have to know the registry. It stays in the
 /// struct so the parser and the schema agree on one argument list.
+///
+/// `detail` is read as a flag and never as a payload selector: it decides how wide the `health` block
+/// is and how much budget a call that asked for no ceiling gets, and every scope answers the same
+/// shape of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SummaryArgs {
     pub scope: Option<Scope>,
@@ -234,6 +268,7 @@ pub struct SummaryArgs {
     pub budget: Option<u64>,
     pub cursor: Option<String>,
     pub repo: Option<String>,
+    pub detail: Option<String>,
 }
 
 impl SummaryArgs {
@@ -243,12 +278,28 @@ impl SummaryArgs {
         self.scope.unwrap_or_default()
     }
 
+    /// Whether the caller asked for the health lists. Any value other than [`DETAIL_HEALTH`] is the
+    /// compact answer: the parser refuses other values, and an in-process caller gets the two counts
+    /// rather than a second vocabulary.
+    #[must_use]
+    pub fn health(&self) -> bool {
+        self.detail.as_deref() == Some(DETAIL_HEALTH)
+    }
+
     /// The token ceiling: the declared default when the caller did not ask.
+    ///
+    /// The health list's default is [`HEALTH_DEFAULT_BUDGET_TOKENS`], because the compact 1200
+    /// cannot hold five dependency chains and twenty-five orphan candidates with a location each;
+    /// the hot path keeps its own default for every other call.
     ///
     /// A `0` is passed through rather than replaced: `budget::emit` refuses it with
     /// `budget_too_large` and the floor, which is the honest answer to a ceiling nothing fits under.
     #[must_use]
     pub fn budget_or_default(&self) -> u64 {
-        self.budget.unwrap_or(DEFAULT_BUDGET_TOKENS)
+        match self.budget {
+            Some(budget) => budget,
+            None if self.health() => HEALTH_DEFAULT_BUDGET_TOKENS,
+            None => DEFAULT_BUDGET_TOKENS,
+        }
     }
 }

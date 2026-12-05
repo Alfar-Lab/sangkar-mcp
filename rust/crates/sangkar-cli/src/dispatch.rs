@@ -70,6 +70,7 @@ use sangkar_store::read::context::{Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::edges::NeighbourEdge;
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::metrics::NodeMetrics;
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
@@ -884,6 +885,22 @@ impl GraphReader for StoreReader {
 
     fn read_node_fts(&self, match_query: &str, limit: usize) -> Result<Vec<FtsHit>, AppError> {
         self.0.reader().read_node_fts(match_query, limit)
+    }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        self.0.reader().health_census()
+    }
+
+    fn cycles(&self, limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        self.0.reader().cycles(limit)
+    }
+
+    fn orphan_candidates(&self, limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        self.0.reader().orphan_candidates(limit)
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        self.0.reader().scc_ids(ids)
     }
 }
 

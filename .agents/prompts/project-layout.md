@@ -45,6 +45,8 @@ rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, 
   rust/crates/sangkar-store/migrations/0000_init.sql     drizzle-kit output from the deleted schema.ts
   rust/crates/sangkar-store/migrations/raw/0001_fts.sql  the FTS5 tables Drizzle could not model
   rust/crates/sangkar-store/migrations/raw/0002_graph_layout.sql  weighted call projection, positions, and R-Tree
+  rust/crates/sangkar-store/migrations/raw/0003_graph_edges.sql   the drawn edges: calls plus containment, inheritance, implementation, imports
+  rust/crates/sangkar-store/migrations/raw/0004_graph_health.sql  coupling degrees, the component id, the cycle flag, and their two indexes
   rust/crates/sangkar-store/migrations/meta/    the drizzle-kit journal and snapshot behind 0000_init.sql
   rust/crates/sangkar-store/src/migrations.rs    both streams as `include_str!` + the ordered MIGRATIONS list
   rust/crates/sangkar-store/src/migrate.rs       one runner, one ledger, forward-only, schema_too_new
@@ -53,7 +55,8 @@ rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, 
   rust/crates/sangkar-store/src/lock.rs          create-exclusive write lock, stale reclaim
   rust/crates/sangkar-store/src/publish.rs       stage → seal → rename, and the discard path
   rust/crates/sangkar-store/src/read/            the GraphReader boundary: nodes, edges, metrics, coverage,
-                                                 files, reader.rs (the aggregate), context.rs (ToolContext)
+                                                 files, health.rs (coupling, cycles, orphans, the census),
+                                                 reader.rs (the aggregate), context.rs (ToolContext)
 
 rust/crates/sangkar-domain/         the answers, over the reader
   rust/crates/sangkar-domain/src/resolve.rs      one free-text query to at most one node, or an honest ambiguity
@@ -81,7 +84,8 @@ rust/crates/sangkar-index/          the writer — runs in a spawned process, ne
   rust/crates/sangkar-index/src/discover.rs      walk + exclusions; every skipped path with its reason
   rust/crates/sangkar-index/src/extract/         one cursor walk: declare.rs (nodes), sites.rs (call sites)
   rust/crates/sangkar-index/src/resolve.rs       binding: same file → imports → unique name → inherited method
-  rust/crates/sangkar-index/src/persist/         unit.rs (one unit's rows), finalize.rs (the whole-graph derivations)
+  rust/crates/sangkar-index/src/persist/         unit.rs (one unit's rows), finalize.rs (the whole-graph derivations),
+                                                 health.rs (coupling counts, components, the cycle flag)
   rust/crates/sangkar-index/src/worker.rs        the index process: lock, routing, publish, exit codes
   rust/crates/sangkar-index/src/watch.rs         debounced polling that decides *when* a run is due
 
@@ -121,7 +125,7 @@ rust/crates/sangkar-boundary/       the gate: test-only, dependency-free, reads 
   rust/crates/sangkar-boundary/tests/dag.rs      every rule proved against the real tree and a synthetic break
 
 rust/tests/parity/fixtures/         three checked-in repositories to index: polyglot, broken, empty
-rust/tests/golden/                  the oracle: 19 envelopes per fixture (57), plus census/ and reader/ dumps
+rust/tests/golden/                  the oracle: 20 envelopes per fixture (60), plus census/ and reader/ dumps
 rust/tests/vectors/                 the cursor vectors the kernel is pinned to and the recorded MCP session
                                     the binary replays end to end
 install.sh                          verified release install plus systemd user service by default
@@ -232,7 +236,10 @@ downgraded.
 `file` (path, language, sha256 = the staleness manifest, parse_status) · `node` (kind, name, qn as
 `path::Scope.name`, lines, is_test, props JSON) · `edge` (`src`, `dst` node ids, kind, tier
 `extracted|inferred`, file_id, line, local_name) · `node_metrics` (in/out degree, is_entry, tested_depth,
-reachable_count) · `unresolved` (call sites that did not bind — this is what makes absence honest) ·
+reachable_count, `ca`/`ce` — afferent/efferent coupling over the dependency kinds only, `scc_id` — the
+strongly-connected component one publish assigned, `in_cycle` — 1 for a component of more than one member
+or a self-loop; `instability` is `ce/(ca+ce)` computed on read, so unmeasured stays `NULL`) · `unresolved`
+(call sites that did not bind — this is what makes absence honest) ·
 `not_indexed` (path + reason) · `tombstone` (removed symbols) · `generation` + `meta` · `node_fts` +
 `node_fts_state` · `node_vector` (created, intentionally empty in the MVP).
 

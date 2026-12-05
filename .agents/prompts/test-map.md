@@ -19,15 +19,16 @@ payload that moves on purpose moves its golden in the same commit.
 | the instructions text shipped to an agent, and the `next_tools` table | `rust/crates/sangkar-core/tests/instructions.rs`, which pins `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` byte for byte |
 | the installation's settings file, one tree's settings file, its defaults and its clamp, the daemon's pid file | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-core/src/pidlock.rs` |
 | the process facts a telemetry record carries (`runtime_version()`, os, arch, git) | `rust/crates/sangkar-core/tests/runtime.rs` |
-| schema, migrations, the ledger, `schema_too_new` | `rust/crates/sangkar-store/tests/migrate.rs`; `rust/crates/sangkar-store/src/migrations.rs`, `rust/crates/sangkar-store/src/schema.rs` |
+| schema, migrations, the ledger (`schema_version` 5), a v4 database migrating forward to the four health columns, and `schema_too_new` | `rust/crates/sangkar-store/tests/migrate.rs`; `rust/crates/sangkar-store/src/migrations.rs`, `rust/crates/sangkar-store/src/schema.rs` |
 | connection PRAGMAs, the prepared-statement cache, `write.lock` | `rust/crates/sangkar-store/tests/db_lock.rs`; `rust/crates/sangkar-store/src/db.rs`, `rust/crates/sangkar-store/src/lock.rs` |
 | publish: the stage, the seal, the rename, the discard path | `rust/crates/sangkar-store/tests/publish.rs`; `rust/crates/sangkar-store/src/publish.rs` |
 | the reader surface, method by method, against the TypeScript reader's own answers | `rust/crates/sangkar-store/tests/reader_golden.rs`, over `rust/tests/golden/reader/` (one dump per fixture) |
 | the aggregate reader, the four analytics queries, the pool, the `ToolContext` a handler is handed | `rust/crates/sangkar-store/tests/read_reader.rs`; the context in `rust/crates/sangkar-store/src/read/context.rs` |
 | the row shapes `rust/crates/sangkar-store/src/read/nodes.rs`, `rust/crates/sangkar-store/src/read/edges.rs` and `rust/crates/sangkar-store/src/read/metrics.rs` return | `rust/crates/sangkar-store/tests/read_nodes_edges.rs` |
 | what was skipped and why, which files cover a prefix, the per-language census | `rust/crates/sangkar-store/tests/read_coverage_files.rs` |
+| the health read surface: the coupling columns on a metrics row, `instability()` as `None` when `ca + ce == 0`, the census, the cycle list and its size-then-qn order, the orphan candidates, and `scc_ids` | `rust/crates/sangkar-store/tests/read_health.rs` |
 | resolution, neighbours, expansion | `rust/crates/sangkar-domain/tests/resolve_neighbors.rs` |
-| coverage arithmetic and the risk score | `rust/crates/sangkar-domain/tests/coverage_risk.rs` |
+| coverage arithmetic and the risk score, including `CYCLE_MULTIPLIER` over an impacted cycle, `HUB_MULTIPLIER` over the widest `instability`, a fact set with neither, and the clamp at 1.0 | `rust/crates/sangkar-domain/tests/coverage_risk.rs` |
 | the change set and the freshness verdict | `rust/crates/sangkar-domain/tests/diff_freshness.rs` |
 | the unresolved taxonomy, its bucket order and the `material` predicate | `rust/crates/sangkar-domain/tests/unresolved.rs` |
 | `status`'s trust answer: indexed, skipped with a reason, unknown, and the census | `rust/crates/sangkar-tools/tests/status.rs` |
@@ -46,7 +47,7 @@ payload that moves on purpose moves its golden in the same commit.
 | site extraction: `calls` receivers, both inheritance kinds, `references`, sites with no name | `rust/crates/sangkar-index/tests/extract_sites.rs` |
 | binding: the tier order, the edges it refuses, the ambiguity it keeps | `rust/crates/sangkar-index/tests/resolve.rs` |
 | one file's rows, and every row a removal records | `rust/crates/sangkar-index/tests/persist_unit.rs` |
-| the whole-graph derivations: degrees, `tested_by`, `tested_depth`, the FTS delta, the generation row, weighted layout, and R-Tree viewport | `rust/crates/sangkar-index/tests/persist_finalize.rs` |
+| the whole-graph derivations: degrees, `tested_by`, `tested_depth`, the FTS delta, the generation row, weighted layout, R-Tree viewport, and the health pass — `ca`/`ce`, `scc_id`, `in_cycle`, a three-member ring, a self-loop, containment that is not coupling, and a cycle only a later publish closes | `rust/crates/sangkar-index/tests/persist_finalize.rs` |
 | the worker's process contract: four exit codes, an untouched stdout, `meta` rows on failure | `rust/crates/sangkar-index/tests/worker.rs` |
 | the watch loop's timing, debounce and single-spawn rule | `rust/crates/sangkar-index/tests/watch.rs` |
 | the graph the writer produces, against the TypeScript indexer's census of the same corpus | `rust/crates/sangkar-index/tests/census.rs`, over `rust/tests/golden/census/polyglot.ts.json` and `rust/tests/golden/census/broken.ts.json` |
@@ -70,7 +71,8 @@ payload that moves on purpose moves its golden in the same commit.
 | the `repo` verb: add, remove, list, config | `rust/crates/sangkar-cli/tests/repo_cmd.rs` |
 | the index gate: its five facts, the question, the refusal, `--yes` | `rust/crates/sangkar-cli/tests/index_gate.rs` |
 | the store lifecycle: what the handle opened, the reopen after a publish, `schema_too_new` | `rust/crates/sangkar-cli/tests/store_refresh.rs` |
-| any tool's answer on the three fixtures — key order, values, array order, `next`, exit code and machine index publication | `rust/crates/sangkar-cli/tests/goldens.rs`, which replays all 60 goldens in `rust/tests/golden/` against the binary cargo just built |
+| an amendment to a golden: an `append` key landing last in its object, a `replace` site that must still hold its `from`, RFC 6901 pointers, the declared order, and `added_keys` | `rust/crates/sangkar-core/tests/golden_overlay.rs`; the mechanism in `rust/crates/sangkar-core/src/golden_overlay.rs` |
+| any tool's answer on the three fixtures — key order, values, array order, `next`, exit code and machine index publication | `rust/crates/sangkar-cli/tests/goldens.rs`, which replays all 60 goldens in `rust/tests/golden/` against the binary cargo just built; the changes this build makes on purpose are declared per pointer in `rust/tests/golden/amendments.json`, applied after the round-trip gate |
 | the MCP handshake, the framing, an in-band error, stdout discipline | `rust/crates/sangkar-cli/tests/mcp_surface.rs`, over `rust/tests/vectors/mcp_session.ndjson` and `rust/tests/vectors/mcp_session_ts_only.json`; the server itself in `rust/crates/sangkar-cli/src/mcp.rs` |
 | WebUI project scoping, route validation, telemetry, tree and project graph paging, and tool responses | `rust/crates/sangkar-cli/tests/webui_api.rs`; unit tests in `rust/crates/sangkar-cli/src/webui/` |
 | WebUI telemetry polling and schema-driven tool forms | `npm --prefix webui test`, covering `webui/tests/telemetry-poll.test.js` and `webui/tests/tool-form.test.js`; `npm --prefix webui run build` checks page wiring |

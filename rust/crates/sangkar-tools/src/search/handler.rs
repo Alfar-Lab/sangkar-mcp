@@ -25,6 +25,11 @@
 //! - **the degree join is a disambiguator, not an absence claim.** `metrics_for` returning `None`
 //!   means the publish never measured the node; a hit reads `0/0` and the *absence* questions stay
 //!   with the tools that gate on coverage.
+//! - **the health annotation is a ranking fact.** `instability` and `flags` are written only under
+//!   `detail: ranking`, out of the metrics row that join already read, so the compact answer pays
+//!   nothing for them and stays byte-identical to the captured goldens. A flag is a claim about
+//!   *measured* coupling, so a node the publish never measured carries none — not even `orphan`,
+//!   which `ca == 0` would otherwise assert about a column nobody filled in.
 //! - **a failed read is an error envelope, never `not_found`.** `meta_for`, the FTS read, the metrics
 //!   join and `find_by_qn` all return `Result`; a failed read must not become "nothing matched", so
 //!   [`handle`] answers it with [`fail`] and the error's own code.
@@ -52,6 +57,8 @@ use sangkar_core::paths::{is_under_prefix, normalize_rel};
 use sangkar_domain::coverage::{CoverageScope, CoverageSource, assemble, coverage_source};
 use sangkar_store::read::context::ToolContext;
 use sangkar_store::read::coverage::{PathCoverage, UnresolvedRef};
+use sangkar_store::read::metrics::NodeMetrics;
+use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{FtsHit, GraphReader};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -83,6 +90,30 @@ const UNPUBLISHED_HINT: &str =
 /// `uncheckedReadStatus` uses for the same situation.
 const READ_FAILED: &str = "the read that would have answered it failed";
 
+/// The afferent coupling a node needs before `hub` is even a question: **the p99 of `ca` over this
+/// repository's own graph**, measured at generation `g-fea9d1` (5,274 nodes: p90 is 4, p99 is 25),
+/// where it selects 55 nodes and `HUB_MAX_INSTABILITY` then admits 53 of them.
+///
+/// A percentile rather than a round number because a fixed count of "hubs" is what makes the flag
+/// mean the same thing on a tree ten times this size: 25 is where this graph's fan-in stops being
+/// ordinary, and a corpus that grows shifts the cut with it rather than turning every shared helper
+/// into a hub.
+const HUB_MIN_FAN_IN: i64 = 25;
+
+/// The instability a hub must not exceed. `ce / (ca + ce)` above this is a coordinator that calls
+/// out as much as it is called, so a change to it strands few dependants; at or below it the node is
+/// a dependency, which is the shape a caller has to look at before editing.
+///
+/// The two halves are one test on purpose: fan-in alone names a dispatcher that calls out as much as
+/// it is called, and a low ratio alone names a node with a single caller as readily as one with
+/// forty.
+const HUB_MAX_INSTABILITY: f64 = 0.30;
+
+/// The names a `function`/`method` may carry without being reachable. A runtime, a framework or a
+/// build tool calls these itself and nothing records that call as an edge, so "no coupling edge
+/// points at it" is not evidence of dead code for them.
+const ENTRY_NAMES: [&str; 6] = ["main", "index", "init", "setup", "run", "new"];
+
 /// In/out degree, the cheapest disambiguator a ranked list can carry (§5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchDegree {
@@ -94,12 +125,16 @@ pub struct SearchDegree {
 
 /// One declaration. Never source text: same rationale as `summary` (§5 "No source").
 ///
-/// `degree` and `score` are the raw ranking evidence: present only under `detail: ranking`, absent from
-/// the compact answer. Absence is the key missing, never `null`.
+/// `degree`, `instability`, `score` and `flags` are the raw ranking and health evidence: present only
+/// under `detail: ranking`, absent from the compact answer. Absence is the key missing, never `null`,
+/// and `flags` is omitted rather than sent as `[]` — an empty list and no list say the same thing,
+/// and only one of them costs bytes on every row.
 ///
-/// `signature` is declared last on purpose. `handler.ts` builds the base object and spreads
-/// `signature` onto it, so the key lands *after* `score`; the captured golden carries that order and
-/// serde's declaration order is what reproduces it.
+/// `signature` keeps its place because `handler.ts` builds the base object and spreads `signature`
+/// onto it, so the key lands *after* `score`; the captured golden carries that order and serde's
+/// declaration order is what reproduces it. `flags` is appended *after* `signature` for the same
+/// reason: every key a capture already carries keeps its offset, and the two the health pass added
+/// take the positions that move nothing else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchResult {
     pub id: i64,
@@ -109,12 +144,52 @@ pub struct SearchResult {
     pub lines: [i64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degree: Option<SearchDegree>,
+    /// `ce / (ca + ce)` over the coupling subgraph, out of the metrics row the degree join read.
+    /// `None` when the publish measured no coupling: `0.0` would claim a perfectly stable node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instability: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<Bm25Value>,
     /// Present only when the row has one — never `null`, because a key that vanished and a key
     /// holding `null` are different payloads to a client diffing two answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// The closed set `hub`/`cycle`/`orphan`, always in that order and drawn from nothing else: one
+    /// array, no brackets inside the names, and an empty set omitted instead of written as `[]`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_flags"
+    )]
+    pub flags: Option<Vec<&'static str>>,
+}
+
+/// Recover [`SearchResult::flags`] from the wire, name by name.
+///
+/// The field is `&'static str` because the set is closed, so a flag costs no allocation on the way
+/// out — and a borrowed string is exactly what a deserializer cannot hand back, since the input it
+/// borrows from is gone before the value is. Matching the three names back onto their own constants
+/// keeps the round trip exact; a name this tool never writes fails loudly instead of arriving as a
+/// silently dropped flag.
+fn deserialize_flags<'de, D>(deserializer: D) -> Result<Option<Vec<&'static str>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(names) = Option::<Vec<String>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    names
+        .iter()
+        .map(|name| match name.as_str() {
+            "hub" => Ok("hub"),
+            "cycle" => Ok("cycle"),
+            "orphan" => Ok("orphan"),
+            unknown => Err(serde::de::Error::custom(format!(
+                "unknown search flag: {unknown}"
+            ))),
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// The one payload this tool produces. `mode` travels with the rows rather than being implied.
@@ -275,30 +350,73 @@ fn matches(hit: &FtsHit, kind: Option<&str>, prefix: &str) -> bool {
     prefix.is_empty() || is_under_prefix(&hit.file, prefix)
 }
 
+/// The flags a row earns, reduced from the metrics and node rows the ranking branch already read.
+///
+/// The order is fixed — `hub`, then `cycle`, then `orphan` — so one node spells its flags the same way
+/// on every call and a client diffing two answers sees a set change rather than a reshuffle.
+///
+/// Nothing here reaches the reader: every input is a row a caller already paid for, which is what
+/// keeps a ranking answer at one metrics read and one node read per shown row.
+fn flags_of(
+    hit: &FtsHit,
+    node: Option<&NodeRow>,
+    metrics: Option<&NodeMetrics>,
+) -> Vec<&'static str> {
+    // An unmeasured node carries no flags at all: `ca == 0` is a measurement, and a column nobody
+    // wrote is not one.
+    let Some(metrics) = metrics else {
+        return Vec::new();
+    };
+    let mut flags = Vec::with_capacity(3);
+    let widely_used = metrics.ca >= HUB_MIN_FAN_IN;
+    let hard_to_replace = metrics
+        .instability()
+        .is_some_and(|instability| instability <= HUB_MAX_INSTABILITY);
+    if widely_used && hard_to_replace {
+        flags.push("hub");
+    }
+    if metrics.in_cycle {
+        flags.push("cycle");
+    }
+    // `class` is absent from the kind test on purpose: this graph stores no `instantiates` edge, so
+    // 529 of 654 classes in this repository read `ca = 0` for structural reasons rather than because
+    // nothing uses them, and `orphan` would be a false accusation.
+    let uncalled = metrics.ca == 0
+        && matches!(hit.kind.as_str(), "function" | "method")
+        && node.is_some_and(|node| !node.is_test && !ENTRY_NAMES.contains(&node.name.as_str()));
+    if uncalled {
+        flags.push("orphan");
+    }
+    flags
+}
+
 /// One payload row. `metrics_for` returning `None` means the publish never measured the node; the
 /// documented payload still requires two integers, and a search hit is a disambiguator rather than an
 /// absence claim, so an unmeasured node reads `0/0` here.
 ///
-/// The signature is one unique-index lookup per candidate, and candidates are sliced to the page
-/// window first, because [`FtsHit`] carries identity and rank only.
+/// The signature and the `is_test` the orphan flag needs come from one unique-index lookup per
+/// candidate, and candidates are sliced to the page window first, because [`FtsHit`] carries identity
+/// and rank only.
 fn to_result(
     reader: &dyn GraphReader,
     hit: &FtsHit,
     ranking: bool,
 ) -> Result<SearchResult, AppError> {
-    // The degree join is a lookup the compact answer never shows, so it is not made for it.
-    let degree = if ranking {
-        let metrics = reader.metrics_for(hit.id)?;
-        Some(SearchDegree {
-            in_: metrics.as_ref().map_or(0, |metrics| metrics.in_degree),
-            out: metrics.as_ref().map_or(0, |metrics| metrics.out_degree),
-        })
+    // The metrics join is a lookup the compact answer never shows, so it is not made for it. The
+    // degree, the instability and two of the three flags all come out of this one row.
+    let metrics = if ranking {
+        reader.metrics_for(hit.id)?
     } else {
         None
     };
-    let signature = reader
-        .find_by_qn(&hit.qn)?
-        .and_then(|row| row.signature)
+    let degree = ranking.then(|| SearchDegree {
+        in_: metrics.as_ref().map_or(0, |metrics| metrics.in_degree),
+        out: metrics.as_ref().map_or(0, |metrics| metrics.out_degree),
+    });
+    let node = reader.find_by_qn(&hit.qn)?;
+    let signature = node
+        .as_ref()
+        .and_then(|row| row.signature.clone())
         .filter(|text| !text.is_empty());
     Ok(SearchResult {
         id: hit.id,
@@ -307,8 +425,12 @@ fn to_result(
         file: hit.file.clone(),
         lines: [hit.lines.start, hit.lines.end],
         degree,
+        instability: metrics.as_ref().and_then(NodeMetrics::instability),
         score: ranking.then(|| Bm25Value::from_f64(hit.score)),
         signature,
+        flags: ranking
+            .then(|| flags_of(hit, node.as_ref(), metrics.as_ref()))
+            .filter(|flags| !flags.is_empty()),
     })
 }
 

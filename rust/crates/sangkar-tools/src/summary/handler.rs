@@ -46,6 +46,12 @@
 //! - **the scope's census is the rows `assemble` already returned**, never a second look at the
 //!   unresolved table: `total` is the coverage count of that same array, so the payload and
 //!   `coverage.unresolved_edges` cannot disagree.
+//! - **`health` is whole-graph, scope-independent and last.** Every payload ends with the same two
+//!   counts, filled from one `health_census()` per call, because "is anything circular or dead" is a
+//!   question about the graph and not about the slice being summarized. `detail: "health"` widens
+//!   that one key to the component and orphan lists with a location each, and raises the default
+//!   ceiling, because those lists are several times the hot path's budget. The lists are the reader's
+//!   bounds (`CYCLE_LIST_LIMIT`, `ORPHAN_LIST_LIMIT`), not a second ranking.
 //! - **a bounded list that hit its bound says so.** Entry points and hotspots are statement bounds;
 //!   a full list means the repository has more than one summary line can name, which is `item_cap`.
 //! - **a failed read is an error envelope with the error's own code**, never `not_found`: a failed
@@ -94,7 +100,7 @@ use serde::Serialize;
 use serde::ser::Serializer;
 use serde_json::Value;
 
-use crate::summary::manifest::{NAME, Scope, SummaryArgs};
+use crate::summary::manifest::{DETAIL_HEALTH, NAME, Scope, SummaryArgs};
 
 /// Where an agent goes next from a change summary: the blast radius, the callers, one node's detail.
 const CHANGE_NEXT_TOOLS: [&str; 3] = ["impact", "trace", "expand"];
@@ -114,6 +120,19 @@ const ENTRY_POINT_LIMIT: usize = 10;
 const HOTSPOT_LIMIT: usize = 10;
 const FLOW_LIMIT: usize = 3;
 const SUGGESTION_LIMIT: usize = 3;
+
+/// How many dependency chains and orphan candidates `detail: "health"` lists. Both are statement
+/// bounds rather than product knobs: five components (the measured graph has forty-five, four mutual
+/// clusters plus forty-one self-recursive symbols, and the largest is the one that matters) and
+/// twenty-five names are what the raised 2500-token default can carry with a `qn`, a kind, a file and
+/// a line per row. `emit` trims anything that still does not fit, and the two counts in the same
+/// block stay exact.
+const CYCLE_LIST_LIMIT: i64 = 5;
+const ORPHAN_LIST_LIMIT: i64 = 25;
+
+/// The one node kind the coupling census cannot explain: the graph has no `instantiates` edge, so a
+/// class a file declares is reachable by `contains` and by nothing else.
+const CLASS_KIND: &str = "class";
 
 /// What `status`/`index` ask a client to wait when there is no published generation yet.
 const BOOTSTRAP_RETRY_MS: u64 = 2_000;
@@ -310,6 +329,159 @@ struct CensusTotals {
     payload: Option<UnresolvedCensusPayload>,
 }
 
+/// The two counts every scope publishes last: whole-graph facts that cost a hot path about eight
+/// tokens. `cycles` counts components that are a cycle (self-loops included); `orphans` counts
+/// public surface nothing calls, with the predicate `sangkar_store::read::health` states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct HealthBlock {
+    cycles: i64,
+    orphans: i64,
+}
+
+/// One member of a dependency chain: the name to read and where it is declared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct CycleMemberView {
+    qn: String,
+    kind: String,
+    file: String,
+    line: i64,
+}
+
+/// One dependency chain as `detail: "health"` lists it: the component id, its member count and every
+/// member with its location, so a caller can open the loop rather than only know it exists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct CycleView {
+    scc_id: i64,
+    size: i64,
+    members: Vec<CycleMemberView>,
+}
+
+/// One symbol nothing calls, with the location a reviewer needs to decide whether it is dead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct OrphanView {
+    qn: String,
+    kind: String,
+    file: String,
+    line: i64,
+}
+
+/// The widened `health` block: the whole-graph counts plus the two lists, every row with a location.
+///
+/// `ref_classes` is the count of class nodes whose coupling in-degree is zero — a number and never a
+/// list, because the graph has no `instantiates` edge: a class is reached only by `contains`, so a
+/// class a codebase uses everywhere still reads `ca = 0`. The number is therefore an upper bound on
+/// "referenced nowhere", which is why it is one count and why it is only shown under `detail`.
+/// A class no publish measured has no row of its own and is in no count here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct HealthDetail {
+    cycles: i64,
+    cycle_nodes: i64,
+    orphans: i64,
+    ref_classes: i64,
+    circular_dependencies: Vec<CycleView>,
+    orphan_symbols: Vec<OrphanView>,
+}
+
+/// The `health` key's two shapes, in one field so the key is the last one on every payload and the
+/// compact answer costs two integers.
+///
+/// Untagged, not a nested object: the compact call and the `detail` call publish the same key, and a
+/// caller that reads `payload.health.cycles` must not have to know which mode produced it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Health {
+    Counts(HealthBlock),
+    Detail(HealthDetail),
+}
+
+impl Health {
+    /// The whole-graph block, and — when the caller asked for health — the lists and the class count
+    /// as well. One `health_census()` per call, never one per scope: the three payloads describe one
+    /// graph and may not disagree about it.
+    fn of(reader: &dyn GraphReader, detail: bool) -> Result<Self, AppError> {
+        let census = reader.health_census()?;
+        let counts = HealthBlock {
+            cycles: census.cycles,
+            orphans: census.orphans,
+        };
+        if !detail {
+            return Ok(Self::Counts(counts));
+        }
+        let circular_dependencies: Vec<CycleView> = reader
+            .cycles(CYCLE_LIST_LIMIT)?
+            .into_iter()
+            .map(|row| CycleView {
+                scc_id: row.scc_id,
+                size: row.size,
+                members: row
+                    .members
+                    .into_iter()
+                    .map(|member| CycleMemberView {
+                        qn: member.qn,
+                        kind: member.kind,
+                        file: member.file,
+                        line: member.line,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let orphan_symbols: Vec<OrphanView> = reader
+            .orphan_candidates(ORPHAN_LIST_LIMIT)?
+            .into_iter()
+            .map(|row| OrphanView {
+                qn: row.qn,
+                kind: row.kind,
+                file: row.file,
+                line: row.line,
+            })
+            .collect();
+        Ok(Self::Detail(HealthDetail {
+            cycles: counts.cycles,
+            cycle_nodes: census.cycle_nodes,
+            orphans: counts.orphans,
+            ref_classes: classes_without_coupling(reader)?,
+            circular_dependencies,
+            orphan_symbols,
+        }))
+    }
+
+    /// The envelope totals this block adds: the two list totals, and only under `detail: "health"`.
+    /// The compact block already carries both counts exactly, so repeating them as `_total` would be
+    /// two spellings of one number — and a `<list>_total` without the list is not a total of anything.
+    fn totals(&self, totals: Totals) -> Totals {
+        match self {
+            Self::Counts(_) => totals,
+            Self::Detail(detail) => totals
+                .with_total("cycles", Some(unsigned(detail.cycles)))
+                .with_total("orphans", Some(unsigned(detail.orphans))),
+        }
+    }
+}
+
+/// Class nodes with a measured coupling in-degree of zero: the number [`HealthDetail::ref_classes`]
+/// reports, derived from the rows because no reader statement counts it.
+///
+/// A whole-graph walk, one `nodes_by_file` per indexed file plus one `metrics_for` per class, and it
+/// only runs under `detail: "health"`: the number exists to say why the orphan count excludes
+/// classes, so it must be the same predicate the publish applied (`ca = 0`), not a second opinion.
+fn classes_without_coupling(reader: &dyn GraphReader) -> Result<i64, AppError> {
+    let mut total = 0_i64;
+    for file in reader.all_files()? {
+        for node in reader.nodes_by_file(file.id)? {
+            if node.kind != CLASS_KIND {
+                continue;
+            }
+            if reader
+                .metrics_for(node.id)?
+                .is_some_and(|metrics| metrics.ca == 0)
+            {
+                total += 1;
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// `scope: "change"` — the working-tree diff with risk, the untested symbols and the next calls.
 #[derive(Clone, Debug, Serialize)]
 struct ChangePayload {
@@ -322,6 +494,8 @@ struct ChangePayload {
     suggested_next: Vec<SuggestedNext>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<UnresolvedCensusPayload>,
+    /// Last on every payload, so the two counts never move a captured key.
+    health: Health,
 }
 
 /// The generation's own identity counts, copied from the publish row rather than re-counted.
@@ -389,6 +563,7 @@ struct RepoPayload {
     not_indexed: Vec<NotIndexedRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<UnresolvedCensusPayload>,
+    health: Health,
 }
 
 /// One declaration a reader of an area sees first: identity, not detail.
@@ -405,6 +580,7 @@ struct AreaPayload {
     surface: Vec<SurfaceRow>,
     incoming_edges_total: u64,
     risk: RiskPayload,
+    health: Health,
 }
 
 /// An envelope's parts plus the size of the paged list they were taken from.
@@ -434,6 +610,12 @@ fn count(value: usize) -> u64 {
 /// `1 file` / `3 files`: a stale reason is read by a person, not parsed by a machine.
 fn counted(count: u64, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A health count as the envelope's `u64`. The publish writes non-negative counts, so a negative one
+/// is a corrupt row rather than a fact about the graph.
+fn unsigned(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
 }
 
 /// Freshness has two sources and needs both: a file row written by an older publish is stale even
@@ -506,6 +688,33 @@ pub fn args_hash_of(scope: Scope, target: &str, base: &str, budget: u64) -> Stri
     format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
 }
 
+/// The `argsHash` for a call that may carry a non-default `detail`.
+///
+/// The compact answer (`detail` absent) is exactly [`args_hash_of`], so every cursor minted before
+/// the argument existed keeps verifying — byte for byte, which the captured page golden's own token
+/// pins. A non-default detail appends its name to the compact quadruple, so a `health` token can
+/// never resume a compact page or the other way round: the two payloads differ, so their pages must.
+#[must_use]
+pub fn args_hash_with_detail(
+    scope: Scope,
+    target: &str,
+    base: &str,
+    budget: u64,
+    detail: Option<&str>,
+) -> String {
+    let Some(detail) = detail else {
+        return args_hash_of(scope, target, base, budget);
+    };
+    let canonical = Value::Array(vec![
+        Value::String(scope.as_str().to_owned()),
+        Value::String(target.to_owned()),
+        Value::String(base.to_owned()),
+        Value::from(budget),
+        Value::String(detail.to_owned()),
+    ]);
+    format!("sha256:{}", sha256_hex(canonical.to_string().as_bytes()))
+}
+
 /// The prefixes a scope is about: one per top-level segment of the indexed files.
 ///
 /// The reader answers path *prefixes*, so a directory that no indexed file lives in is outside every
@@ -566,6 +775,7 @@ fn symbol_risk(node: &NodeRow, metrics: Option<&NodeMetrics>, untested: bool) ->
         files: usize::from(dependents > 0),
         max_indegree: dependents,
         top_qn: Some(node.qn.clone()),
+        ..ImpactedFacts::default()
     };
     score(&changed, &impacted).score
 }
@@ -622,6 +832,12 @@ fn first_hop_files(reader: &dyn GraphReader, node_id: i64) -> Result<u64, AppErr
 /// `changed_files` is every entry (a deletion included), `changed_symbols` is the ranked list and the
 /// paged one: it is the largest array, so a budget cut takes its tail and the next position addresses
 /// exactly what was not delivered.
+///
+/// Eight arguments because each is a distinct per-call fact: the fixture the scope reads, the diff,
+/// the generation and base a cursor pins, the page, the relation the assembly supported, and the two
+/// envelope blocks every scope shares. A bundle for the last three would be one more type to keep in
+/// step with `Totals` for no gain, so the arity is allowed as `sangkar-index`'s layout pass does.
+#[allow(clippy::too_many_arguments)]
 fn build_change(
     ctx: &ToolContext,
     changes: &ChangeSet,
@@ -630,6 +846,7 @@ fn build_change(
     start: u64,
     relation: TotalRelation,
     census: &CensusTotals,
+    health: &Health,
 ) -> Result<Built, AppError> {
     let entries = collapse_renames(&changes.entries);
 
@@ -760,6 +977,7 @@ fn build_change(
         files: changed_files_with_dependents.len(),
         max_indegree: usize::try_from(max_indegree).unwrap_or(usize::MAX),
         top_qn: top_qn.map(str::to_owned),
+        ..ImpactedFacts::default()
     };
     let risk = score(&changed_facts, &impacted_facts);
 
@@ -844,14 +1062,17 @@ fn build_change(
         removed_symbols: removed,
         suggested_next,
         unresolved: census.payload,
+        health: health.clone(),
     };
-    let totals = Totals::new(relation)
-        .with_total("changed_files", Some(count(entries.len())))
-        .with_total("changed_symbols", Some(count(nodes.len())))
-        .with_total("test_gaps", test_gaps_total)
-        .with_total("removed_symbols", Some(removed_total))
-        .with_total("impacted", Some(dependents))
-        .with_unresolved_material(census.material);
+    let totals = health.totals(
+        Totals::new(relation)
+            .with_total("changed_files", Some(count(entries.len())))
+            .with_total("changed_symbols", Some(count(nodes.len())))
+            .with_total("test_gaps", test_gaps_total)
+            .with_total("removed_symbols", Some(removed_total))
+            .with_total("impacted", Some(dependents))
+            .with_unresolved_material(census.material),
+    );
 
     Ok(Built {
         payload: to_value(&payload)?,
@@ -871,6 +1092,7 @@ fn build_repo(
     start: u64,
     relation: TotalRelation,
     census: &CensusTotals,
+    health: &Health,
 ) -> Result<Built, AppError> {
     let languages: Vec<LanguageRow> = ctx
         .reader
@@ -981,16 +1203,19 @@ fn build_repo(
         flows,
         not_indexed: slice_from(&not_indexed, start),
         unresolved: census.payload,
+        health: health.clone(),
     };
-    let totals = Totals::new(relation)
-        .with_total("languages", Some(count(payload.languages.len())))
-        .with_total("entry_points", Some(count(payload.entry_points.len())))
-        .with_total(
-            "coupling_hotspots",
-            Some(count(payload.coupling_hotspots.len())),
-        )
-        .with_total("flows", Some(count(payload.flows.len())))
-        .with_unresolved_material(census.material);
+    let totals = health.totals(
+        Totals::new(relation)
+            .with_total("languages", Some(count(payload.languages.len())))
+            .with_total("entry_points", Some(count(payload.entry_points.len())))
+            .with_total(
+                "coupling_hotspots",
+                Some(count(payload.coupling_hotspots.len())),
+            )
+            .with_total("flows", Some(count(payload.flows.len())))
+            .with_unresolved_material(census.material),
+    );
     let paged_length = not_indexed.len();
 
     Ok(Built {
@@ -1014,6 +1239,7 @@ fn build_area(
     start: u64,
     relation: TotalRelation,
     census: &CensusTotals,
+    health: &Health,
 ) -> Result<Built, AppError> {
     // The surface is the declarations a reader of this area sees first; a member is reached through
     // its parent, which is what `expand(what="members")` is for. Source order inside a file, files in
@@ -1066,6 +1292,7 @@ fn build_area(
         files: files_with_dependents.len(),
         max_indegree: usize::try_from(max_indegree).unwrap_or(usize::MAX),
         top_qn: top_qn.map(str::to_owned),
+        ..ImpactedFacts::default()
     };
     let risk = score(&changed, &impacted);
 
@@ -1087,10 +1314,13 @@ fn build_area(
         surface: slice_from(&surface, start),
         incoming_edges_total,
         risk: RiskPayload::of(&risk),
+        health: health.clone(),
     };
-    let totals = Totals::new(relation)
-        .with_total("surface", Some(count(surface.len())))
-        .with_unresolved_material(census.material);
+    let totals = health.totals(
+        Totals::new(relation)
+            .with_total("surface", Some(count(surface.len())))
+            .with_unresolved_material(census.material),
+    );
     let summary = format!(
         "{label}: {} symbols in {} files. {incoming_edges_total} incoming edges. risk {} ({}).",
         surface.len(),
@@ -1233,7 +1463,13 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
         .or_else(|| generation_row.base_commit.clone())
         .unwrap_or_default();
 
-    let args_hash = args_hash_of(scope, &target, &base, budget);
+    let args_hash = args_hash_with_detail(
+        scope,
+        &target,
+        &base,
+        budget,
+        args.health().then_some(DETAIL_HEALTH),
+    );
     let now = (ctx.now)();
     // Verify before any work: a stale or foreign token must never produce a partial page.
     let mut start = 0_u64;
@@ -1308,6 +1544,11 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
     let assembly = assemble(&coverage_source(ctx.reader.as_ref()), &coverage_scope)?;
     let coverage = assembly.coverage.clone();
     let census = census_of(&assembly);
+    // One census read for the whole answer: the three payloads describe one graph, so they may not
+    // report three different healths. It sits after the cursor check because a refused token must
+    // not pay for work, and after the generation guard because an unpublished database has no
+    // health to report.
+    let health = Health::of(ctx.reader.as_ref(), args.health())?;
 
     let built = match scope {
         Scope::Repo => build_repo(
@@ -1317,8 +1558,17 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
             start,
             assembly.relation,
             &census,
+            &health,
         )?,
-        Scope::Area => build_area(ctx, &target, &rows, start, assembly.relation, &census)?,
+        Scope::Area => build_area(
+            ctx,
+            &target,
+            &rows,
+            start,
+            assembly.relation,
+            &census,
+            &health,
+        )?,
         Scope::Change => build_change(
             ctx,
             &changes,
@@ -1327,6 +1577,7 @@ fn answer(ctx: &ToolContext, args: &SummaryArgs) -> Result<Envelope<Value>, AppE
             start,
             assembly.relation,
             &census,
+            &health,
         )?,
     };
 

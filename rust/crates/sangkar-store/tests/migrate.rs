@@ -9,7 +9,8 @@
 //!
 //! The suite also pins the runner's own contract: one ledger with one row per file, a no-op
 //! re-run, the `schema_too_new` refusal, the nested-transaction refusal, the `rebuild_required`
-//! flag, and a migration that half-applied being re-runnable.
+//! flag, a migration that half-applied being re-runnable, and the forward move from a v4 database
+//! to the v5 health columns.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,66 @@ fn open_migrated_in_memory() -> Connection {
     conn
 }
 
+/// The version `raw/0004_graph_health` moves a database off, and the pin a build that predates it
+/// compiles. Named rather than derived from `MIGRATIONS.len()`: both tests below have to state the
+/// pair they are about.
+const V4_VERSION: i64 = 4;
+
+/// A database exactly as an older build left it: its files applied, each recorded in the ledger,
+/// and `meta.schema_version` written — the state a forward migration has to move.
+fn open_at_version(version: i64) -> Connection {
+    let conn = Connection::open_in_memory().expect("open an in-memory database");
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {LEDGER_TABLE} (name TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)"
+    ))
+    .expect("create the ledger");
+    for (name, sql) in MIGRATIONS.iter().take(version as usize) {
+        conn.execute_batch(sql).expect("apply the older stream");
+        conn.execute(
+            &format!("INSERT INTO {LEDGER_TABLE} (name, applied_at) VALUES (?1, '2026-01-01T00:00:00.000Z')"),
+            [*name],
+        )
+        .expect("record the older file");
+    }
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)\n     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![META_SCHEMA_VERSION, version.to_string()],
+    )
+    .expect("record the older schema version");
+    conn
+}
+
+/// `node_metrics`' live columns, in declaration order, as `pragma_table_info` reports them:
+/// `(name, type, NOT NULL, default)`.
+fn metric_columns(conn: &Connection) -> Vec<(String, String, bool, Option<String>)> {
+    let mut statement = conn
+        .prepare(
+            "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('node_metrics')",
+        )
+        .expect("prepare the pragma");
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? == 1,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .expect("read the columns");
+    rows.map(|row| row.expect("read a row")).collect()
+}
+
+fn metric_column<'a>(
+    columns: &'a [(String, String, bool, Option<String>)],
+    name: &str,
+) -> &'a (String, String, bool, Option<String>) {
+    columns
+        .iter()
+        .find(|(column, ..)| column == name)
+        .unwrap_or_else(|| panic!("{name} is missing from node_metrics; live: {columns:?}"))
+}
+
 #[test]
 fn migrates_an_empty_database_file() {
     let dir = TempDir::new("empty");
@@ -116,12 +177,12 @@ fn migrates_an_empty_database_file() {
     assert_eq!(result.applied, expected_applied());
     assert_eq!(result.schema_version, schema_version());
     assert_eq!(
-        result.schema_version, 4,
+        result.schema_version, 5,
         "one version per embedded migration"
     );
     assert!(!result.rebuild_required);
-    assert_eq!(read_schema_version(&conn), 4);
-    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("4"));
+    assert_eq!(read_schema_version(&conn), 5);
+    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("5"));
     assert!(path.exists(), "the migration ran against a real file");
 }
 
@@ -157,7 +218,7 @@ fn a_second_migrate_is_a_no_op() {
 
     assert!(second.applied.is_empty(), "applied: {:?}", second.applied);
     assert_eq!(second.from_version, second.schema_version);
-    assert_eq!(second.from_version, 4);
+    assert_eq!(second.from_version, 5);
     assert_eq!(ledger_names(&conn), ledger_before);
     assert_eq!(
         meta_text(&conn, META_SCHEMA_VERSION),
@@ -239,10 +300,131 @@ fn a_partially_applied_migration_is_re_runnable() {
     let result = migrate(&mut conn).expect("a half-applied stream is re-runnable");
 
     assert_eq!(result.applied, expected_applied());
-    assert_eq!(read_schema_version(&conn), 4);
+    assert_eq!(read_schema_version(&conn), 5);
     assert!(
         live_tables(&conn).iter().any(|live| live == NODE_FTS),
         "the raw stream still ran after every modeled statement was skipped"
+    );
+}
+
+#[test]
+fn a_v4_database_migrates_forward_to_v5_with_the_health_columns() {
+    let mut conn = open_at_version(V4_VERSION);
+
+    // The older build's stream stops before the health migration. Without this the forward step
+    // would prove nothing: a database that already has the columns migrates trivially.
+    assert!(
+        !metric_columns(&conn).iter().any(|(name, ..)| name == "ca"),
+        "the v4 stream must not carry the health columns"
+    );
+    assert_eq!(read_schema_version(&conn), V4_VERSION);
+
+    let result = migrate(&mut conn).expect("a v4 database migrates forward");
+
+    assert_eq!(result.from_version, V4_VERSION);
+    assert_eq!(
+        result.applied,
+        vec!["raw/0004_graph_health".to_string()],
+        "exactly the one new file"
+    );
+    assert_eq!(result.schema_version, 5);
+    assert_eq!(read_schema_version(&conn), 5);
+    assert_eq!(meta_text(&conn, META_SCHEMA_VERSION).as_deref(), Some("5"));
+
+    // The four columns, read from the pragma the task's "done when" names rather than from the SQL.
+    let columns = metric_columns(&conn);
+    for name in ["ca", "ce", "in_cycle"] {
+        let column = metric_column(&columns, name);
+        assert_eq!(column.1, "INTEGER", "{name} is not an INTEGER");
+        assert!(column.2, "{name} must be NOT NULL");
+        assert_eq!(column.3.as_deref(), Some("0"), "{name} lost its default");
+    }
+    let scc_id = metric_column(&columns, "scc_id");
+    assert_eq!(scc_id.1, "INTEGER");
+    assert!(
+        !scc_id.2,
+        "scc_id stays nullable: a node outside the coupling subgraph has no component"
+    );
+    assert_eq!(scc_id.3, None, "scc_id has no default to invent one");
+
+    // Both indexes, beside the two the modeled stream created.
+    let indexes = query_column(
+        &conn,
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'node_metrics' ORDER BY name",
+    );
+    for index in [
+        "idx_metrics_ca",
+        "idx_metrics_cycle",
+        "idx_metrics_entry",
+        "idx_metrics_tested",
+    ] {
+        assert!(
+            indexes.iter().any(|live| live == index),
+            "{index} is missing; live: {indexes:?}"
+        );
+    }
+
+    // A row that existed before the migration reads the defaults, never NULL: 0 is "not measured
+    // yet" for the degrees and a real 0 for `in_cycle`, and the next publish recomputes both.
+    conn.execute_batch(
+        "INSERT INTO file (id, path, language, sha256, size, line_count, parse_status, indexed_generation)
+         VALUES (1, 'src/lib.rs', 'rust', 'sha-1', 10, 2, 'ok', 'gen-1');
+         INSERT INTO node (id, file_id, kind, name, qn, start_line, end_line)
+         VALUES (1, 1, 'function', 'alpha', 'src/lib.rs::alpha', 1, 2);",
+    )
+    .expect("insert a node for the metrics row");
+    conn.execute("INSERT INTO node_metrics (node_id) VALUES (1)", [])
+        .expect("insert a metrics row");
+    let measured: (i64, i64, Option<i64>, i64) = conn
+        .query_row(
+            "SELECT ca, ce, scc_id, in_cycle FROM node_metrics WHERE node_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("read the migrated row");
+    assert_eq!(
+        measured,
+        (0, 0, None, 0),
+        "a pre-migration row reads the defaults"
+    );
+}
+
+#[test]
+fn a_v5_database_is_refused_by_a_build_pinned_at_v4() {
+    // A build that predates `raw/0004_graph_health` compiles `schema_version() == V4_VERSION`. A
+    // test cannot lower a compiled constant, so the pair is pinned as data here and the refusal is
+    // exercised on the one branch that reads both numbers at runtime: what a v4 build does to a v5
+    // database is what this build does to a database one version above its own. The message and
+    // hint belong to `refuses_a_newer_database_with_schema_too_new`; this test owns the v4/v5 pair.
+    let mut conn = open_migrated_in_memory();
+    let recorded = read_schema_version(&conn);
+    assert_eq!(recorded, 5, "this build writes schema_version 5");
+    assert!(
+        recorded > V4_VERSION,
+        "a v4 build must see a database newer than itself"
+    );
+    assert!(
+        ledger_names(&conn)
+            .iter()
+            .any(|name| name == "raw/0004_graph_health"),
+        "the ledger row a v4 build has no file for"
+    );
+
+    let newer = schema_version() + 1;
+    conn.execute(
+        "UPDATE meta SET value = ?1 WHERE key = ?2",
+        [newer.to_string(), META_SCHEMA_VERSION.to_string()],
+    )
+    .expect("record a version above this build");
+
+    let error = migrate(&mut conn).expect_err("a newer database is refused");
+
+    assert_eq!(error.code, ErrorCode::SCHEMA_TOO_NEW);
+    assert_eq!(error.code, "schema_too_new");
+    assert_eq!(
+        read_schema_version(&conn),
+        newer,
+        "the refusal must not downgrade the database"
     );
 }
 
@@ -404,8 +586,8 @@ fn migrates_a_copy_of_a_typescript_built_database() {
     let result = migrate(&mut conn).expect("migrate the copied database");
     assert_eq!(result.applied, expected_applied()[from_version as usize..]);
     assert_eq!(result.from_version, from_version);
-    assert_eq!(result.schema_version, 4);
-    assert_eq!(read_schema_version(&conn), 4);
+    assert_eq!(result.schema_version, 5);
+    assert_eq!(read_schema_version(&conn), 5);
 
     // The graph itself is untouched by the runner, and the FTS table it will query is there.
     let nodes: i64 = conn

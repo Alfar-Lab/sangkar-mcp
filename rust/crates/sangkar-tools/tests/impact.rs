@@ -24,11 +24,12 @@ use sangkar_core::cursor::Cursor;
 use sangkar_core::envelope::{Envelope, Status, TestCensus, TestCensusEntry};
 use sangkar_core::errors::AppError;
 use sangkar_domain::diff::sha256_hex;
-use sangkar_domain::risk::{HIGH_FROM, MEDIUM_FROM};
+use sangkar_domain::risk::{ChangedFacts, HIGH_FROM, ImpactedFacts, MEDIUM_FROM, RiskScore, score};
 use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::edges::{EdgeRow, NeighbourEdge};
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::metrics::NodeMetrics;
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
@@ -184,6 +185,10 @@ struct Fixture {
     generation: Option<String>,
     base_commit: Option<String>,
     work: Rc<Cell<usize>>,
+    /// Every `metrics_for`, including the ones the change-set pass makes: `work` counts the reads
+    /// that answer the call, this counts the per-node metric rows, so "the facts cost no second
+    /// query" is an assertion rather than an assumption.
+    metrics_reads: Rc<Cell<usize>>,
 }
 
 impl Fixture {
@@ -204,6 +209,7 @@ impl Fixture {
             generation: Some(GENERATION.to_owned()),
             base_commit: None,
             work: Rc::new(Cell::new(0)),
+            metrics_reads: Rc::new(Cell::new(0)),
         }
     }
 
@@ -263,6 +269,10 @@ impl Fixture {
                 is_entry: entry,
                 tested_depth: tested,
                 reachable_count: None,
+                ca: 0,
+                ce: 0,
+                scc_id: None,
+                in_cycle: false,
             },
         );
     }
@@ -272,6 +282,33 @@ impl Fixture {
             .iter()
             .find(|node| node.id == id)
             .expect("a node with that id")
+    }
+
+    /// The coupling degrees of one metric row, so its `instability()` has a measurement to divide.
+    fn coupling(&mut self, id: i64, ca: i64, ce: i64) {
+        let metrics = self.metric_row(id);
+        metrics.ca = ca;
+        metrics.ce = ce;
+    }
+
+    /// One metric row as the health pass writes a cycle member: inside component `scc_id`, and marked
+    /// in a cycle.
+    fn cycle_member(&mut self, id: i64, scc_id: i64) {
+        let metrics = self.metric_row(id);
+        metrics.scc_id = Some(scc_id);
+        metrics.in_cycle = true;
+    }
+
+    /// The in-degree the walk ranks `max_indegree`/`top_qn` by, for a fixture that needs one unique
+    /// widest dependant instead of relying on the walk's id order among equals.
+    fn in_degree(&mut self, id: i64, in_degree: i64) {
+        self.metric_row(id).in_degree = in_degree;
+    }
+
+    fn metric_row(&mut self, id: i64) -> &mut NodeMetrics {
+        self.metrics
+            .get_mut(&id)
+            .expect("a metric row for that node")
     }
 
     /// The captures' graph: `src/chain.ts` with five symbols, eleven direct dependants across five
@@ -402,6 +439,34 @@ impl Fixture {
         }
         fixture
     }
+
+    /// The graph both cycle tests share: `wide(8, 30)` — eight changed declarations reached by
+    /// thirty untested callers over four files, a medium band, so the payload keeps its drivers —
+    /// plus one caller of a caller that only a depth-2 walk would visit. Every health column is
+    /// unmeasured, which is the graph the pre-health publishes produced.
+    fn shared_change_graph() -> Self {
+        let mut fixture = Self::wide(8, 30);
+        // A hop-2 dependant: the depth-1 walk must not read its metric row, so it is what makes "no
+        // read for a node the walk did not otherwise visit" an assertion.
+        fixture.file("src/late.ts", "typescript");
+        fixture.node(2_000, "src/late.ts", "function", "late");
+        fixture.metrics(2_000, 9, None, false);
+        fixture.inbound_edge(1_000, 2_000, "calls", "extracted");
+        fixture
+    }
+
+    /// The same graph with the health pass's columns filled in: `caller_00` and `caller_01` sit in
+    /// one dependency cycle, and `caller_00` — the unique widest at six dependants — carries `20 + 1`
+    /// coupling, so its instability is `1 / 21`.
+    fn cycle_reaching() -> Self {
+        let mut fixture = Self::shared_change_graph();
+        fixture.in_degree(1_000, 6);
+        fixture.coupling(1_000, 20, 1);
+        fixture.cycle_member(1_000, 7);
+        fixture.coupling(1_001, 4, 4);
+        fixture.cycle_member(1_001, 7);
+        fixture
+    }
 }
 
 impl GraphReader for Fixture {
@@ -471,6 +536,7 @@ impl GraphReader for Fixture {
     }
 
     fn metrics_for(&self, node_id: i64) -> Result<Option<NodeMetrics>, AppError> {
+        self.metrics_reads.set(self.metrics_reads.get() + 1);
         Ok(self.metrics.get(&node_id).cloned())
     }
 
@@ -581,6 +647,28 @@ impl GraphReader for Fixture {
 
     fn read_node_fts(&self, _match_query: &str, _limit: usize) -> Result<Vec<FtsHit>, AppError> {
         unreachable!("impact resolves no free text")
+    }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        Ok(HealthCensus {
+            cycles: 0,
+            cycle_nodes: 0,
+            orphans: 0,
+            coupling_nodes: 0,
+        })
+    }
+
+    fn cycles(&self, _limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn orphan_candidates(&self, _limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        // No health pass ran behind this fake, so every node stays outside the coupling subgraph.
+        Ok(ids.iter().map(|&id| (id, None)).collect())
     }
 }
 
@@ -1441,4 +1529,122 @@ fn medium_and_high_bands_keep_their_drivers() {
         .as_array()
         .expect("a high band keeps drivers");
     assert!(!drivers.is_empty());
+}
+
+/// The score the shared change set earned before the cycle and hub facts existed: the counts the
+/// fixture declares, with those three fields at their defaults. Before this task they could not be
+/// set at all, so this is the number — and the band — the tool answered with.
+fn pre_change_risk(max_indegree: usize) -> RiskScore {
+    score(
+        &ChangedFacts {
+            symbols: 8,
+            files: 1,
+            entry_points: 0,
+            untested: 7,
+            removed: 0,
+        },
+        &ImpactedFacts {
+            nodes: 30,
+            files: 4,
+            max_indegree,
+            top_qn: Some("src/caller_00.ts::caller_00".to_owned()),
+            ..ImpactedFacts::default()
+        },
+    )
+}
+
+#[test]
+fn a_change_set_that_reaches_no_cycle_keeps_the_pre_change_score() {
+    let tree = TempTree::new("risk-no-cycle");
+    let fixture = Fixture::shared_change_graph();
+    let reads = Rc::clone(&fixture.metrics_reads);
+    let ctx = context(fixture, tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let result = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: Some(vec!["src/a.ts".to_owned()]),
+            depth: Some(1),
+            budget: Some(20_000),
+            ..ImpactArgs::default()
+        },
+    );
+
+    let risk = &payload_of(&result)["risk"];
+    let before = pre_change_risk(5);
+    // No impacted node sits in a cycle and no coupling was measured, so both factors are 1 and the
+    // answer is exactly the number and band the formula produced before these facts existed.
+    assert_eq!(risk["score"].as_f64(), Some(before.score));
+    assert_eq!(risk["band"], Value::from(before.band.as_str()));
+    // The facts are read from the metric row the walk already holds: eight changed symbols and
+    // thirty dependants, and never the hop-2 node the depth-1 walk does not visit.
+    assert_eq!(
+        reads.get(),
+        38,
+        "8 changed symbols and 30 dependants, no extra metric read"
+    );
+    // The sentences carry the fixture's own counts, and the widest dependant carries no instability:
+    // it has none, so the sentence says nothing rather than "0.00".
+    assert_eq!(
+        risk["drivers"],
+        serde_json::json!([
+            "30 dependents sit inside the expanded radius",
+            "the widest single impact is src/caller_00.ts::caller_00 with 5 direct dependents",
+            "8 changed symbols span 1 files",
+            "7 changed symbols have no reachable test"
+        ])
+    );
+}
+
+#[test]
+fn a_change_set_that_reaches_a_cycle_reports_the_uplift_and_the_cycle_driver() {
+    let tree = TempTree::new("risk-cycle");
+    let fixture = Fixture::cycle_reaching();
+    let reads = Rc::clone(&fixture.metrics_reads);
+    let ctx = context(fixture, tree.path(), NOW_TEST_CLOCK, cursor());
+
+    let result = handle(
+        &ctx,
+        &ImpactArgs {
+            paths: Some(vec!["src/a.ts".to_owned()]),
+            depth: Some(1),
+            budget: Some(20_000),
+            ..ImpactArgs::default()
+        },
+    );
+
+    let risk = &payload_of(&result)["risk"];
+    let before = pre_change_risk(6);
+    let after = risk["score"].as_f64().expect("a numeric score");
+    // The same facts, one cycle: the score rises, and it rises far enough to move the band, which is
+    // the decision this fact exists to inform.
+    assert!(
+        after > before.score,
+        "reaching a cycle uplifts the score: {after} against {}",
+        before.score
+    );
+    assert_ne!(
+        risk["band"],
+        Value::from(before.band.as_str()),
+        "the uplift moves the band"
+    );
+    // Two of the thirty dependants sit in the cycle, and the rows for both were read once: the same
+    // eight changed symbols and thirty dependants as the cycle-free graph.
+    assert_eq!(
+        reads.get(),
+        38,
+        "8 changed symbols and 30 dependants, no extra metric read"
+    );
+    // The cycle driver names the count, and the widest-dependant sentence carries the instability the
+    // health pass measured for that node, to the two decimals the score itself quotes.
+    assert_eq!(
+        risk["drivers"],
+        serde_json::json!([
+            "30 dependents sit inside the expanded radius",
+            "the widest single impact is src/caller_00.ts::caller_00 with 6 direct dependents (instability 0.05)",
+            "the change reaches 2 symbols inside a dependency cycle",
+            "8 changed symbols span 1 files",
+            "7 changed symbols have no reachable test"
+        ])
+    );
 }

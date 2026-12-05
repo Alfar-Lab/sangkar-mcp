@@ -33,6 +33,11 @@
 //!   counted, so a flat number always arrives with its breakdown. The `unresolved` argument narrows
 //!   the list and never the census, and the summary says how many rows the filter hid — a bucket
 //!   answer must not read as the whole scope's evidence.
+//! - **a cycle flag is a claim about one edge.** `cycle: true` appears only on the row whose edge
+//!   closes a dependency loop — the neighbour sits in the traced node's own measured component, or the
+//!   neighbour is the traced node itself — and never as `false` on the rows that do not. The components
+//!   are read once per page, and the flag's own bytes are charged where the page is sized, so a page
+//!   that carries one still fits its budget.
 //!
 //! Never source text: nothing here reads a file, and `emit` is the only place the payload shrinks.
 //!
@@ -55,7 +60,7 @@
 //!   `&dyn GraphReader` into `&dyn ResolutionSource`, so [`ReaderSources`] forwards. It is not a
 //!   second database adapter: it holds the aggregate and calls its own methods.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use sangkar_core::budget::{BYTES_PER_TOKEN, emit};
 use sangkar_core::cursor::{CursorExpectation, CursorPayload, CursorRefusal, CursorResult};
@@ -145,14 +150,18 @@ const EVIDENCE_SHARE: u64 = 4;
 /// page's own emit, six calls size any call this tool can make.
 const MAX_SIZING_PASSES: usize = 5;
 
-/// `,"external":true` and `,"is_test":true`, present only when true (see [`to_item`]).
+/// `,"external":true`, `,"is_test":true` and `,"cycle":true`, present only when true (see
+/// [`to_item`]).
 const EXTERNAL_FLAG_BYTES: u64 = r#","external":true"#.len() as u64;
 const IS_TEST_FLAG_BYTES: u64 = r#","is_test":true"#.len() as u64;
+const CYCLE_FLAG_BYTES: u64 = r#","cycle":true"#.len() as u64;
 
 /// One neighbour as the payload shows it: identity, where to read it, which hop found it.
 ///
-/// `external` and `is_test` are present only when true: a repo-relative, non-test neighbour is the
-/// normal case, and a repeated `false` is pure payload weight.
+/// `external`, `is_test` and `cycle` are present only when true: a repo-relative, non-test neighbour
+/// is the normal case, and a repeated `false` is pure payload weight. `cycle` is therefore a claim
+/// about the one edge that closes a loop, never a verdict on the edges that do not: an acyclic edge is
+/// the normal case too.
 #[derive(Clone, Debug, Serialize)]
 struct TraceItem {
     id: i64,
@@ -165,6 +174,8 @@ struct TraceItem {
     external: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_test: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle: Option<bool>,
 }
 
 /// All items of one `(edge, tier)` pair; `tier` is shared by construction, hence hoisted here.
@@ -412,12 +423,69 @@ fn ordered_groups(groups: &[NeighbourGroup]) -> Vec<&NeighbourGroup> {
     ordered
 }
 
+/// Whether one served edge closes a dependency cycle, and so carries `cycle: true`.
+///
+/// Two cases close a loop: the neighbour lies in the traced node's own component — two measured,
+/// equal `scc_id`s, because "not measured" is not "the same component" — or the neighbour *is* the
+/// traced node, a self-call, which is a cycle of one whether or not the health pass reached it.
+///
+/// Public because `sangkar_domain::neighbors::walk` seeds its visited set with the traced node, so the
+/// seed is never returned as its own neighbour and the self-call arm cannot appear on a real page; the
+/// trace suite asserts it here, where the rule lives.
+#[must_use]
+pub fn closes_cycle(
+    traced_id: i64,
+    traced_scc: Option<i64>,
+    neighbour_id: i64,
+    neighbour_scc: Option<i64>,
+) -> bool {
+    neighbour_id == traced_id
+        || match (traced_scc, neighbour_scc) {
+            (Some(own), Some(other)) => own == other,
+            _ => false,
+        }
+}
+
+/// The component ids one page's flags are decided from: the traced node's own, and the measured
+/// component of each neighbour the page may serve.
+///
+/// Empty for the first sizing pass and filled by one `GraphReader::scc_ids` call over the page's
+/// distinct neighbour ids: a flag is per item, and one query per item would cost more than the page.
+struct CycleFlags {
+    traced_id: i64,
+    traced_scc: Option<i64>,
+    neighbours: HashMap<i64, Option<i64>>,
+}
+
+impl CycleFlags {
+    /// A page whose components have not been read yet. A self-call is still a cycle here — the
+    /// id-equality arm needs no measurement — so the first pass never under-charges for one.
+    fn unmeasured(traced_id: i64) -> Self {
+        Self {
+            traced_id,
+            traced_scc: None,
+            neighbours: HashMap::new(),
+        }
+    }
+
+    /// The flag one neighbour carries: present only when its edge closes a cycle, never `false`.
+    fn flag(&self, neighbour_id: i64) -> Option<bool> {
+        closes_cycle(
+            self.traced_id,
+            self.traced_scc,
+            neighbour_id,
+            self.neighbours.get(&neighbour_id).copied().flatten(),
+        )
+        .then_some(true)
+    }
+}
+
 /// One neighbour as the payload shows it.
 ///
 /// `is_test` reads the node's kind: `expand`'s item does not carry `node.is_test`, and looking every
 /// neighbour up again would be one query per item. `test` is the kind the indexer gives a test node,
 /// so it is the label that is known at this seam rather than one guessed from a path.
-fn to_item(item: &NeighbourItem) -> TraceItem {
+fn to_item(item: &NeighbourItem, cycles: &CycleFlags) -> TraceItem {
     TraceItem {
         id: item.id,
         qn: item.qn.clone(),
@@ -427,6 +495,7 @@ fn to_item(item: &NeighbourItem) -> TraceItem {
         hop: item.hop,
         external: item.external.then_some(true),
         is_test: (item.kind == "test").then_some(true),
+        cycle: cycles.flag(item.id),
     }
 }
 
@@ -493,6 +562,7 @@ impl Sizing {
             hop: 0,
             external: None,
             is_test: None,
+            cycle: None,
         };
         Ok(Self {
             template: serialised_bytes(&empty)?,
@@ -519,6 +589,11 @@ impl Sizing {
             }
             + if item.is_test == Some(true) {
                 IS_TEST_FLAG_BYTES
+            } else {
+                0
+            }
+            + if item.cycle == Some(true) {
+                CYCLE_FLAG_BYTES
             } else {
                 0
             }
@@ -570,6 +645,7 @@ fn take_page(
     start: u64,
     allowance: u64,
     sizing: &Sizing,
+    cycles: &CycleFlags,
 ) -> Result<Vec<FlatEntry>, AppError> {
     let mut entries: Vec<FlatEntry> = Vec::new();
     let mut used: u64 = 0;
@@ -591,7 +667,7 @@ fn take_page(
             }
             let key = (side, group.kind.clone(), group.tier.clone());
             for neighbour in &items[first..] {
-                let item = to_item(neighbour);
+                let item = to_item(neighbour, cycles);
                 let mut cost = sizing.item_bytes(&item);
                 if !entries.is_empty() {
                     // The comma before this row.
@@ -1033,6 +1109,40 @@ impl Traced<'_> {
         )
     }
 
+    /// The page's components, from one `scc_ids` call: the traced node's own `scc_id` and the page's
+    /// distinct neighbour ids.
+    ///
+    /// The traced node's id rides on the same id list. It is not a neighbour — the walk never returns
+    /// the seed — but its component is what the neighbours are compared against, and one more id on the
+    /// one `IN (…)` list is cheaper than a second read.
+    fn cycle_flags(&self, entries: &[FlatEntry]) -> Result<CycleFlags, AppError> {
+        if entries.is_empty() {
+            // No row, no flag, and no statement to ask: an empty `ids` slice is free in the store, but a
+            // page with nothing on it needs no read at all.
+            return Ok(CycleFlags::unmeasured(self.node.id));
+        }
+        let mut ids: Vec<i64> = Vec::with_capacity(entries.len() + 1);
+        ids.push(self.node.id);
+        for entry in entries {
+            if !ids.contains(&entry.item.id) {
+                ids.push(entry.item.id);
+            }
+        }
+        let mut neighbours: HashMap<i64, Option<i64>> = HashMap::with_capacity(ids.len());
+        let mut traced_scc: Option<i64> = None;
+        for (id, scc) in self.ctx.reader.scc_ids(&ids)? {
+            if id == self.node.id {
+                traced_scc = scc;
+            }
+            neighbours.insert(id, scc);
+        }
+        Ok(CycleFlags {
+            traced_id: self.node.id,
+            traced_scc,
+            neighbours,
+        })
+    }
+
     /// A page that fits no neighbour at all: the terminal answer to a budget below one row.
     ///
     /// It is the *only* zero-row page this tool serves. A zero-row page that carries a continuation
@@ -1086,7 +1196,23 @@ impl Traced<'_> {
         let page_allowance = allowance
             .saturating_sub(self.floor()?)
             .saturating_sub(SKELETON_SLACK_BYTES);
-        let mut entries = take_page(&self.grouped, self.start, page_allowance, &sizing)?;
+        let mut entries = take_page(
+            &self.grouped,
+            self.start,
+            page_allowance,
+            &sizing,
+            &CycleFlags::unmeasured(self.node.id),
+        )?;
+        if entries.is_empty() && self.remaining > 0 {
+            return self.terminal();
+        }
+
+        // Where the page ends is decided before the flags are known, so the page is sized twice: once
+        // without them, to learn which neighbours it may serve, and once with them charged. A flag only
+        // ever adds bytes, so the second page is a prefix of the first and one `scc_ids` read over the
+        // first page's ids covers every row the second one can carry.
+        let cycles = self.cycle_flags(&entries)?;
+        entries = take_page(&self.grouped, self.start, page_allowance, &sizing, &cycles)?;
         if entries.is_empty() && self.remaining > 0 {
             return self.terminal();
         }

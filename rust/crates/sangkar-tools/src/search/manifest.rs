@@ -41,9 +41,9 @@ pub const DESCRIPTION: &str = concat!(
 /// kind — a toggled flag, not a value that can be filtered on.
 pub const SEARCH_KINDS: [&str; 5] = ["function", "method", "class", "file", "decorator"];
 
-/// The only `detail` value: the raw ranking evidence (`score` as bm25 and `degree`). Absent `detail`
-/// is the compact answer, which keeps the order, identity, location, signature and `mode` but hides
-/// the ranking math.
+/// The only `detail` value: the raw ranking evidence (`score` as bm25, `degree`, `instability` and
+/// the `flags` the health pass makes meaningful). Absent `detail` is the compact answer, which keeps
+/// the order, identity, location, signature and `mode` but hides the ranking math.
 pub const DETAIL_RANKING: &str = "ranking";
 
 /// The default token budget, kept here because it is a property of the schema the root advertises;
@@ -158,7 +158,7 @@ pub const PARAMETERS: [Param; 7] = [
         default: None,
         min: None,
         max: None,
-        description: "Set to ranking to include each hit's raw bm25 score and in/out degree. Absent returns the compact answer without them.",
+        description: "Set to ranking to include each hit's raw bm25 score, in/out degree, instability and health flags. Absent returns the compact answer without them.",
     },
 ];
 

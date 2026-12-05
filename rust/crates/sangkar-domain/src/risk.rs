@@ -63,13 +63,22 @@ pub struct ChangedFacts {
     pub removed: usize,
 }
 
-/// What the change reaches. `top_qn`/`max_indegree` name the widest single dependant.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What the change reaches. `top_qn`/`max_indegree` name the widest single dependant, and
+/// `widest_instability` is that same symbol's `ce / (ca + ce)`.
+///
+/// `widest_instability` is `None` when the node's coupling is unmeasured (`ca + ce == 0`), never
+/// `0.0`: the plan's absence rule, because a zero would read as "perfectly stable".
+/// `cycle_nodes`/`in_cycle` say whether the walk landed inside a dependency cycle and how many of
+/// the impacted symbols sit there. `Eq` stops at `PartialEq` because an `f64` cannot implement it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImpactedFacts {
     pub nodes: usize,
     pub files: usize,
     pub max_indegree: usize,
     pub top_qn: Option<String>,
+    pub widest_instability: Option<f64>,
+    pub cycle_nodes: usize,
+    pub in_cycle: bool,
 }
 
 /// The score, its band, and the sentences that justify it.
@@ -118,6 +127,16 @@ const REMOVED: Term = Term {
     scale: 3.0,
 };
 
+/// A change that reaches a dependency cycle multiplies the base by `1.25`: an edit inside a cycle
+/// propagates back to its own origin, so every dependant can be a source of the next breakage.
+pub const CYCLE_MULTIPLIER: f64 = 0.25;
+
+/// Risk rises as the widest dependant's instability FALLS. A stable hub — low instability, high
+/// fan-in — is what breaks its dependants when it moves, so the factor is largest at instability
+/// `0.0` and vanishes at `1.0`. `HUB_MULTIPLIER` is the most it can add, reached when the hub also
+/// carries the whole `DEPENDENTS` scale.
+pub const HUB_MULTIPLIER: f64 = 0.20;
+
 /// Band floors, read off the published example: `0.62` is medium (`TOOLS-SPEC.md` §4).
 ///
 /// Public because a boundary is a fact about the formula rather than a private layout detail: a
@@ -136,6 +155,14 @@ fn round2(value: f64) -> f64 {
 /// `count / scale`, saturated at 1: the fifty-first dependant adds no further risk.
 fn contribution(value: usize, term: &Term) -> f64 {
     term.weight * (value as f64 / term.scale).min(1.0)
+}
+
+/// The widest dependant's share of the [`DEPENDENTS`] scale, saturated at 1.
+///
+/// It weights the hub factor: one symbol carrying forty-two of fifty dependants is what makes a
+/// stable hub dangerous, and a hub past the scale is worth no more than the scale.
+fn fan_in_share(max_indegree: usize) -> f64 {
+    (max_indegree as f64 / DEPENDENTS.scale).min(1.0)
 }
 
 /// Named so a band is never derived from a bare literal at a call site.
@@ -160,7 +187,7 @@ pub fn band_of(score: f64) -> RiskBand {
 /// claim about zero symbols (#10). The changed-symbols sentence is unconditional, so a risk answer
 /// can never be a bare number.
 fn drivers_of(changed: &ChangedFacts, impacted: &ImpactedFacts) -> Vec<String> {
-    let mut drivers = Vec::with_capacity(6);
+    let mut drivers = Vec::with_capacity(7);
     drivers.push(if impacted.nodes == 0 {
         "no dependents were found inside the expanded radius".to_owned()
     } else {
@@ -173,9 +200,23 @@ fn drivers_of(changed: &ChangedFacts, impacted: &ImpactedFacts) -> Vec<String> {
     if let Some(top_qn) = &impacted.top_qn
         && impacted.max_indegree > 0
     {
+        // The instability belongs to the same sentence: a second sentence would read as a second
+        // fact about the change set rather than a property of that one dependant.
+        let measured = impacted
+            .widest_instability
+            .map_or_else(String::new, |instability| {
+                format!(" (instability {instability:.2})")
+            });
         drivers.push(format!(
-            "the widest single impact is {top_qn} with {} direct dependents",
+            "the widest single impact is {top_qn} with {} direct dependents{measured}",
             impacted.max_indegree
+        ));
+    }
+
+    if impacted.in_cycle {
+        drivers.push(format!(
+            "the change reaches {} symbols inside a dependency cycle",
+            impacted.cycle_nodes
         ));
     }
 
@@ -216,14 +257,23 @@ fn drivers_of(changed: &ChangedFacts, impacted: &ImpactedFacts) -> Vec<String> {
 /// band and drivers, which is what lets `summary` and `impact` agree.
 #[must_use]
 pub fn score(changed: &ChangedFacts, impacted: &ImpactedFacts) -> RiskScore {
-    let total = contribution(impacted.nodes, &DEPENDENTS)
+    let base = contribution(impacted.nodes, &DEPENDENTS)
         + contribution(impacted.files, &IMPACTED_FILES)
         + contribution(changed.symbols, &CHANGED_SYMBOLS)
         + contribution(changed.untested, &UNTESTED)
         + contribution(changed.entry_points, &ENTRY_POINTS)
         + contribution(changed.removed, &REMOVED);
 
-    let rounded = round2(total.clamp(0.0, 1.0));
+    let cycle_factor = 1.0 + CYCLE_MULTIPLIER * f64::from(u8::from(impacted.in_cycle));
+    // An unmeasured instability is no measurement, not a perfect one: it leaves the factor at 1.
+    let hub_factor = 1.0
+        + HUB_MULTIPLIER
+            * impacted
+                .widest_instability
+                .map_or(0.0, |instability| 1.0 - instability)
+            * fan_in_share(impacted.max_indegree);
+
+    let rounded = round2((base * cycle_factor * hub_factor).clamp(0.0, 1.0));
     RiskScore {
         score: rounded,
         band: band_of(rounded),

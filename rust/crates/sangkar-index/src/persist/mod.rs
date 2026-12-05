@@ -24,8 +24,10 @@ use crate::discover::SkipReason;
 use crate::extract::{ExtractedNode, RawEdge, UnresolvedSite};
 
 pub mod finalize;
+pub mod health;
 mod unit;
 
+pub use health::{HealthReport, derive_health};
 pub use unit::persist_unit;
 
 /// The `removed_in_generation` of a tombstone that is not a removal yet, and the marker a symbol

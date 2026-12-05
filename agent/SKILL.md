@@ -68,9 +68,9 @@ followed by one row per item. Read these fields before drawing a conclusion from
 
 ## Truncation: page, do not raise the budget
 
-Every tool ships a budget sized for its own job (`status` 800, `summary` 1200, `search` 2000,
-`expand` 2500, `impact` 2500, `trace` 3200 tokens). When an answer is cut, `next` continues it and
-`totals` keeps the untruncated counts.
+Every tool ships a budget sized for its own job (`status` 800, `summary` 1200 — or 2500 with
+`detail: "health"` — `search` 2000, `expand` 2500, `impact` 2500, `trace` 3200 tokens). When an
+answer is cut, `next` continues it and `totals` keeps the untruncated counts.
 
 - Continue with `cursor`, never with a bigger `budget`. 32 000 is the default ceiling (the installation's `budgets.max_tokens` can lower it)
   (`budget_too_large`); asking for it to avoid one follow-up is how a small question becomes a
@@ -88,17 +88,28 @@ Every tool ships a budget sized for its own job (`status` 800, `summary` 1200, `
   registers one, and a path that is not registered answers `not_found` rather than being served
   unwatched.
 - `summary`: `scope` (`change` default, `repo`, `area`), `target` (the path for `area`, ignored
-  otherwise), `base`, `budget`, `cursor`. A repository-wide summary is a selection, not a census.
+  otherwise), `base`, `budget`, `cursor`, and `detail: "health"` for the circular dependency chains and
+  orphan symbol candidates. Absent `detail` returns the counts only: every payload ends with
+  `payload.health` (`cycles`, `orphans`), exact whole-graph counts. Under `detail` the same key also carries
+  `cycle_nodes`, `ref_classes`, `circular_dependencies` (five components, each with its members and
+  their locations) and `orphan_symbols` (twenty-five names), the default budget becomes 2500, and
+  `totals` gains `cycles_total` and `orphans_total`. A repository-wide summary is a selection, not a
+  census.
 - `trace`: `query` is the only required argument and accepts a bare name, a dotted name
   (`File.rename`), a repo-relative path, or `@decorator`. Also `direction` (`all` default, `in`,
   `out`), `kinds` to break a name collision across kinds, `path` (repo-relative prefix), `depth`
-  1-4 (default 2), `unresolved` to list one unresolved bucket, `cursor`.
+  1-4 (default 2), `unresolved` to list one unresolved bucket, `cursor`. An item whose edge closes a
+  loop carries `cycle: true`, and only when true.
 - `search`: `query`, `kind` (`function`, `method`, `class`, `file`, `decorator`), `path`,
   `budget`, `cursor`. It returns declarations with file and line ranges, ranked by keyword
-  (`payload.mode: "bm25"`). Use `detail: "ranking"` for score and in/out degree.
+  (`payload.mode: "bm25"`). Use `detail: "ranking"` for score and in/out degree, plus `instability`
+  (present only when the publish measured coupling) and `flags` — `hub` (`ca >= 25` and `instability
+  <= 0.30`), `cycle`, `orphan`, in that order, omitted when none apply.
 - `impact`: `paths` (omit it and the change set is the working-tree diff), `base`, `depth` 1-4
   (default 2), `budget`, `cursor`. Each node carries `hop` and `via`, entry points are flagged, and
-  impacted nodes are marked tested or not. A `test_gaps` entry is a pointer, not a verdict.
+  impacted nodes are marked tested or not. A `test_gaps` entry is a pointer, not a verdict. `risk.score`
+  rises when the change reaches a dependency cycle and when its widest dependant is a stable, widely
+  used hub; the `risk.drivers` sentences name both facts, and no impacted row repeats them.
 - `expand`: `target` (copy the handle verbatim), `what` (`members`, `edges`, `source`, `coverage`,
   `outline`; `outline` is the one value never inferred, ask for it by name), `path`, `range`
   (`[from, to]`, 1-based and inclusive, narrows `source` only and is clamped to the node),

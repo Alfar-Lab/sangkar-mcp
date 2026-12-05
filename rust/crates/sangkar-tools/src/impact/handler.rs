@@ -27,6 +27,12 @@
 //!   with `via`/`tier` from the group that found it, is what makes "impacted" mean something: a bare
 //!   id list would say a node is affected without saying whether that is a call, an import or an
 //!   inheritance.
+//! - **the cycle and instability facts come from the metrics the walk already reads.** `in_cycle`,
+//!   the number of cycle members and the widest dependant's `instability()` sit on the same
+//!   `node_metrics` row as the `tested` flag, so they are collected in the loop that reads it: a
+//!   second pass per node would be a second answer to the same question and could disagree with the
+//!   first. The cycle fact is a property of the change set — *any* impacted node, and how many — so
+//!   no impacted row gains it, and the payload does not multiply.
 //! - **a changed path the graph cannot explain never disappears.** It lands in `unmatched_files`
 //!   with a reason, never in `changed` and never silently: `not_indexed` when there is no `file` row
 //!   at all, `no_nodes_in_graph` when the row exists but the file defines no symbols, and the diff's
@@ -874,10 +880,17 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
     let mut impacted_entry_points: usize = 0;
     let mut max_indegree: usize = 0;
     let mut top_qn: Option<String> = None;
+    let mut widest_instability: Option<f64> = None;
+    let mut cycle_nodes: usize = 0;
     for candidate in &ordered {
         let metrics = ctx.reader.metrics_for(candidate.id)?;
         let tested = tested_depth(metrics.as_ref()).is_some();
         let entry = is_entry(metrics.as_ref());
+        // Counted from the row this iteration already holds: the cycle membership is one more column
+        // of the same measurement, not a second question about the node.
+        if in_cycle_of(metrics.as_ref()) {
+            cycle_nodes += 1;
+        }
         if entry {
             impacted_entry_points += 1;
         }
@@ -899,6 +912,9 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
         if in_degree > max_indegree {
             max_indegree = in_degree;
             top_qn = Some(candidate.qn.clone());
+            // The instability belongs to the node that supplies `max_indegree`, so it is taken from
+            // the same row: another node's ratio would describe a different dependant.
+            widest_instability = instability_of(metrics.as_ref());
         }
     }
 
@@ -915,6 +931,9 @@ fn answer(ctx: &ToolContext, args: &ImpactArgs) -> Result<Envelope<serde_json::V
             files: impacted_files.len(),
             max_indegree,
             top_qn,
+            widest_instability,
+            cycle_nodes,
+            in_cycle: cycle_nodes > 0,
         },
     );
 
@@ -1077,4 +1096,16 @@ fn in_degree_of(metrics: Option<&NodeMetrics>) -> usize {
     metrics.map_or(0, |metrics| {
         usize::try_from(metrics.in_degree).unwrap_or(usize::MAX)
     })
+}
+
+/// `metrics.in_cycle`, with an unmeasured node counted as outside a cycle: the flag is a
+/// measurement, so its absence is "no".
+fn in_cycle_of(metrics: Option<&NodeMetrics>) -> bool {
+    metrics.is_some_and(|metrics| metrics.in_cycle)
+}
+
+/// The widest dependant's `ce / (ca + ce)`, `None` when its coupling is unmeasured: a `0.0` in its
+/// place would read as a perfectly stable hub rather than as a node nobody measured.
+fn instability_of(metrics: Option<&NodeMetrics>) -> Option<f64> {
+    metrics.and_then(NodeMetrics::instability)
 }

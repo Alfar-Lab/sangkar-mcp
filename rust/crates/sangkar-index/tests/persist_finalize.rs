@@ -22,6 +22,7 @@ use sangkar_index::persist::finalize::{
     FTS_REBUILD_FRACTION, FtsMode, FtsReport, GenerationInput, GenerationResult, MetricsMode,
     ProjectIdentity, finalize_generation,
 };
+use sangkar_index::persist::health::{COUPLING_KINDS, HealthReport};
 use sangkar_store::db::{Conn, open_writer};
 use sangkar_store::migrate::migrate;
 use sangkar_store::publish::begin_write;
@@ -34,6 +35,7 @@ const TEST_FILE: &str = "tests/widget.test.ts";
 const WIDGET_FILE_QN: &str = "src/widget.ts::widget.ts";
 const RENDER: &str = "src/widget.ts::render";
 const HELPER: &str = "src/widget.ts::helper";
+const GAMMA: &str = "src/widget.ts::gamma";
 const OTHER_FILE_QN: &str = "src/other.ts::other.ts";
 const LONELY: &str = "src/other.ts::lonely";
 const TEST_FILE_QN: &str = "tests/widget.test.ts::widget.test.ts";
@@ -317,6 +319,18 @@ fn metrics_of(conn: &Conn, qualified_name: &str) -> (i64, i64, Option<i64>) {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("read one node's metrics")
+}
+
+/// `(ca, ce, scc_id, in_cycle)` for the node at `qn`: the four columns the health pass writes.
+fn health_of(conn: &Conn, qualified_name: &str) -> (i64, i64, Option<i64>, i64) {
+    conn.connection()
+        .query_row(
+            "SELECT m.ca, m.ce, m.scc_id, m.in_cycle FROM node_metrics m
+             JOIN node n ON n.id = m.node_id WHERE n.qn = ?1",
+            [qualified_name],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("read one node's health columns")
 }
 
 /// `(qn, tested_depth)` for every node, in qn order, so a null is visible where it belongs.
@@ -1002,4 +1016,163 @@ fn records_the_tree_identity_once_and_refreshes_its_branch() {
             ("project_root".to_owned(), "/checkout/widgets".to_owned()),
         ]
     );
+}
+
+/// Three functions that call each other in a ring, in one file: the cycle the health pass exists to
+/// find. The ids are returned so a test can add the edge that closes the ring later.
+fn ring(conn: &Conn, file: i64) -> [i64; 3] {
+    let alpha = add_node(conn, file, "function", "alpha", RENDER, false);
+    let beta = add_node(conn, file, "function", "beta", HELPER, false);
+    let gamma = add_node(conn, file, "function", "gamma", GAMMA, false);
+    add_edge(conn, file, "calls", alpha, beta, 1);
+    add_edge(conn, file, "calls", beta, gamma, 2);
+    [alpha, beta, gamma]
+}
+
+#[test]
+fn a_three_node_cycle_is_one_component_of_three_members() {
+    let (_dir, path) = migrated("health-cycle");
+    let conn = handle(&path);
+    let file = add_file(&conn, WIDGET);
+    let [alpha, beta, gamma] = ring(&conn, file);
+    add_edge(&conn, file, "calls", gamma, alpha, 3);
+    // Containment between two of the same nodes: an edge row the coupling subgraph must ignore.
+    add_edge(&conn, file, "contains", gamma, beta, 4);
+    conn.close().expect("close the handle");
+
+    let result = publish(&path, &input("g1", "full"));
+    assert_eq!(
+        result.health,
+        HealthReport {
+            nodes: 3,
+            coupling_edges: 3,
+            cycles: 1,
+            cycle_nodes: 3,
+            orphans: 0,
+        }
+    );
+
+    let conn = handle(&path);
+    // Every member carries one edge in and one out, and all three name the same component: the ring
+    // is one component, not three singleton ones that happen to point at each other.
+    let (ca, ce, scc, in_cycle) = health_of(&conn, RENDER);
+    assert_eq!((ca, ce, in_cycle), (1, 1, 1));
+    let component = scc.expect("a node in the coupling subgraph names its component");
+    for qn in [HELPER, GAMMA] {
+        assert_eq!(health_of(&conn, qn), (1, 1, Some(component), 1), "{qn}");
+    }
+    assert_eq!(
+        one_i64(
+            &conn,
+            "SELECT count(DISTINCT scc_id) FROM node_metrics",
+            &[]
+        ),
+        1
+    );
+    // The edge rows are the only input, and only the coupling ones are: one `contains` row is in
+    // `edge` and reaches no degree column.
+    assert_eq!(
+        one_i64(&conn, "SELECT count(*) FROM edge", &[]),
+        4,
+        "three calls and one contains"
+    );
+    assert_eq!(one_i64(&conn, "SELECT sum(ca) FROM node_metrics", &[]), 3);
+    assert_eq!(one_i64(&conn, "SELECT sum(ce) FROM node_metrics", &[]), 3);
+}
+
+#[test]
+fn containment_is_not_coupling_and_a_contained_node_is_no_cycle() {
+    assert_eq!(
+        COUPLING_KINDS,
+        ["calls", "imports", "inherits", "implements"],
+        "the subgraph is one definition; `contains` and `tested_by` are not dependencies"
+    );
+
+    let (_dir, path) = migrated("health-containment");
+    let conn = handle(&path);
+    let file = add_file(&conn, WIDGET);
+    let file_node = add_node(&conn, file, "file", "widget.ts", WIDGET_FILE_QN, false);
+    let render = add_node(&conn, file, "function", "render", RENDER, false);
+    add_edge(&conn, file, "contains", file_node, render, 1);
+    conn.close().expect("close the handle");
+
+    let result = publish(&path, &input("g1", "full"));
+    assert_eq!(
+        result.health,
+        HealthReport {
+            nodes: 2,
+            coupling_edges: 0,
+            cycles: 0,
+            cycle_nodes: 0,
+            orphans: 2,
+        }
+    );
+
+    let conn = handle(&path);
+    let (ca, ce, scc, in_cycle) = health_of(&conn, RENDER);
+    assert_eq!((ca, ce, in_cycle), (0, 0, 0));
+    assert!(
+        scc.is_some(),
+        "a node with no coupling edge is still a component, of itself"
+    );
+}
+
+#[test]
+fn a_self_call_is_a_cycle_of_one() {
+    let (_dir, path) = migrated("health-self-call");
+    let conn = handle(&path);
+    let file = add_file(&conn, WIDGET);
+    let render = add_node(&conn, file, "function", "render", RENDER, false);
+    add_edge(&conn, file, "calls", render, render, 1);
+    conn.close().expect("close the handle");
+
+    let result = publish(&path, &input("g1", "full"));
+    assert_eq!((result.health.cycles, result.health.cycle_nodes), (1, 1));
+
+    let conn = handle(&path);
+    let (ca, ce, scc, in_cycle) = health_of(&conn, RENDER);
+    // The component holds one node, so the self-loop is the only thing that can make it cyclic.
+    assert_eq!((ca, ce, in_cycle), (1, 1, 1));
+    assert!(scc.is_some());
+}
+
+#[test]
+fn a_later_publish_reports_the_cycle_an_earlier_one_did_not() {
+    let (_dir, path) = migrated("health-closing-edge");
+    let conn = handle(&path);
+    let file = add_file(&conn, WIDGET);
+    let [alpha, _beta, gamma] = ring(&conn, file);
+    conn.close().expect("close the handle");
+
+    // A chain, so the first publish has nothing to report.
+    let first = publish(&path, &input("g1", "full"));
+    assert_eq!(
+        (first.health.cycles, first.health.cycle_nodes),
+        (0, 0),
+        "a chain is not a cycle"
+    );
+    let conn = handle(&path);
+    let (_, _, _, in_cycle) = health_of(&conn, RENDER);
+    assert_eq!(in_cycle, 0);
+    conn.close().expect("close the handle");
+
+    let conn = handle(&path);
+    add_edge(&conn, file, "calls", gamma, alpha, 3);
+    conn.close().expect("close the handle");
+
+    let second = publish(&path, &input("g2", "fast"));
+    // No node row is new, so the touched set is empty and the degree pass visits nothing. The cycle
+    // is still found, because the health pass is whole-graph rather than scoped by the run.
+    assert_eq!(second.metrics.mode, MetricsMode::Neighbourhood);
+    assert_eq!(second.metrics.rows, 0);
+    assert_eq!(
+        (second.health.cycles, second.health.cycle_nodes),
+        (1, 3),
+        "the edge that closed the ring names all three members"
+    );
+    let conn = handle(&path);
+    for qn in [RENDER, HELPER] {
+        let (_, _, _, in_cycle) = health_of(&conn, qn);
+        assert_eq!(in_cycle, 1, "{qn} is in the closed ring");
+    }
 }

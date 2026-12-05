@@ -39,6 +39,7 @@ use sangkar_store::read::context::{Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, SkippedPathRow, UnresolvedRef};
 use sangkar_store::read::edges::NeighbourEdge;
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::metrics::NodeMetrics;
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
@@ -694,6 +695,34 @@ impl GraphReader for FakeReader {
         _limit: usize,
     ) -> Result<Vec<FtsHit>, sangkar_core::errors::AppError> {
         Ok(Vec::new())
+    }
+
+    fn health_census(&self) -> Result<HealthCensus, sangkar_core::errors::AppError> {
+        Ok(HealthCensus {
+            cycles: 0,
+            cycle_nodes: 0,
+            orphans: 0,
+            coupling_nodes: 0,
+        })
+    }
+
+    fn cycles(&self, _limit: i64) -> Result<Vec<CycleRow>, sangkar_core::errors::AppError> {
+        Ok(Vec::new())
+    }
+
+    fn orphan_candidates(
+        &self,
+        _limit: i64,
+    ) -> Result<Vec<OrphanRow>, sangkar_core::errors::AppError> {
+        Ok(Vec::new())
+    }
+
+    fn scc_ids(
+        &self,
+        ids: &[i64],
+    ) -> Result<Vec<(i64, Option<i64>)>, sangkar_core::errors::AppError> {
+        // No health pass ran behind this fake, so every node stays outside the coupling subgraph.
+        Ok(ids.iter().map(|&id| (id, None)).collect())
     }
 }
 

@@ -612,6 +612,10 @@ fn metrics_for_reads_every_column_and_reports_a_missing_row_as_none() {
             // 0 is "tested directly"; it must not collapse into `None`.
             tested_depth: Some(0),
             reachable_count: Some(7),
+            ca: 0,
+            ce: 0,
+            scc_id: None,
+            in_cycle: false,
         })
     );
     assert_eq!(
@@ -623,6 +627,10 @@ fn metrics_for_reads_every_column_and_reports_a_missing_row_as_none() {
             is_entry: false,
             tested_depth: Some(2),
             reachable_count: None,
+            ca: 0,
+            ce: 0,
+            scc_id: None,
+            in_cycle: false,
         }),
         "an unmeasured reachable_count stays None"
     );

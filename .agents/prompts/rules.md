@@ -61,8 +61,8 @@ Other invariants that break the product when violated:
   `rust/crates/sangkar-core/src/budget.rs` downgrades `eq` to `gte` itself when it truncates — do not "fix"
   that.
 - **One migration ledger.** `rust/crates/sangkar-store/migrations/0000_init.sql` is the immutable
-  drizzle-kit capture of the eleven base tables. Raw migrations add FTS5 and the R-Tree call-graph
-  projection. All streams are embedded by `include_str!` and applied by one runner (`rust/crates/sangkar-store/src/migrate.rs`), forward-only, with `meta.schema_version` counting
+  drizzle-kit capture of the eleven base tables. Raw migrations add FTS5, the R-Tree call-graph
+  projection, the drawn edges and the coupling columns. All streams are embedded by `include_str!` and applied by one runner (`rust/crates/sangkar-store/src/migrate.rs`), forward-only, with `meta.schema_version` counting
   the files and a newer database refused rather than downgraded. `rust/crates/sangkar-store/src/schema.rs`
   names the tables and the `meta` keys for the tests to compare against `sqlite_master`.
 - **One lockfile, committed.** `rust/Cargo.lock` is the only pin: every dependency version comes from it, and

@@ -101,16 +101,16 @@ ranking and risk scoring are unchanged.
 | Tool | Default payload | Opt-in trigger | Notes |
 |---|---|---|---|
 | `status` | `project.name`, `project.root`, `project.branch`, `project.remote`, `project.commit`; `graph.nodes`, `graph.edges`; `unresolved.material` (count is `coverage.unresolved_edges`); `paths`; `health` when stale, busy, or `consecutive_failures > 0` | `detail: "diagnostics"` | `project.db_path` is removed from every default payload. Under `diagnostics`: `graph.db_path`, `graph.size_bytes`, `config.source` (`project`\|`global`), path `sha256`, `languages`, language test census, unresolved `buckets`. |
-| `trace` | `resolution`, `node`, `in`, `out`, `unresolved_census` (`total`, `material`, all six `buckets`); `totals` `callers_total`, `callees_total`; `candidates_total`, `candidates_shown` only when `status` is `ambiguous`; `payload.unresolved` rows (material rows by default) | `unresolved` filter lists only that bucket's rows | Canonical `node`, `totals` and `coverage` keys. Each unresolved row carries `bucket`. The filter narrows the listed rows only, never `unresolved_census` or `coverage`. |
-| `summary` | `payload.incoming_edges_total` on `scope: "area"` (renamed from `dependents_total`); `risk.score`, `risk.band`, `risk.drivers`; `test_gaps`; `totals.unresolved_material`; `payload.unresolved.buckets` when unresolved findings exist | none; `test_gaps_total` is `null` when not applicable to the scope | `incoming_edges_total` (area only) is the in-degree sum, not a unique-caller count. A gap value is `null`, never `0`, when the scope is empty. Human label: "incoming edges". `payload.unresolved` carries no `total` or `material`; the count is `coverage.unresolved_edges`. |
-| `search` | `mode`, `results[]` with `id`, `qn`, `kind`, `file`, `lines`, `signature` (when the grammar gave one); order as ranked | `detail: "ranking"` (absent = `compact`) | Default omits raw BM25 `score` and `degree`; `ranking` adds both per result. Result order and tie-breaks are identical in both. An empty result over the whole graph (no `path`) is not absence: `total_relation` stays `gte` unless the §6 `eq` rule holds. |
-| `impact` | `changed`, `impacted`, `unmatched_files`, `risk.score`, `risk.band`; `payload.unresolved.buckets` when unresolved findings exist; `drivers` when `band` is `medium` or `high` and the list is non-empty | none; `drivers` omitted when `band` is `low` or the list is empty | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. Risk score and band unchanged. |
+| `trace` | `resolution`, `node`, `in`, `out`, `unresolved_census` (`total`, `material`, all six `buckets`); `totals` `callers_total`, `callees_total`; `candidates_total`, `candidates_shown` only when `status` is `ambiguous`; `payload.unresolved` rows (material rows by default); `cycle: true` on the one item whose edge closes a loop (§3) | `unresolved` filter lists only that bucket's rows | Canonical `node`, `totals` and `coverage` keys. Each unresolved row carries `bucket`. The filter narrows the listed rows only, never `unresolved_census` or `coverage`. `cycle` is an edge fact, present only when true. |
+| `summary` | `payload.incoming_edges_total` on `scope: "area"` (renamed from `dependents_total`); `risk.score`, `risk.band`, `risk.drivers`; `test_gaps`; `totals.unresolved_material`; `payload.unresolved.buckets` when unresolved findings exist; `payload.health: { cycles, orphans }`, last (§4) | `detail: "health"` widens `payload.health` to the cycle components and orphan candidates and adds `totals.cycles_total` and `totals.orphans_total` | `incoming_edges_total` (area only) is the in-degree sum, not a unique-caller count. A gap value is `null`, never `0`, when the scope is empty. Human label: "incoming edges". `payload.unresolved` carries no `total` or `material`; the count is `coverage.unresolved_edges`. `payload.health` is the graph's, not the scope's, and it is last on all three scopes. |
+| `search` | `mode`, `results[]` with `id`, `qn`, `kind`, `file`, `lines`, `signature` (when the grammar gave one); order as ranked | `detail: "ranking"` (absent = `compact`) | Default omits raw BM25 `score`, `degree`, `instability` and `flags`; `ranking` adds all four per result. Result order and tie-breaks are identical in both. An empty result over the whole graph (no `path`) is not absence: `total_relation` stays `gte` unless the §6 `eq` rule holds. |
+| `impact` | `changed`, `impacted`, `unmatched_files`, `risk.score`, `risk.band`; `payload.unresolved.buckets` when unresolved findings exist; `drivers` when `band` is `medium` or `high` and the list is non-empty | none; `drivers` omitted when `band` is `low` or the list is empty | `totals.unresolved_material` kept; `payload.unresolved` carries no `total` or `material`. `risk.score` is the six terms times the cycle and hub factors of §6; no impacted row gains a key for them. |
 | `expand` | `target`, `what`, `payload`; `window`, `source_drift` for `source` | `why` only when it carries value: a clamp, an inference, an ambiguity or a `not_found` fallback; an explicit successful `what` omits it | `source_drift: true` sets `content: null`; its reason is `read_status.stale_reason`, not `why`. `source_drift` is always present on `source` answers. |
 
 **Cursor identity (`search`, `trace`, `summary`, `impact`, `expand`; `status` has no cursor).** A cursor binds the generation, the tool
 name and a hash of the original arguments. The hash for a call with the default `detail` (absent) is
 unchanged from the compact contract, so existing cursors keep working. A non-default `detail`
-(`ranking` on `search`) is part of the hash and mints a new cursor identity: a cursor from one detail
+(`ranking` on `search`, `health` on `summary`) is part of the hash and mints a new cursor identity: a cursor from one detail
 level is refused with `cursor_mismatch` under the other (the args hash differs; `cursor_expired` is only for a
 generation change). The hint is `re-run the original call with the same tool and arguments`, as verified in
 `rust/crates/sangkar-tools/tests/search.rs` and `rust/crates/sangkar-core/tests/cursor_interop.rs`. `status` has no
@@ -499,6 +499,13 @@ are separate products.
 - **`hop`** — required for the agent to know whether a 2-hop neighbour is a direct dependency or
   something it should verify. Without it, transitive and direct results look identical.
 - **`external: true`** on `builtins.dict` — worth 12 bytes to stop the agent trying to resolve it.
+- **`cycle: true`** on the one item whose edge closes a loop — the neighbour shares the traced node's
+  measured component, because two equal `scc_id`s are a measurement while "no component" is not one.
+  A self-call (the neighbour is the traced node) counts as a cycle of one too, though the walk never
+  returns the seed as its own neighbour. Like `external` and `is_test` the flag is present only when
+  true, so an ordinary acyclic neighbour pays nothing for it; the 13 bytes it does cost are charged to
+  the page budget beside the other two flags, so a page's row count accounts for them. It is a claim
+  about that edge, never a verdict on the neighbours whose edges stay outside the loop.
 - **`unresolved` as a first-class array, with `evidence`** — this is where this design diverges from
   CRG (which writes the edge and downgrades a tier) and from CBM (which deletes it and keeps a candidate
   table). Naming the *reason* the binding failed lets the agent decide whether to read the file.
@@ -576,13 +583,15 @@ node happens.
 | `scope` | enum `change`\|`repo`\|`area` | optional | `change` | Zero required args, because "what did I just do" is the overwhelmingly common first question — CRG's `detect_changes` had no required args and took 1249 calls. `change` is the default because it is the cheapest to compute (a diff, not a whole-repo walk) and the most frequently wanted. |
 | `target` | string | optional | repo root | Only meaningful for `area`. One param serving one scope is better than a separate `area` tool; the scope enum keeps them discoverable together. |
 | `base` | string | optional | generation's commit | Diff base is a *policy* question (§15 Q4 of `DESIGN.md`). Defaulting to the indexed commit means no git call at query time and no discovery timeout (a real CRG failure mode). Pass an explicit base when you need a different diff. |
-| `budget` | integer | optional | `1200` | This is the hot path at 43 % of measured traffic, so the default is small. `repo` scope is the cold one (3 calls in the measured runs) and must not raise it. |
+| `budget` | integer | optional | `1200`, or `2500` under `detail: "health"` | This is the hot path at 43 % of measured traffic, so the default is small. `repo` scope is the cold one (3 calls in the measured runs) and must not raise it. The health lists are several times that, so a call that asked for them and passed no ceiling gets `2500` (§9); a `budget` the caller passed is never replaced. |
 | `cursor` | string | optional | `null` | Continuation, mostly for `repo` scope's long lists. |
 | `repo` | string | optional | — | The tree whose change set to describe; one answer describes one graph, never a union (§1.3). |
+| `detail` | enum `health` | optional | absent (`compact`) | The manifest's description, verbatim: *Set to health to list the circular dependency chains and orphan symbol candidates. Absent returns the counts only.* One value, and it selects a whole-graph list rather than a payload size (§4 `detail: "health"`). Any other value is refused by the parser, and an in-process caller that passes one gets the compact answer. |
 
 No `detail_level`. Three scopes × two sizes is six behaviours from one enum; CRG's 13 tools each having
 their own `minimal|standard` (plus one `compact`) is why its payloads could not be reasoned about
-uniformly.
+uniformly. `detail` is not that knob: it has one value, it does not multiply the three scopes, and the
+only thing it changes is how wide the one `health` block every scope already carries becomes.
 
 ### Example output — `scope="change"` (default)
 
@@ -610,7 +619,8 @@ uniformly.
     "test_gaps": [ { "qn": "src/postprocessing.py::_resolve_bare_endpoints", "reason": "no tested_by edge within 2 hops" } ],
     "removed_symbols": [],
     "suggested_next": [ { "tool": "impact", "why": "41 dependents on GraphStore" }, { "tool": "trace", "query": "GraphStore.resolve_bare_call_targets", "why": "changed entry point" } ],
-    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } }
+    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } },
+    "health": { "cycles": 1, "orphans": 22 }
   }
 }
 ```
@@ -634,7 +644,8 @@ uniformly.
     ],
     "flows": [ { "name": "build", "steps": 39, "files": 8 } ],
     "not_indexed": [ { "path": "docs/legacy.xslt", "reason": "grammar_unavailable" } ],
-    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } }
+    "unresolved": { "buckets": { "builtin_stdlib": 74, "external_package": 31, "internal_module": 18, "dynamic_property_call": 40, "receiver_type_unknown": 140, "ambiguous": 18 } },
+    "health": { "cycles": 1, "orphans": 22 }
   }
 }
 ```
@@ -675,6 +686,52 @@ the answer never measured. The same holds in the risk drivers — the test-cover
 emitted only when there are changed symbols, so no "every changed symbol has a test" line appears
 for an empty set. `null` means *not applicable to this scope*; unknown never appears as a total.
 
+### `payload.health`: two exact counts, last on every payload
+
+Every scope ends its payload with the same block, `{"cycles": N, "orphans": M}`, filled once per call
+from one `health_census()` read. It is the graph's answer, not the slice's: `change`, `repo` and `area`
+report the same two numbers for the same generation, because "is anything circular or dead" is a
+question about the graph. Last, so the counts never move a key a capture already carries.
+
+| key | what it counts |
+|---|---|
+| `cycles` | components that are a dependency cycle, a self-loop counted as one; coupling is `calls`, `imports`, `inherits` and `implements` only |
+| `orphans` | public surface nothing calls: a `function` or `method`, not a test, with no incoming coupling edge, and not one of `main`, `index`, `init`, `setup`, `run`, `new` |
+
+Both are exact counts of the generation, not the head of a longer list: `emit` trims payload *arrays*,
+so a block of two integers survives a truncated answer intact, which is why the compact block stays two
+counts and about eight tokens. `orphans` is a candidate count — a name-based graph cannot see a call
+made by reflection or by configuration — and classes are outside it, because the graph stores no
+`instantiates` edge and a class used everywhere still reads zero incoming coupling.
+
+### `detail: "health"`: the same key, widened
+
+The one `detail` value asks for the lists behind those two counts. The `health` key keeps its position
+(the payload's last key) and grows from two keys to six:
+
+| key | what it is |
+|---|---|
+| `cycles` | the census count, unchanged and exact |
+| `cycle_nodes` | how many symbols sit inside those components |
+| `orphans` | the census count, unchanged and exact |
+| `ref_classes` | class nodes whose measured incoming coupling is zero — a number, never a list, and an upper bound on "referenced nowhere" for the reason above |
+| `circular_dependencies` | up to 5 components, largest first: `{ scc_id, size, members: [ { qn, kind, file, line } ] }`, members ordered by `qn`; a self-recursive symbol is a component of one, listed after every mutual cluster because the order is by size |
+| `orphan_symbols` | up to 25 candidates, ordered by `qn`: `{ qn, kind, file, line }` |
+
+Five components and twenty-five names are statement bounds, not a ranking: the list is the reader's
+leading sample (`CYCLE_LIST_LIMIT`, `ORPHAN_LIST_LIMIT`) and the two counts beside it stay exact, so
+a short list under a large count is a sample, never a disagreement. A component of one member with a
+self-loop is counted in `cycles` and not listed, because the loop is already visible on the node.
+
+Under `detail` a call that passed no `budget` gets `2500` rather than `1200` (`HEALTH_DEFAULT_BUDGET_TOKENS`
+— the compact default is unchanged), and `totals` gains `cycles_total` and `orphans_total` and nothing
+else. Those two totals exist **only** under `detail`: the compact block already carries both counts
+exactly, so a `_total` there would be a second spelling of one number and a `<list>_total` without the
+list is not a total of anything. Nothing else changes shape — the same keys in the same order — but
+the raised ceiling can fit more of a paged list, so a `health` answer may show rows a compact one
+would have cut. A `health` cursor cannot resume a compact page or the other way round, because the
+detail name is part of the cursor's argument hash.
+
 ### Why this output
 
 - **One shape, three scopes.** The envelope and `read_status`/`coverage` are identical across scopes, so
@@ -682,7 +739,8 @@ for an empty set. `null` means *not applicable to this scope*; unknown never app
   CRG's 30 tools with 30 bespoke shapes.
 - **`risk.drivers` as sentences, not a bare number** (`medium` and `high` only; see §0.5). A score of 0.62 is unusable for deciding what to
   do; "41 dependents" and "2 changed symbols without tests" are actionable, and they are what the agent
-  quotes to the user.
+  quotes to the user. The arithmetic behind the number — six weighted terms, then the cycle and hub
+  factors — is §6's, because one formula serves both tools.
 - **`changed_files` rows carry `state` and `from`** — a list of bare paths makes a rename look like a
   deletion plus an addition, and hides that a deleted path contributed no symbols. The label is the
   difference between "three files touched" and "one modified, one added, one removed".
@@ -692,6 +750,10 @@ for an empty set. `null` means *not applicable to this scope*; unknown never app
 - **`test_gaps` carries `reason`** ("no `tested_by` edge within 2 hops"). Both parents report gaps as a
   flat list, which reads as "untested" when it may only mean "test found through a caller". The reason
   is the difference between a claim and a pointer.
+- **`health` last, and the same two counts on every scope** — "is anything circular or dead" is one
+  question about one graph. Hanging it off a scope would let two answers about the same generation
+  disagree, and putting it first would move every captured key; the counts are exact and cost the hot
+  path about eight tokens, and the lists behind them are behind `detail` for the calls that need them.
 - **`suggested_next` as objects with a `why`**, not bare tool names — this is the routing mechanism that
   replaces a prompt that hard-codes a chain.
 - **`removed_symbols` always present, even empty** — a deleted function that still has callers is the
@@ -719,7 +781,7 @@ for an empty set. `null` means *not applicable to this scope*; unknown never app
 | `query` | string | **required** | — | Same free-text rationale as `trace`. One entry point covers identifier, substring and natural language. |
 | `kind` | enum `function`\|`method`\|`class`\|`file`\|`decorator` | optional | any | Narrowing for when the caller already knows the shape. `test` is deliberately not a value: the index records tests as `node.is_test`, a flag rather than a kind, so these five are the whole enum. Optional because a wrong `kind` hides the right answer, which is worse than a noisy list. |
 | `path` | string | optional | repo root | Prefix filter. Justified because "find this name under `tests/`" is a common real need and there is no other way to express it now that every tool lost its structured args. |
-| `detail` | enum `ranking` | optional | absent (`compact`) | `ranking` adds raw BM25 `score` and `degree` to each result. Result order, tie-breaks, `signature` and cursor hash of the default are unchanged. Absent = compact default. |
+| `detail` | enum `ranking` | optional | absent (`compact`) | `ranking` adds raw BM25 `score`, `degree`, `instability` and `flags` to each result. Result order, tie-breaks, `signature` and cursor hash of the default are unchanged. Absent = compact default. |
 | `budget` | integer | optional | `2000` | Enough for ~20 results; the measured `semantic_search` equivalent was 880 calls at much larger defaults. |
 | `cursor` | string | optional | `null` | Continuation. |
 | `repo` | string | optional | — | The tree to search; a page never mixes results from two graphs (§1.3). |
@@ -754,13 +816,43 @@ target it resolves — so one sentence describes all three tools.
 }
 ```
 
+### `detail: "ranking"`: score, degree, instability, flags
+
+The four keys are the ranking and health evidence, and the order is the row's own: `degree`,
+`instability` and `score` sit immediately after `lines`, `signature` keeps its place after them, and
+`flags` is declared last. The compact answer is byte-identical to the capture, because each of the
+four is omitted rather than sent empty — absence is the key missing, never `null`.
+
+```json
+{ "id": 3211, "qn": "src/graph.py::GraphStore.resolve_bare_call_targets", "kind": "method", "file": "src/graph.py", "lines": [3201, 3216], "degree": { "in": 41, "out": 12 }, "instability": 0.226, "score": 12.4, "signature": "def resolve_bare_call_targets(self) -> int", "flags": ["hub", "cycle"] }
+```
+
+- `instability` is `ce / (ca + ce)` over the coupling subgraph, and present only when the publish
+  measured coupling (`ca + ce > 0`). `0.0` would read as "perfectly stable", so an unmeasured node has
+  no key at all.
+- `flags` is a JSON array drawn from the closed set `hub`, `cycle`, `orphan`, always in that order, and
+  omitted entirely when empty — never `[]`. The three tests:
+
+| flag | test |
+|---|---|
+| `hub` | `ca >= 25` (the p99 of this repository's fan-in where the threshold was measured) **and** `instability <= 0.30`: widely used and calls out proportionally little, so its dependants move when it does |
+| `cycle` | the node's `in_cycle`, the same measurement the health pass writes |
+| `orphan` | `ca == 0`, kind `function` or `method`, not a test, and not named `main`, `index`, `init`, `setup`, `run` or `new` — the candidate predicate `payload.health.orphans` counts (§4) |
+
+A node the publish never measured carries no flags at all: zero incoming coupling is a measurement, and
+a column nobody wrote is not one. `hub` is two conditions and not one, because fan-in alone names a
+dispatcher that calls out as much as it is called, and a low ratio alone names a node with a single
+caller as readily as one with forty.
+
 ### Why this output
 
 - **`mode` disclosed** — if the agent asked something semantic and got BM25 because no embedding index
   exists, that changes how much it should trust the ranking. Never silent.
-- **`degree` and `score` only under `detail: "ranking"`** — the default omits them and skips the degree join.
+- **`degree`, `score`, `instability` and `flags` only under `detail: "ranking"`** — the default omits them and skips the degree join.
   Order is the reader's in both modes: degree breaks ties there, because BM25 alone ranks a huge rarely-used
-  class above a small hot function. The opt-in shows the two numbers behind that order.
+  class above a small hot function. The opt-in shows the two numbers behind that order, and the two
+  health facts an editor needs before touching the declaration: a stable hub breaks its dependants, and
+  a node inside a cycle propagates back to its own origin.
 - **No source.** Same rationale as `summary`.
 
 ---
@@ -814,6 +906,85 @@ nine of these and produced a 190-byte answer on a clean tree; the knobs cost mor
   }
 }
 ```
+
+### `risk`: six weighted terms, then two factors
+
+`score` is one formula in `sangkar_domain::risk`, shared with `summary` (§4), so the two tools cannot
+disagree about the same change. Six terms, each `weight × min(count / scale, 1)`:
+
+| term | weight | scale | the count it reads |
+|---|---|---|---|
+| dependants | 0.30 | 50 | nodes inside the expanded radius |
+| impacted files | 0.15 | 20 | files those dependants live in |
+| changed symbols | 0.20 | 10 | symbols the change set touched |
+| untested | 0.20 | 5 | changed symbols with no reachable test |
+| entry points | 0.10 | 2 | changed symbols the graph marks as entry points (`node_metrics.is_entry`) |
+| removed | 0.05 | 3 | removed symbols that are still referenced |
+
+The weights sum to 1, so the six terms are a base in `[0, 1]`, and a count past its scale is worth its
+owner's weight and no more. Two factors then multiply that base:
+
+- **cycle factor** `1 + 0.25 × [any impacted symbol sits in a cycle]` (`CYCLE_MULTIPLIER`): an edit
+  inside a cycle propagates back to its own origin, so every dependant can be the source of the next
+  breakage.
+- **hub factor** `1 + 0.20 × (1 − instability) × min(max_indegree / 50, 1)` (`HUB_MULTIPLIER`), where
+  `instability` is the widest single dependant's `ce / (ca + ce)` and `max_indegree` its direct
+  dependants. The direction is the point: **risk rises as the widest dependant's instability falls.**
+  A stable hub — widely depended on, calling out proportionally little — is what breaks its dependants
+  when it moves, so the factor is largest at instability `0.00`, vanishes at `1.00`, and its fan-in
+  share saturates at the 50 dependants of the first scale. An unmeasured instability (`ca + ce == 0`)
+  contributes nothing and leaves the factor at 1: that is a node nobody measured, not a perfectly
+  stable one.
+
+`score = round2(clamp(base × cycle factor × hub factor, 0, 1))`, and the band is read off the rounded
+score: `low` below 0.34, `medium` from 0.34, `high` from 0.67, and no critical band above it. Both
+factors are silent for a change with no cycle in reach and no measured widest instability, which is
+why a score computed before them is unchanged.
+
+The two facts also carry their own sentences in `risk.drivers`, in the declared order. The
+widest-dependant sentence ends `the widest single impact is <qn> with <n> direct dependents
+(instability <i>)` when the instability is measured, and stops after `direct dependents` when it is
+not; a change that reaches a cycle adds `the change reaches <n> symbols inside a dependency cycle`.
+The impacted rows gain no key for either fact: the cycle is a property of the change set, not of one
+row, and a per-row copy would repeat it forty-one times.
+
+**Worked example.** Take the change the compact example (§4) describes — 41 dependants, 5 changed
+symbols, 2 of them untested, 1 entry point, nothing removed — with the 19 impacted files the compact
+answer does not print. First without the factors:
+
+| step | arithmetic | value |
+|---|---|---|
+| dependants | `0.30 × min(41/50, 1)` | `0.2460` |
+| impacted files | `0.15 × min(19/20, 1)` | `0.1425` |
+| changed symbols | `0.20 × min(5/10, 1)` | `0.1000` |
+| untested | `0.20 × min(2/5, 1)` | `0.0800` |
+| entry points | `0.10 × min(1/2, 1)` | `0.0500` |
+| removed | `0.05 × min(0/3, 1)` | `0.0000` |
+| base | the six summed | `0.6185` |
+| score | `round2(0.6185 × 1 × 1)` | **`0.62` — medium** |
+
+That is the `scope="change"` example's number, and the multipliers leave it alone because that change
+set records neither fact. Add them — 4 of those dependants sit inside a cycle, and the widest one holds
+41 of the scale's 50 at an instability of `0.50` — and the same base moves:
+
+| step | arithmetic | value |
+|---|---|---|
+| cycle factor | `1 + 0.25 × 1` | `1.25` |
+| fan-in share | `min(41/50, 1)` | `0.82` |
+| hub factor | `1 + 0.20 × (1 − 0.50) × 0.82` | `1.082` |
+| score | `round2(0.6185 × 1.25 × 1.082)` = `round2(0.836521)` | **`0.84` — high** |
+
+and the drivers become: `41 dependents sit inside the expanded radius`, `the widest single impact is
+<qn> with 41 direct dependents (instability 0.50)`, `the change reaches 4 symbols inside a dependency
+cycle`, `5 changed symbols span 3 files`, `2 changed symbols have no reachable test`, `1 changed
+symbols are entry points`. An instability of `0.05` instead of `0.50` would push the same change to
+`1 + 0.20 × 0.95 × 0.82 = 1.1558`, and `round2(0.6185 × 1.25 × 1.1558) = 0.89`: the same fan-in, a
+more stable hub, more risk.
+
+The payload above is the design-era illustration — its drivers list has the shape before these
+sentences — and its `risk` block predates the formula: on the facts its own summary and `changed` rows
+state (`41 nodes in 12 files`, 4 changed symbols, 35 untested, 2 entry points) the six terms give
+`0.72`, so read that example for the payload's shape and this table for the arithmetic.
 
 ### Why this output
 
@@ -1132,8 +1303,9 @@ only questions are "did it take" and "what did it still miss", `payload.outcome`
 | `status` | 800 | fixed-size report; CRG's 800-token context tool stayed small |
 | `summary(change)` | 1200 | hot path — 43 % of measured traffic |
 | `summary(repo/area)` | 1200 (same) | cold scopes must not inflate the hot default |
+| `summary(detail: "health")` | 2500 | five dependency chains and twenty-five orphan candidates at four fields a row do not fit the compact 1200 (`HEALTH_DEFAULT_BUDGET_TOKENS`); a `budget` the caller passed is never replaced |
 | `trace` | 3200 | 2 hops of a dense symbol |
-| `search` | 2000 | ~20 compact hits; `detail: "ranking"` adds score and degree per hit |
+| `search` | 2000 | ~20 compact hits; `detail: "ranking"` adds score, degree, instability and flags per hit |
 | `impact` | 2500 | capped dependents list |
 | `expand` | 2500 | detail is where the bytes go, on purpose |
 
@@ -1157,7 +1329,7 @@ budget and points at `depth: 1`, since that is a smaller query rather than a sma
 |---|---|---|---|
 | `status` | 0 | 4 | 4 |
 | `trace` | 1 | 8 | 9 |
-| `summary` | 0 | 6 | 6 |
+| `summary` | 0 | 7 | 7 |
 | `search` | 1 | 6 | 7 |
 | `impact` | 0 | 6 | 6 |
 | `expand` | 1 | 5 | 6 |

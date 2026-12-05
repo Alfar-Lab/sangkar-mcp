@@ -4,6 +4,7 @@ pub mod cursor;
 pub mod envelope;
 pub mod errors;
 pub mod global_config;
+pub mod golden_overlay;
 pub mod instructions;
 pub mod log;
 pub mod paths;

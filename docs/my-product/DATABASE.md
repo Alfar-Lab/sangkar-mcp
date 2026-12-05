@@ -106,6 +106,10 @@ erDiagram
         int is_entry
         int tested_depth "NULL = no test reachable"
         int reachable_count
+        int ca "afferent coupling, publish health pass"
+        int ce "efferent coupling, publish health pass"
+        int scc_id "component id, NULL = no component yet"
+        int in_cycle "1/0, component of two or more, or a self-loop"
     }
     not_indexed {
         int id PK
@@ -353,7 +357,12 @@ CREATE TABLE node_metrics (
     out_degree     INTEGER NOT NULL DEFAULT 0,
     is_entry       INTEGER NOT NULL DEFAULT 0,   -- 1/0, computed from shape + filename
     tested_depth   INTEGER,                      -- min hops to a test node; NULL = none
-    reachable_count INTEGER                      -- entry points only: nodes reachable
+    reachable_count INTEGER,                     -- entry points only: nodes reachable
+    -- schema v5, added by `raw/0004_graph_health`; the publish-time health pass writes all four
+    ca             INTEGER NOT NULL DEFAULT 0,   -- afferent coupling: coupling-kind rows landing here
+    ce             INTEGER NOT NULL DEFAULT 0,   -- efferent coupling: coupling-kind rows leaving here
+    scc_id         INTEGER,                      -- component id; NULL = no component yet
+    in_cycle       INTEGER NOT NULL DEFAULT 0    -- 1 = component > 1 member, or a self-loop
 );
 
 -- removed symbols, so summary(change) can report them without re-parsing the base commit
@@ -376,6 +385,17 @@ graph walk.
 `reachable_count` is a derived value (a BFS from entry points over `calls`). It lives
 here because `summary(repo)` is a cold path that must not pay for a traversal, and because a publish
 already holds the graph in memory.
+
+`ca`/`ce` (`schema_version 5`) count coupling over `calls`, `imports`, `inherits` and `implements`
+only: `contains` is containment and `tested_by` is derived, so neither is a dependency, and including
+them would make every symbol look tightly coupled to its own file. `instability` is **not** a column:
+`ce / (ca + ce)` is computed at read time, and `ca + ce = 0` reports it as *not measured* rather than
+`0.0`, which a stored float could not say. `scc_id` names the strongly-connected component a node
+belongs to and `in_cycle` is `1` for a component of more than one member or for a self-loop. The same
+publish-time pass writes all four for every node, in the publish transaction — a cycle can form or
+break anywhere, so it is never scoped to the touched files. A database migrated from v4 reads
+`ca = 0, ce = 0, scc_id = NULL, in_cycle = 0` until its next publish: the defaults are truthful, and
+they are not a measurement.
 
 #### Graph layout (schema v3; drawn edges schema v4)
 
@@ -470,6 +490,8 @@ Every index names the query it serves. No index without a caller.
 | `idx_unresolved_file` on `unresolved(file_id)` | absence assembly per query | small |
 | `idx_metrics_entry` on `node_metrics(is_entry)` | `summary(repo)` entry points | 0.05 MB |
 | `idx_metrics_tested` on `node_metrics(tested_depth)` | `test_gaps` | 0.05 MB |
+| `idx_metrics_ca` on `node_metrics(ca)` | `summary(repo)` coupling hotspots; `impact` instability of the widest dependant | 0.05 MB |
+| `idx_metrics_cycle` on `node_metrics(in_cycle)` | `summary` health cycle count, `summary --detail health` circular dependencies, the `cycle` flag on `trace`/`impact` | 0.05 MB |
 
 Total index budget: **~15 MB** — versus CRG's measured **105 MB of edge indexes alone**, which it pays
 because three of its four edge indexes repeat 100-byte absolute path strings.
@@ -674,6 +696,12 @@ neighbourhood**; recompute `reachable_count` only on full publish (it is a cold-
   a partially applied migration is re-runnable.
 - A DB from a *newer* schema is refused with a readable error, never silently downgraded (CRG's
   behaviour, and the right one — a silent downgrade corrupts).
+- The stream so far, in application order: `0000_init` (v1, the modeled tables), `raw/0001_fts` (v2,
+the FTS5 index), `raw/0002_graph_layout` (v3, layout and spatial projection), `raw/0003_graph_edges`
+(v4, drawn edges) and `raw/0004_graph_health` (v5, `ca`/`ce`/`scc_id`/`in_cycle` on `node_metrics`).
+`meta.schema_version` is the file count, so this build writes **5** and refuses a database that
+records 6 or more. `0000_init.sql` is the frozen drizzle-kit capture: a new column arrives as its own
+`raw/000N_*.sql` file, never by editing an applied one.
 
 ## 11. Deliberately absent tables
 

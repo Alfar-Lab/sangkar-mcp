@@ -45,6 +45,9 @@
 //!   so those are absent and `base_commit`/`worktree_dirty` carry the stable "no repository" answer.
 //! - **Rust-only fields** of `GraphMeta` (`schema_version`, `generation_seq`, `embed_dim`) and its
 //!   TypeScript-only `indexedAt`: the projection is the intersection of the two row types.
+//! - **Rust-only fields** of `NodeMetrics` (`ca`, `ce`, `scc_id`, `in_cycle`, and the `instability()`
+//!   derived from them): the health pass that writes coupling and components has no TypeScript
+//!   counterpart, so `metrics_text` keeps projecting the six columns both readers share.
 //!
 //! Two projections are structurally empty on the checked-in fixtures and are reported as such by
 //! the capture: `entry_points` (the TypeScript indexer never writes `node_metrics.is_entry = 1`, so
@@ -269,6 +272,8 @@ fn unresolved_text(row: &UnresolvedRef) -> String {
 }
 
 fn metrics_text(row: &NodeMetrics) -> String {
+    // The six columns the two readers share: `ca`, `ce`, `scc_id` and `in_cycle` are Rust-only, and
+    // no capture measured them (see the module's projection note).
     obj(vec![
         ("node_id", Some(n(row.node_id))),
         ("in_degree", Some(n(row.in_degree))),

@@ -17,14 +17,18 @@
 //! 4. the degrees, for the two-hop neighbourhood or for the whole table;
 //! 5. the FTS mirror delta by rowid, or a rebuild from the mirror when the delta covers more than
 //!    [`FTS_REBUILD_FRACTION`] of `node`;
-//! 6. the pending tombstones stamped with this generation, returned in qn order;
-//! 7. `generation`: the previously published row becomes `superseded`, this generation is inserted
+//! 6. the health pass — `ca`, `ce`, `scc_id` and `in_cycle` for every node, from one whole-graph walk
+//!    of the coupling subgraph ([`crate::persist::health`]);
+//! 7. the pending tombstones stamped with this generation, returned in qn order;
+//! 8. `generation`: the previously published row becomes `superseded`, this generation is inserted
 //!    `published`, then the `meta` keys the read path serves — in the same transaction as the
 //!    generation, so no reader can see a publish without the identity it describes.
 //!
 //! What this pass does **not** write: `is_entry` and `reachable_count`. Both columns exist on
 //! `node_metrics`, and neither is a write-path derivation — the source reads them from the query
-//! side, so inventing a pass here would fill them with values nothing asked for.
+//! side, so inventing a pass here would fill them with values nothing asked for. The coupling columns
+//! are the other case: `ca`, `ce`, `scc_id` and `in_cycle` are stamped by step 6 on every publish,
+//! because `instability` and the circular-dependency answer are read straight from them.
 //!
 //! Everything happens inside the caller's [`Transaction`]: this module opens, commits and rolls back
 //! nothing, so a failure anywhere discards the whole stage instead of publishing part of a graph.
@@ -40,6 +44,7 @@ use sangkar_store::schema::{
 use sangkar_store::{OptionalExtension, ToSql, Transaction, params};
 
 use crate::persist::PENDING_GENERATION;
+use crate::persist::health::{HealthReport, derive_health};
 
 /// Above this fraction of `node` rows, applying the FTS delta row by row costs more than dropping
 /// the index and rebuilding it from the mirror, which is what `DATABASE.md` §5 asks for.
@@ -49,8 +54,9 @@ pub const FTS_REBUILD_FRACTION: f64 = 0.35;
 /// degree pass stops pretending it is a neighbourhood.
 const NEIGHBOURHOOD_LIMIT: usize = 5_000;
 
-/// Bound on one `IN (...)` list, well under SQLite's variable ceiling.
-const ID_BATCH: usize = 400;
+/// Bound on one `IN (...)` list, well under SQLite's variable ceiling. The health pass reuses it as
+/// the bound on one batch of column writes.
+pub(crate) const ID_BATCH: usize = 400;
 
 /// The degree of a node is a count over its own edges, so it is one correlated subquery each. An
 /// edge is counted from both ends: `in_degree` counts the rows that land on the node, `out_degree`
@@ -291,10 +297,13 @@ pub struct GenerationResult {
     pub tombstones: Vec<String>,
     pub fts: FtsReport,
     pub metrics: MetricsReport,
+    /// Coupling degrees and cycles, derived whole-graph whatever the run's scope was.
+    pub health: HealthReport,
 }
 
-/// Seals a generation: derives `tested_by`, `tested_depth` and the degrees, applies the FTS delta,
-/// names the tombstones and records the `generation` row plus `meta.generation`.
+/// Seals a generation: derives `tested_by`, `tested_depth`, the degrees and the coupling cycles,
+/// applies the FTS delta, names the tombstones and records the `generation` row plus
+/// `meta.generation`.
 ///
 /// Called once per run, inside the same transaction as the persist calls, before the stage is
 /// sealed. The result is what the worker reports; every number in it is a count of rows this
@@ -368,6 +377,9 @@ pub fn finalize_generation(
     };
 
     let fts = sync_fts(tx)?;
+    // Not scoped by `touched` or `scope_all`: a cycle forms or breaks at the far end of an edge this
+    // run never rewrote, so the whole graph is the only honest input.
+    let health = derive_health(tx)?;
 
     // The tombstones this run created are stamped now, and the ordered list is what the answer
     // reports. The "qn came back" pruning is the unit pass's, not this one's: a symbol that
@@ -431,6 +443,8 @@ pub fn finalize_generation(
             ("tombstones", as_i64(tombstones.len()).into()),
             ("fts", fts.mode.as_str().into()),
             ("metrics", metrics.mode.as_str().into()),
+            ("cycles", health.cycles.into()),
+            ("cycleNodes", health.cycle_nodes.into()),
         ],
     );
 
@@ -440,6 +454,7 @@ pub fn finalize_generation(
         tombstones,
         fts,
         metrics,
+        health,
     })
 }
 

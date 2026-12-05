@@ -6,7 +6,7 @@
 //! golden through `CARGO_BIN_EXE_sangkar`, and compares the envelope structurally plus the cursor
 //! token byte for byte — so "the port still answers the same" stops being a review opinion.
 //!
-//! Five decisions shape the replay, and each is a fact about the data rather than a relaxation:
+//! Seven decisions shape the replay, and each is a fact about the data rather than a relaxation:
 //!
 //! - **The archive sits at the path the capture used.** `/payload/project/root`, both `db_path`s and
 //!   the `repo` field *inside the signed cursor* all embed the served tree's absolute path, and the
@@ -29,6 +29,13 @@
 //!   *this* process, and copying the captured number into the assertion would hide a wrong one.
 //!   Nothing else is normalised: key sets, key order, array order, `status`, `summary`, totals and
 //!   `next` are compared exactly.
+//! - **A change this build deliberately makes is declared, never written into the capture.**
+//!   `rust/tests/golden/amendments.json` names the pointer and the value of every such site, and the
+//!   replay applies it *after* [`byte_compare`]'s round-trip gate and *before* [`IMPRECISE`] masking:
+//!   the capture's own bytes stay the oracle, the byte assertion still runs, and a site that does not
+//!   match fails loudly instead of being overwritten. An `append` row adds a key the capture does not
+//!   carry and fails on a key it does; a `replace` row moves a recorded value and fails unless the
+//!   capture holds exactly its `from`. The counts are printed, so a run that amends nothing says so.
 //! - **The TypeScript indexer is preferred while it exists.** phase 2's promise is that the Rust
 //!   *server* serves a *TypeScript-built* graph, so the database is built with
 //!   `~/.bun/bin/bun run bin/sangkar.ts index --mode fast`. Once `bin/sangkar.ts` is gone the write
@@ -66,6 +73,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime};
 
+use sangkar_core::golden_overlay::{Amendment, amendments_from, apply};
 use serde_json::{Map, Value};
 
 /// The binary on trial: the one cargo built for the package that declares it, so the bytes compared
@@ -174,6 +182,40 @@ impl Replay {
     /// bootstrap verb prints nothing — so it does not need the captured name.
     fn cold(&self, fixture: &str) -> PathBuf {
         self.root.join(fixture).join("cold")
+    }
+
+    /// The declared amendments to this bank, read from the source tree's table.
+    ///
+    /// `SANGKAR_PARITY_GOLDEN_DIR` copies the bank so a capture can be mutated without touching the
+    /// oracle; what this build changes in that bank is the source tree's declaration, not the copy's,
+    /// so this path does not follow the override. Every declared name must be a golden this replay
+    /// reads and a fixture it stages, because an entry that amends nothing compares clean while the
+    /// capture it names keeps looking stale.
+    fn declared_amendments(&self) -> Vec<(String, Vec<Amendment>)> {
+        let path = self.repo.join("rust/tests/golden/amendments.json");
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("goldens: cannot read {}: {error}", path.display()));
+        let table = amendments_from(&text).unwrap_or_else(|error| panic!("goldens: {error}"));
+        for (file, rows) in &table {
+            let (fixture, _) = file
+                .split_once('/')
+                .expect("amendments_from checked the name");
+            assert!(
+                FIXTURES.contains(&fixture),
+                "goldens: {file} declares an amendment for a fixture this replay never stages"
+            );
+            let golden = self.goldens.join(file);
+            assert!(
+                golden.is_file(),
+                "goldens: {file} declares an amendment, but {} does not exist",
+                golden.display()
+            );
+            assert!(
+                !rows.is_empty(),
+                "goldens: {file} declares an empty amendment list, which amends nothing"
+            );
+        }
+        table
     }
 
     /// The golden files of one fixture, sorted so the report is stable across filesystems.
@@ -993,9 +1035,14 @@ fn every_golden_answers_the_same() {
         );
     }
 
+    let amendments = replay.declared_amendments();
+
     // `compared` counts every golden that was replayed and judged; `matched` the ones that agreed.
     // The floor below is about the first number: a suite that stopped replaying files must fail even
     // when everything it did replay agreed.
+    let mut appended_sites = 0_usize;
+    let mut replaced_values = 0_usize;
+    let mut amended_files = 0_usize;
     let mut compared = 0_usize;
     let mut matched = 0_usize;
     let mut skipped_goldens = 0_usize;
@@ -1124,11 +1171,45 @@ fn every_golden_answers_the_same() {
                     serde_json::from_str::<Value>(&ran.stdout),
                 ) {
                     (Ok(expected), Ok(actual)) => {
-                        compare(&expected, &actual, "", &mut found);
-                        if !byte_compare(&golden, &expected, &actual, &ran, &mut found) {
-                            structure_only.push(label.clone());
+                        let declared = amendments
+                            .iter()
+                            .find(|(file, _)| *file == label)
+                            .map_or(&[][..], |(_, rows)| rows.as_slice());
+                        let mut amended = expected.clone();
+                        // The structural walk needs the declared keys too, or it reports every one
+                        // of them as "unexpected in actual" before the byte comparison runs.
+                        let fits = match apply(&mut amended, declared) {
+                            Ok(()) => {
+                                if !declared.is_empty() {
+                                    appended_sites += declared
+                                        .iter()
+                                        .filter(|row| matches!(row, Amendment::Append { .. }))
+                                        .count();
+                                    replaced_values += declared
+                                        .iter()
+                                        .filter(|row| matches!(row, Amendment::Replace { .. }))
+                                        .count();
+                                    amended_files += 1;
+                                }
+                                true
+                            }
+                            Err(error) => {
+                                found.push(format!(
+                                    "/amendments: the declared table does not fit this capture: \
+                                     {error}"
+                                ));
+                                false
+                            }
+                        };
+                        if fits {
+                            compare(&amended, &actual, "", &mut found);
+                            if !byte_compare(
+                                &golden, &expected, &actual, declared, &ran, &mut found,
+                            ) {
+                                structure_only.push(label.clone());
+                            }
+                            cursor_bytes(&amended, &actual, &mut found);
                         }
-                        cursor_bytes(&expected, &actual, &mut found);
                     }
                     (Ok(_), Err(error)) => found.push(format!(
                         "/stdout: not JSON ({error}); the run printed {:?}",
@@ -1155,6 +1236,14 @@ fn every_golden_answers_the_same() {
         .map(|line| line.split(':').next().unwrap_or(line))
         .collect::<BTreeSet<_>>()
         .len();
+    if appended_sites == 0 && replaced_values == 0 {
+        println!("goldens: 0 amended sites; every capture is compared exactly as recorded");
+    } else {
+        println!(
+            "goldens: {appended_sites} appended site(s) and {replaced_values} replaced value(s) \
+             across {amended_files} golden file(s), declared by rust/tests/golden/amendments.json"
+        );
+    }
     println!(
         "goldens: {compared} compared ({matched} identical), {skipped_goldens} skipped in {} \
          fixture(s), {failing} file(s) with differences{}",
@@ -1218,6 +1307,7 @@ fn byte_compare(
     golden: &Golden,
     expected: &Value,
     actual: &Value,
+    amendments: &[Amendment],
     ran: &Ran,
     diffs: &mut Vec<String>,
 ) -> bool {
@@ -1227,7 +1317,17 @@ fn byte_compare(
     if round_trip.as_deref() != Some(golden.stdout.as_str()) {
         return false;
     }
+    // After the gate, never before it: the gate holds this serialiser's rendering of the *captured*
+    // document against the captured bytes, and a document amended first could never match — the byte
+    // assertion below would then be silently skipped for that golden.
     let mut masked = expected.clone();
+    if let Err(error) = apply(&mut masked, amendments) {
+        diffs.push(format!(
+            "/stdout: the declared amendment table does not fit this capture ({error}), so the bytes \
+             were not compared"
+        ));
+        return false;
+    }
     for (pointer, _) in IMPRECISE {
         if let Some(replacement) = lookup(actual, pointer) {
             replace_at(&mut masked, pointer, replacement);

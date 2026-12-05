@@ -11,6 +11,7 @@
 //! relations and twelve outbound ones, a second hop, an external node, a test node and one unbound
 //! call site, so every claim the payload makes has a row behind it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -20,12 +21,14 @@ use sangkar_core::config::load_config;
 use sangkar_core::cursor::{Cursor, CursorExpectation};
 use sangkar_core::envelope::{Envelope, Status, TestCensus, TruncationReason};
 use sangkar_core::errors::AppError;
+use sangkar_core::log::Level;
 use sangkar_domain::resolve::CANDIDATE_CAP;
 use sangkar_domain::unresolved::UNRESOLVED_BUCKETS;
-use sangkar_store::read::context::{CursorFacade, Logger, ToolContext};
+use sangkar_store::read::context::{CursorFacade, LogField, Logger, ToolContext};
 use sangkar_store::read::coverage::{IndexedFileRow, PathCoverage, UnresolvedRef};
 use sangkar_store::read::edges::{EdgeRow, NeighbourEdge};
 use sangkar_store::read::files::LanguageCensus;
+use sangkar_store::read::health::{CycleRow, HealthCensus, OrphanRow};
 use sangkar_store::read::nodes::NodeRow;
 use sangkar_store::read::reader::{
     EntryPointRow, FtsHit, GenerationRow, GraphMeta, GraphReader, HotspotRow, TestGapRow,
@@ -33,7 +36,7 @@ use sangkar_store::read::reader::{
 };
 use serde_json::Value;
 
-use sangkar_tools::trace::handler::{args_hash_of, handle};
+use sangkar_tools::trace::handler::{args_hash_of, closes_cycle, handle};
 use sangkar_tools::trace::manifest::{
     DEFAULT_BUDGET_TOKENS, DEFAULT_DEPTH, DESCRIPTION, DIRECTIONS, MAX_DEPTH, MIN_DEPTH, NAME,
     NODE_KINDS, PARAMETERS, Param, ParamDefault, ParamType, TraceArgs,
@@ -269,6 +272,12 @@ struct Fixture {
     published_at: Option<String>,
     /// Make the scope read fail, so a failed read must surface as an error rather than `not_found`.
     broken_coverage: bool,
+    /// The components the health pass measured, as `(node id, scc_id)`; every other node is outside the
+    /// coupling subgraph, which is what an unwritten `scc_id` means.
+    scc: Vec<(i64, i64)>,
+    /// Give `alpha` a call to itself, the one edge the walk refuses to serve (it seeds its visited set
+    /// with the traced node).
+    self_call: bool,
 }
 
 impl Fixture {
@@ -281,6 +290,8 @@ impl Fixture {
             unpublished: false,
             published_at: None,
             broken_coverage: false,
+            scc: Vec::new(),
+            self_call: false,
         }
     }
 
@@ -313,6 +324,16 @@ impl Fixture {
         self.broken_coverage = true;
         self
     }
+
+    fn scc(mut self, rows: &[(i64, i64)]) -> Self {
+        self.scc = rows.to_vec();
+        self
+    }
+
+    const fn self_call(mut self) -> Self {
+        self.self_call = true;
+        self
+    }
 }
 
 struct FakeReader {
@@ -325,6 +346,12 @@ struct FakeReader {
     generation: Option<String>,
     published_at: String,
     broken_coverage: bool,
+    /// The components the measured nodes sit in; an absent key is "measured, outside the coupling
+    /// subgraph" and answers `None`.
+    scc: HashMap<i64, i64>,
+    /// The id lists `scc_ids` was called with, one entry per call: what proves the components are read
+    /// once per page rather than once per item.
+    scc_reads: RefCell<Vec<Vec<i64>>>,
 }
 
 impl FakeReader {
@@ -414,6 +441,12 @@ impl FakeReader {
             edge(51, alpha.id, imported().id, "imports", "extracted", 41),
             imported(),
         ));
+        if fixture.self_call {
+            alpha_out.push(neighbour(
+                edge(52, alpha.id, alpha.id, "calls", "extracted", 3),
+                alpha.clone(),
+            ));
+        }
         outbound.insert(alpha.id, alpha_out);
 
         let unresolved = if fixture.clean {
@@ -444,6 +477,8 @@ impl FakeReader {
                 .published_at
                 .unwrap_or_else(|| INDEXED_AT.to_owned()),
             broken_coverage: fixture.broken_coverage,
+            scc: fixture.scc.iter().copied().collect(),
+            scc_reads: RefCell::new(Vec::new()),
         }
     }
 }
@@ -597,6 +632,33 @@ impl GraphReader for FakeReader {
     fn read_node_fts(&self, _match_query: &str, _limit: usize) -> Result<Vec<FtsHit>, AppError> {
         unreachable!("trace resolves a name, it does not search")
     }
+
+    fn health_census(&self) -> Result<HealthCensus, AppError> {
+        Ok(HealthCensus {
+            cycles: 0,
+            cycle_nodes: 0,
+            orphans: 0,
+            coupling_nodes: 0,
+        })
+    }
+
+    fn cycles(&self, _limit: i64) -> Result<Vec<CycleRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn orphan_candidates(&self, _limit: i64) -> Result<Vec<OrphanRow>, AppError> {
+        Ok(Vec::new())
+    }
+
+    fn scc_ids(&self, ids: &[i64]) -> Result<Vec<(i64, Option<i64>)>, AppError> {
+        self.scc_reads.borrow_mut().push(ids.to_vec());
+        // A node this fixture's health pass did not measure has no component to report; `None` is that
+        // answer, not a shared "no component" id.
+        Ok(ids
+            .iter()
+            .map(|&id| (id, self.scc.get(&id).copied()))
+            .collect())
+    }
 }
 
 fn clock() -> String {
@@ -604,10 +666,16 @@ fn clock() -> String {
 }
 
 fn context(reader: FakeReader) -> ToolContext {
+    context_shared(&Rc::new(reader))
+}
+
+/// A context over a reader the test keeps, so it can read back what the handler asked the store.
+fn context_shared(reader: &Rc<FakeReader>) -> ToolContext {
+    let reader: Rc<dyn GraphReader> = reader.clone();
     let cursor: Rc<dyn CursorFacade> =
         Rc::new(Cursor::new(KEY.as_bytes().to_vec(), None).expect("bind the test cursor key"));
     ToolContext {
-        reader: Rc::new(reader),
+        reader,
         cursor,
         // The truncation log line goes nowhere: the sink is what keeps a test's stderr readable.
         log: Logger::with_sink("trace", |_, _, _| {}),
@@ -622,6 +690,32 @@ fn context(reader: FakeReader) -> ToolContext {
 
 fn ctx() -> ToolContext {
     context(FakeReader::new(Fixture::new()))
+}
+
+thread_local! {
+    /// What `emit` had to drop on this test thread, one entry per truncation it reported.
+    static DROPPED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The sink that records a truncation's `dropped` count and ignores every other line: the handler logs
+/// it only when it hands `emit` a page `emit` had to cut.
+fn record_dropped(_level: Level, _msg: &str, fields: &[(&str, LogField)]) {
+    for (key, field) in fields {
+        if let ("dropped", LogField::Int(count)) = (*key, field) {
+            DROPPED.with(|sink| sink.borrow_mut().push(*count));
+        }
+    }
+}
+
+fn dropped() -> Vec<i64> {
+    DROPPED.with(|sink| sink.borrow().clone())
+}
+
+/// A context whose truncation log is captured, over a reader the test keeps.
+fn context_recording(reader: &Rc<FakeReader>) -> ToolContext {
+    let mut context = context_shared(reader);
+    context.log = Logger::with_sink("trace", record_dropped);
+    context
 }
 
 fn payload_of(envelope: &Envelope<Value>) -> &Value {
@@ -650,6 +744,36 @@ fn items_of(payload: &Value) -> Vec<(i64, i64)> {
 
 fn ids_of(payload: &Value) -> Vec<i64> {
     items_of(payload).into_iter().map(|(id, _)| id).collect()
+}
+
+/// Every item of a page, whichever side and group it sits in.
+fn every_item(payload: &Value) -> Vec<&Value> {
+    let mut items = Vec::new();
+    for side in ["in", "out"] {
+        for group in payload[side].as_array().expect("a group list") {
+            for item in group["items"].as_array().expect("an item list") {
+                items.push(item);
+            }
+        }
+    }
+    items
+}
+
+/// The ids of the items whose edge closes a cycle: the only spelling of the flag, since an acyclic
+/// item carries no `cycle` key at all.
+fn flagged_ids(payload: &Value) -> Vec<i64> {
+    every_item(payload)
+        .into_iter()
+        .filter(|item| item.get("cycle") == Some(&Value::Bool(true)))
+        .map(|item| item["id"].as_i64().expect("an id"))
+        .collect()
+}
+
+/// The flag's spelling everywhere on a page: `true` or absent, never `false` and never `null`.
+fn honest_flags(payload: &Value) -> bool {
+    every_item(payload)
+        .iter()
+        .all(|item| matches!(item.get("cycle"), None | Some(Value::Bool(true))))
 }
 
 fn group_edges(payload: &Value) -> Vec<String> {
@@ -2046,6 +2170,10 @@ fn polyglot() -> FakeReader {
         generation: Some("g-4b56df".to_owned()),
         published_at: "2026-11-24T04:44:41.233Z".to_owned(),
         broken_coverage: false,
+        // The capture's own database was indexed before the health pass existed: no component is
+        // measured, so no edge of this page closes a cycle and the captured bytes are the claim.
+        scc: HashMap::new(),
+        scc_reads: RefCell::new(Vec::new()),
     }
 }
 
@@ -2100,6 +2228,15 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
     assert_eq!(envelope.summary, expected["summary"]);
     assert_eq!(envelope.next_tools, vec!["expand".to_owned()]);
 
+    // A page with no cycle-closing edge is the capture, byte for byte: this database measured no
+    // component, so no item carries the key at all — not `false`, not `null`, not one byte of slack.
+    assert!(
+        every_item(payload_of(&envelope))
+            .iter()
+            .all(|item| item.get("cycle").is_none()),
+        "a page whose edges close no loop is byte-identical to `trace.page.json`"
+    );
+
     // Everything else the capture pins, except the composition root's `next_tools` and
     // `read_status.decisive`: a handler may not claim the answer is the one that should end a search.
     let mut served = serde_json::to_value(&envelope).expect("the envelope is JSON");
@@ -2131,4 +2268,235 @@ fn the_polyglot_page_golden_mints_the_same_next_token_byte_for_byte() {
         },
     );
     assert_eq!(verified.position(), Some(5));
+}
+
+// --------------------------------------------------------------------------------------------------
+// Cycles: the flag on the edges that close a loop.
+//
+// `node_metrics.scc_id`/`in_cycle` are written whole-graph at publish by the health pass, and
+// `GraphReader::scc_ids` answers them for a batch. An edge closes a loop when both of its ends sit in
+// one component — measured, both `Some` — or when it is a self-call.
+// --------------------------------------------------------------------------------------------------
+
+#[test]
+fn an_edge_that_closes_a_cycle_carries_the_flag_and_its_siblings_do_not() {
+    // `alpha` and `callee` call each other, so the health pass puts them in one component: the
+    // alpha -> callee row is the edge that closes the loop. `deep` sits behind it in a component of
+    // its own, and every other row of the page was never measured.
+    let reader = Rc::new(FakeReader::new(Fixture::new().scc(&[
+        (alpha().id, 7),
+        (callee().id, 7),
+        (deep().id, 8),
+    ])));
+    let envelope = handle(&context_shared(&reader), &TraceArgs::new("alpha"));
+    let payload = payload_of(&envelope);
+    assert!(!envelope.truncated, "the whole page is served: {payload}");
+    assert_eq!(
+        flagged_ids(payload),
+        vec![callee().id],
+        "exactly the edge that closes the loop: {payload}"
+    );
+    assert!(
+        honest_flags(payload),
+        "the flag is `true` or absent, never `false` and never `null`: {payload}"
+    );
+    // The neighbour behind the cycle and the ones outside it are served plain, in the same page.
+    let served = ids_of(payload);
+    assert!(served.contains(&deep().id), "the second hop is served");
+    assert!(
+        served.contains(&caller().id),
+        "an unmeasured caller is served"
+    );
+}
+
+#[test]
+fn a_self_call_is_a_cycle_of_one_even_with_no_measured_component() {
+    // `sangkar_domain::neighbors::walk` seeds its visited set with the traced node, so the seed is never
+    // returned as its own neighbour and a self-call cannot reach a page (the next test pins that). The
+    // rule is still the handler's, and a self-call closes a loop whether or not a health pass measured it.
+    assert!(closes_cycle(alpha().id, None, alpha().id, None));
+    assert!(closes_cycle(alpha().id, Some(3), alpha().id, None));
+
+    // Two measured ids that are equal close a loop; an unmeasured side is not "the same component", and
+    // two different components are two different loops.
+    assert!(closes_cycle(alpha().id, Some(3), callee().id, Some(3)));
+    assert!(!closes_cycle(alpha().id, Some(3), callee().id, Some(4)));
+    assert!(!closes_cycle(alpha().id, Some(3), callee().id, None));
+    assert!(!closes_cycle(alpha().id, None, callee().id, Some(3)));
+    assert!(!closes_cycle(alpha().id, None, callee().id, None));
+}
+
+#[test]
+fn a_self_call_never_reaches_a_page_because_the_walk_seeds_its_visited_set() {
+    // The walk's own contract, pinned here because it is what makes `cycle`'s self-call arm a rule the
+    // page cannot otherwise show: a neighbour that is the traced node is filtered before it is listed.
+    let reader = Rc::new(FakeReader::new(Fixture::new().self_call()));
+    let envelope = handle(&context_shared(&reader), &TraceArgs::new("alpha"));
+    let payload = payload_of(&envelope);
+    assert!(
+        !ids_of(payload).contains(&alpha().id),
+        "the seed is never its own neighbour: {payload}"
+    );
+    assert!(
+        flagged_ids(payload).is_empty(),
+        "and adds no flag: {payload}"
+    );
+}
+
+#[test]
+fn the_components_are_read_once_per_page_over_the_served_neighbours() {
+    // The page, not the walk: `scc_ids` takes the page's distinct neighbour ids plus the traced node's
+    // own, in one call. A fixture dense enough to page is the case that would show a per-item read.
+    let reader = Rc::new(FakeReader::new(
+        Fixture::new().scc(&[(alpha().id, 1), (callee().id, 1)]),
+    ));
+    let args = TraceArgs {
+        budget: Some(SMALL_BUDGET),
+        ..TraceArgs::new("alpha")
+    };
+    let envelope = handle(&context_shared(&reader), &args);
+    let payload = payload_of(&envelope);
+    assert!(envelope.truncated, "a small budget pages this fixture");
+
+    let reads = reader.scc_reads.borrow();
+    assert_eq!(
+        reads.len(),
+        1,
+        "one read per page, not one per item: {reads:?}"
+    );
+    let asked = &reads[0];
+    assert_eq!(
+        asked.first(),
+        Some(&alpha().id),
+        "the traced node's component arrives in the same read"
+    );
+    for id in ids_of(payload) {
+        assert!(
+            asked.contains(&id),
+            "every served neighbour was asked about in that one read: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn a_flagged_row_that_no_longer_fits_moves_the_page_boundary_by_exactly_one() {
+    // The same graph at the same budget; the only difference is which component the health pass
+    // measured. The row an unflagged page ends on is the row that gets flagged, and the flag's own bytes
+    // push it onto the next page: the served rows stay a contiguous prefix of the same sequence, and the
+    // minted position moves by exactly one row — never past it.
+    struct Page {
+        budget: u64,
+        plain: Vec<i64>,
+        flagged: Vec<i64>,
+        plain_next: String,
+        flagged_next: String,
+        /// Rows `emit` had to cut, per run: empty means the page was measured before it was emitted.
+        plain_dropped: Vec<i64>,
+        flagged_dropped: Vec<i64>,
+    }
+
+    let mut found: Option<Page> = None;
+    for budget in 200..=1_200_u64 {
+        let args = TraceArgs {
+            budget: Some(budget),
+            ..TraceArgs::new("alpha")
+        };
+        let plain_reader = Rc::new(FakeReader::new(Fixture::new()));
+        DROPPED.with(|sink| sink.borrow_mut().clear());
+        let plain = handle(&context_recording(&plain_reader), &args);
+        let plain_dropped = dropped();
+        let plain_page = ids_of(payload_of(&plain));
+        let Some(&boundary) = plain_page.last() else {
+            continue;
+        };
+        if plain_page.len() < 2 || boundary == alpha().id {
+            continue;
+        }
+        let Some(plain_next) = plain.next.clone() else {
+            continue;
+        };
+
+        let reader = Rc::new(FakeReader::new(
+            Fixture::new().scc(&[(alpha().id, 5), (boundary, 5)]),
+        ));
+        DROPPED.with(|sink| sink.borrow_mut().clear());
+        let flagged = handle(&context_recording(&reader), &args);
+        let flagged_dropped = dropped();
+        let flagged_page = ids_of(payload_of(&flagged));
+        let Some(flagged_next) = flagged.next.clone() else {
+            continue;
+        };
+        if flagged_page.len() + 1 != plain_page.len()
+            || flagged_page != plain_page[..plain_page.len() - 1]
+        {
+            continue;
+        }
+        found = Some(Page {
+            budget,
+            plain: plain_page,
+            flagged: flagged_page,
+            plain_next,
+            flagged_next,
+            plain_dropped,
+            flagged_dropped,
+        });
+        break;
+    }
+    let page =
+        found.expect("a budget whose page ends on the row the flag's bytes push onto the next one");
+    let Page {
+        budget,
+        plain: plain_page,
+        flagged: flagged_page,
+        plain_next,
+        flagged_next,
+        plain_dropped,
+        flagged_dropped,
+    } = page;
+
+    assert_eq!(
+        flagged_page.len() + 1,
+        plain_page.len(),
+        "exactly one row moves at budget {budget}"
+    );
+    assert_eq!(
+        flagged_page,
+        plain_page[..plain_page.len() - 1],
+        "the served rows stay a contiguous prefix, with the flagged row on the next page"
+    );
+    // The flag's bytes were charged where the page was measured, so `emit` never had to cut a row: the
+    // bytes are in the page, not discovered from it. An uncharged flag would leave this log non-empty.
+    assert_eq!(
+        plain_dropped,
+        Vec::<i64>::new(),
+        "the unflagged page at budget {budget} was sized before it was emitted"
+    );
+    assert_eq!(
+        flagged_dropped,
+        Vec::<i64>::new(),
+        "the flagged page at budget {budget} carries the flag's bytes within its own ceiling"
+    );
+
+    // The position moves with the boundary: both tokens verify against this very call, and they are one
+    // row apart because the pages are.
+    let args = TraceArgs {
+        budget: Some(budget),
+        ..TraceArgs::new("alpha")
+    };
+    let expectation = CursorExpectation {
+        generation: GENERATION.to_owned(),
+        tool: NAME.to_owned(),
+        args_hash: args_hash_of(&args),
+    };
+    let cursor = ctx().cursor;
+    assert_eq!(
+        cursor.verify(&plain_next, &expectation).position(),
+        Some(plain_page.len() as u64),
+        "the unflagged page resumes after the row it served"
+    );
+    assert_eq!(
+        cursor.verify(&flagged_next, &expectation).position(),
+        Some(flagged_page.len() as u64),
+        "the flagged page resumes one row earlier"
+    );
 }
