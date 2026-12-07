@@ -199,15 +199,15 @@ export default function MainPanelComponent({ project, symbol, previous, selectio
 
   return (
     <section data-slot="main-panel" aria-labelledby="project-graph-title" class="flex min-h-0 min-w-0 flex-col">
-      <GraphHeader state={state} symbol={symbol} previous={previous} onSelect={onSelect} onClear={onClear} generation={generation}
-        complete={complete} staleIndex={staleIndex} lockMessage={lockMessage} onDismissLock={onDismissLock}
+      <GraphHeader state={state} lockMessage={lockMessage} onDismissLock={onDismissLock}
         healthOpen={healthOpen} onHealthToggle={() => setHealthOpen(open => !open)}
         filter={filter} onFilterChange={setFilter} active={active} />
       {/* The drawer is a sibling of the canvas and shares its box, so it covers the graph and not the
           header that toggles it. It is mounted only while open; the payload and the page stay here. */}
       <div class="relative flex min-h-[clamp(16rem,56dvh,46rem)] min-w-0 flex-1 flex-col lg:min-h-0">
-        <GraphBody state={state} project={project} symbol={symbol} selectionKey={selectionKey} intent={intent}
-          onSelect={onSelect} onClear={onClear} onStale={stale} onRetry={reload} filter={filter} onActive={setActive} />
+        <GraphBody state={state} project={project} symbol={symbol} previous={previous} selectionKey={selectionKey} intent={intent}
+          onSelect={onSelect} onClear={onClear} onStale={stale} onRetry={reload} filter={filter} onActive={setActive}
+          generation={generation} complete={complete} staleIndex={staleIndex} />
         {healthOpen && <HealthDrawer open health={health} state={healthState} error={failure} orphans={orphans}
           orphansState={orphansState} query={query} onQuery={setQuery} onPage={pageOrphans} onSelect={onSelect}
           onHighlight={highlight} onClose={() => setHealthOpen(false)} />}

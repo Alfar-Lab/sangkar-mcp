@@ -186,6 +186,7 @@ test('workspace: fixed desktop panels leave the full center body for the project
   await expect(overview.getByRole('application', { name: 'Project graph canvas' })).toBeVisible();
   await expect(overview.getByLabel('Graph status')).toContainText('Coverage:');
   await expect(overview.getByRole('list', { name: 'Node types' })).toBeVisible();
+  await expect(overview.locator('[data-slot="graph-body"]').getByRole('list', { name: 'Node types' })).toBeVisible();
 
   await page.locator('button[aria-label="src/main.rs"]').click();
   await page.locator(`button[title="${MAIN_QN}"]`).click();
@@ -224,11 +225,32 @@ test('workspace: fixed desktop panels leave the full center body for the project
   expect([canvas.x, canvas.y, canvas.width, canvas.height]).toEqual([body.x, body.y, body.width, body.height]);
 });
 
+test('graph: the header is two compact rows and the legend floats on the canvas', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  await expect(overview.getByText(/^\d[\d,]* \/ \d[\d,]* nodes · \d[\d,]* \/ \d[\d,]* edges$/)).toBeVisible();
+  const header = overview.locator('header');
+  // Two toolbar rows where six stacked lines used to be, each row no taller than its controls.
+  expect((await header.boundingBox()).height).toBeLessThanOrEqual(80);
+  const rows = await header.evaluate(el => [...el.children].slice(0, 2).map(child => child.getBoundingClientRect().height));
+  expect(rows[0]).toBeLessThanOrEqual(30);
+  expect(rows[1]).toBeLessThanOrEqual(26);
+  await expect(overview.locator('[data-slot="graph-body"]').getByRole('list', { name: 'Node types' })).toBeVisible();
+
+  // The long line-style sentence is a disclosure now, opened by the toolbar's help button.
+  await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+  await overview.getByRole('button', { name: 'Line styles' }).click();
+  await expect(overview.getByText(/Solid lines are calls/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+});
+
 test('graph: project overview opens one-hop details by keyboard without hiding the overview', async ({ page, daemon }) => {
   const seen = observe(page);
   await openSangkar(page, daemon.origin, daemon.repos.a);
   const overview = page.getByRole('region', { name: 'Project graph' });
-  await expect(overview.getByText(/^[1-9]\d* nodes · [1-9]\d* edges$/)).toBeVisible();
+  await expect(overview.getByText(/^\d[\d,]* \/ \d[\d,]* nodes · \d[\d,]* \/ \d[\d,]* edges$/)).toBeVisible();
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
   await expect(canvas).toBeVisible();
   await expect(page.getByRole('heading', { name: 'helper', exact: true })).toHaveCount(0);
@@ -411,7 +433,7 @@ test('graph: stats initialise the canvas and the projection is fetched once', as
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
-  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('2 / 2 nodes · 1 / 1 edges', { exact: true })).toBeVisible();
   await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
 
@@ -503,12 +525,12 @@ test('graph: a projection whose symbols share no relation hides the isolated nod
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
 
   // Defaults hide disconnected nodes, so an edge-free projection has nothing to draw at all.
-  await expect(overview.getByText('0 nodes · 0 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('0 / 2 nodes · 0 / 0 edges', { exact: true })).toBeVisible();
   await expect(overview.getByText('No nodes match this filter. Enable disconnected nodes to see all 2.', { exact: true })).toBeVisible();
 
   // Keeping them draws both circles and says the selected relations connect none of them.
   await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
-  await expect(overview.getByText('2 nodes · 0 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('2 / 2 nodes · 0 / 0 edges', { exact: true })).toBeVisible();
   await expect(overview.getByText('The active nodes share no selected relation.', { exact: true })).toBeVisible();
   const { width, height } = await canvas.boundingBox();
   await canvas.hover({ position: { x: width - 24, y: height / 2 } });
@@ -538,7 +560,7 @@ test('graph: the wheel zooms around the pointer without refetching the projectio
   await openSangkar(page, daemon.origin, a);
   const overview = page.getByRole('region', { name: 'Project graph' });
   const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
-  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('2 / 2 nodes · 1 / 1 edges', { exact: true })).toBeVisible();
   await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
   const { width, height } = await canvas.boundingBox();
 
@@ -608,7 +630,7 @@ test('graph: a neighbours response from a different generation is ignored', asyn
   // Nodes arrive with the projection; keep the relation-free node, then wait before clicking.
   await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
   await expect.poll(() => calls.projection.length).toBeGreaterThan(0);
-  await expect(overview.getByText('1 nodes · 0 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('1 / 1 nodes · 0 / 0 edges', { exact: true })).toBeVisible();
   const { width, height } = await canvas.boundingBox();
   await canvas.click({ position: { x: width / 2, y: height / 2 } });
   await expect(overview.getByRole('alert')).toContainText('Graph changed while loading');
@@ -640,23 +662,20 @@ test('graph: every filter change re-extracts and re-lays out the subgraph', asyn
   const overview = page.getByRole('region', { name: 'Project graph' });
 
   // Defaults: All Relations with disconnected nodes hidden keeps the whole published graph.
-  await expect(overview.getByText('4 nodes · 4 edges', { exact: true })).toBeVisible();
-  await expect(overview.getByText('Showing 4 of 4 nodes · 4 of 4 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('4 / 4 nodes · 4 / 4 edges', { exact: true })).toBeVisible();
   await expect.poll(() => calls.projection.length).toBe(1);
 
   // Execution Flow keeps only the call, so the file and the import-only symbol leave the layout.
   await overview.getByRole('button', { name: 'Execution Flow', exact: true }).click();
   await expect(overview.getByRole('button', { name: 'Execution Flow', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
-  await expect(overview.getByText('Showing 2 of 4 nodes · 1 of 4 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('2 / 4 nodes · 1 / 4 edges', { exact: true })).toBeVisible();
 
   // Keeping disconnected nodes brings them back without their unselected lines.
   await overview.getByRole('checkbox', { name: 'Hide disconnected nodes' }).uncheck();
-  await expect(overview.getByText('4 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('4 / 4 nodes · 1 / 4 edges', { exact: true })).toBeVisible();
 
   await overview.getByRole('button', { name: 'All Relations', exact: true }).click();
-  await expect(overview.getByText('4 nodes · 4 edges', { exact: true })).toBeVisible();
-  await expect(overview.getByText('Showing 4 of 4 nodes · 4 of 4 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('4 / 4 nodes · 4 / 4 edges', { exact: true })).toBeVisible();
   await assertClean(seen);
 });
 
@@ -949,11 +968,12 @@ test('graph: a blast response from a different generation is discarded and the p
   await expect(overview.getByText('41', { exact: true })).toHaveCount(0);
   await expect(overview.getByText('42', { exact: true })).toHaveCount(0);
 
-  // The previous canvas state survives: the graph is not re-derived (one stats, one projection), and the
-  // selection the click made is still the page's own state.
+  // Nothing is re-derived: one stats, one projection. The error replaces the canvas, so the focus crumb
+  // that canvas carried goes with it and the retry is the only way forward.
   expect(calls.stats).toBe(1);
   expect(calls.projection).toEqual([`/webui/api/projects/${a.id}/graph/projection`]);
-  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Retry graph', exact: true })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Clear focus', exact: true })).toHaveCount(0);
   await assertClean(seen);
 });
 
@@ -1018,7 +1038,7 @@ const GRAPH_RESTING_CAPTION = 'Drag to pan, scroll to zoom. Arrow keys move; Ent
 // ask again when it landed.
 async function openHealthDrawer(page) {
   const overview = page.getByRole('region', { name: 'Project graph' });
-  await expect(overview.getByText('2 nodes · 1 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('2 / 2 nodes · 1 / 1 edges', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Health', exact: true }).click();
   const drawer = page.locator('#health-drawer');
   await expect(drawer).toBeVisible();

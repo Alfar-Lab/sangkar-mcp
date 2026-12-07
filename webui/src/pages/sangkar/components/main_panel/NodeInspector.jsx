@@ -61,7 +61,7 @@ export default function NodeInspector({ open, inspect, dependents, onSelect, onH
 
   return (
     <section data-slot="node-inspector" role="region" aria-labelledby={TITLE_ID}
-      class="absolute top-8 left-2 z-10 max-h-[calc(100%-5.5rem)] w-[min(20rem,60%)] min-w-0 overflow-y-auto rounded-lg border border-border bg-panel shadow-lg">
+      class="absolute top-12 left-2 z-10 max-h-[calc(100%-5.5rem)] w-[min(20rem,60%)] min-w-0 overflow-y-auto rounded-lg border border-border bg-panel shadow-lg">
       <div class="flex min-w-0 items-center gap-1 border-b border-border px-1 py-0.5">
         <button type="button" class={HEADER_BUTTON} aria-expanded={open} aria-controls={BODY_ID} onClick={onToggle}>
           <ChevronDown aria-hidden="true" class={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')} />

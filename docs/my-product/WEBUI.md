@@ -262,8 +262,11 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   (see [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
 - **Workspace.** On desktop (64 rem and wider), Sangkar fills the space below the dashboard header
   without page scrolling. The left and right columns each take 20% of the width; the project graph
-  fills the rest. Its header holds the filter bar, the legend and index status, and the canvas fills the body edge
-  to edge. Narrower screens stack the panels and allow page scrolling. Inside
+  fills the rest. Its header is a two-row filter toolbar (title, presets and the graph counter, then the
+  relation chips, the "Hide disconnected nodes" checkbox, the census toggle and a line-style help
+  disclosure), the canvas fills the body edge to edge, and the legend, the focus crumb and the index
+  status float on the canvas instead of taking header rows. Narrower screens stack the panels and allow
+  page scrolling. Inside
   `webui/src/pages/sangkar/components/`, panel children live in `left_panel/` (files and symbols),
   `main_panel/` (graph header and body), and `right_panel/` (workbench and one-hop detail).
 - **Tree.** `IndexTree.jsx` follows `next` as `after` automatically until it has loaded all indexed
@@ -297,10 +300,12 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   dense cluster never draws a solid blob. The fit frames the nodes actually drawn,
   so a filter that keeps one cluster fills the canvas; a manual pan or zoom is kept as it is. Only the latest
   request's answer is installed: a superseded reply is dropped, and the canvas keeps the active subgraph on
-  its published coordinates with an "Updating layout…" status until the worker answers. The header counter is the active graph ("X nodes ·
-  Y edges", with the published totals in its `title`), a muted "Showing X of T nodes · Y of E edges" line sits
-  under the filters, and the canvas discloses `nodes_truncated`/`edges_truncated` and reloads the stats on a
-  generation mismatch. A filter that keeps no node says "No nodes match this filter. Enable disconnected nodes
+  its published coordinates with an "Updating layout…" status until the worker answers. The header counter
+  pairs the active graph with the published totals ("X / T nodes · Y / E edges", comma-grouped, with the
+  published totals in its `title`), the node-type legend floats at the canvas's bottom left, the focus crumb
+  and the generation/coverage badges along its top edge, the long solid/dotted explanation sits behind the
+  toolbar's help button, and the canvas discloses `nodes_truncated`/`edges_truncated` and reloads the stats on
+  a generation mismatch. A filter that keeps no node says "No nodes match this filter. Enable disconnected nodes
   to see all N."; kept nodes with no selected relation say so instead of leaving a blank canvas.
   Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name

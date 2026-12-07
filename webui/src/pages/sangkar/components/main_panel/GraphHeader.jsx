@@ -1,60 +1,64 @@
-import { Activity, LockKeyhole } from 'lucide-preact';
-import { GRAPH_KINDS, symbolName } from '../../helper.ts';
-import GraphFilters from './GraphFilters.jsx';
+import { useEffect, useState } from 'preact/hooks';
+import { Activity, CircleHelp, LockKeyhole } from 'lucide-preact';
+import { GraphFilterChips, GraphPresets } from './GraphFilters.jsx';
 
-const COLORS = [...GRAPH_KINDS, 'other'];
 // The region `HealthDrawer.jsx` renders itself as, named here so the toggle can point at it.
 const DRAWER_ID = 'health-drawer';
-// The census toggle wears the filter chrome, and its open state the pair `.dashboard-tab` wears when
-// pressed, so it reads as one of the row it sits on.
-const HEALTH = 'dashboard-tab flex items-center gap-1.5 px-2 text-xs';
+const HELP_ID = 'graph-line-styles';
+// Every control on the toolbar wears the filter chrome at toolbar height, so the two rows stay near 70 px.
+const HEALTH = 'dashboard-tab flex h-6 min-h-6 items-center gap-1.5 px-2 text-xs';
 const HEALTH_OPEN = HEALTH + ' border-border bg-accent-soft text-accent';
+const HELP = 'dashboard-tab flex size-6 min-h-6 items-center justify-center';
+const number = value => value.toLocaleString('en-US');
 
-export default function GraphHeader({ state, symbol, previous, onSelect, onClear, generation, complete, staleIndex, lockMessage, onDismissLock,
-  healthOpen, onHealthToggle, filter, onFilterChange, active }) {
-  // The counter reads the filtered graph; until the projection is counted, the stats totals stand in.
-  const totals = { nodes: state.nodes ?? 0, edges: state.edges ?? 0 };
-  const shown = active ? { nodes: active.nodes, edges: active.edges } : totals;
+export default function GraphHeader({ state, lockMessage, onDismissLock, healthOpen, onHealthToggle, filter, onFilterChange, active }) {
+  // The counter pairs what the filter draws with the published graph it was drawn from; until the
+  // projection is counted, everything published is drawn.
+  const published = { nodes: state.nodes ?? 0, edges: state.edges ?? 0 };
+  const shown = active ? { nodes: active.nodes, edges: active.edges } : published;
+  const [helpOpen, setHelpOpen] = useState(false);
+  // The line-style note is a disclosure, so Escape is its way out, as it is for the health drawer.
+  useEffect(() => {
+    if (!helpOpen) return undefined;
+    const onKeyDown = event => {
+      if (event.key !== 'Escape') return;
+      setHelpOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [helpOpen]);
+
   return (
-    <header class="grid shrink-0 gap-2 border-b border-border bg-panel px-3 py-2">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="project-graph-title" class="text-sm font-semibold">Project graph</h2>
-        {(state.status === 'ready' || state.status === 'empty') && <p class="font-mono text-xs text-muted"
-          title={`Published graph: ${totals.nodes} nodes · ${totals.edges} edges`}>{shown.nodes} nodes · {shown.edges} edges</p>}
-      </div>
-      {state.status === 'ready' && <GraphFilters filter={filter} onChange={onFilterChange} active={active} />}
-      {/* The census toggle closes the filter row, and it is drawn whether or not there is a publish to
-          filter: an absent index is one of the answers the drawer exists to give. */}
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        {state.status === 'ready' && <ul class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted" aria-label="Node types">
-          {COLORS.map(kind => (
-            <li key={kind} class="flex items-center gap-1.5">
-              <span aria-hidden="true" class="size-2 rounded-full" style={{ backgroundColor: 'var(--color-node-' + kind + ')' }} />{kind}
-            </li>
-          ))}
-        </ul>}
-        <button type="button" class={healthOpen ? HEALTH_OPEN : HEALTH} aria-expanded={healthOpen} aria-controls={DRAWER_ID}
-          onClick={onHealthToggle}>
-          <Activity aria-hidden="true" class="size-3.5" />Health
-        </button>
-      </div>
-      {state.status === 'ready' && <p class="font-mono text-xs text-muted">Solid lines are calls; dotted lines are containment, inheritance and imports — filter them above.</p>}
-      <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2 font-mono text-xs text-muted">
-          {previous && <><button type="button" class="max-w-[40%] truncate hover:text-accent" onClick={() => onSelect(previous)}>{symbolName(previous)}</button><span aria-hidden="true">›</span></>}
-          <span class="truncate rounded bg-accent-soft px-2 py-1 text-accent">{symbol ? symbolName(symbol) : 'Project overview'}</span>
-          {symbol && <button type="button" class="dashboard-tab shrink-0 px-2 text-xs" onClick={onClear}>Clear focus</button>}
+    <header class="relative z-20 grid shrink-0 gap-1.5 border-b border-border bg-panel px-3 py-1.5">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 id="project-graph-title" class="shrink-0 text-sm font-semibold">Project graph</h2>
+          {state.status === 'ready' && <GraphPresets filter={filter} onChange={onFilterChange} />}
         </div>
-        {generation && <div class="flex min-w-0 flex-wrap gap-1 font-mono text-[11px]" role="group" aria-label="Graph status">
-          <span class="rounded border border-border bg-control px-2 py-1 text-muted wrap-anywhere">
-            Gen <span class="text-accent">{generation}</span>
-          </span>
-          {typeof complete === 'boolean' && <span class={'rounded border border-border px-2 py-1 ' + (complete ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning')}>
-            Coverage: {complete ? 'complete' : 'partial'}
-          </span>}
-          {staleIndex && <span class="rounded border border-border bg-warning-soft px-2 py-1 text-warning">Stale index</span>}
-        </div>}
+        {(state.status === 'ready' || state.status === 'empty') && <p class="ml-auto shrink-0 font-mono text-xs text-muted" aria-live="polite"
+          title={`Published graph: ${number(published.nodes)} nodes · ${number(published.edges)} edges`}>{number(shown.nodes)} / {number(published.nodes)} nodes · {number(shown.edges)} / {number(published.edges)} edges</p>}
       </div>
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div class="flex min-w-0 flex-wrap items-center">
+          {state.status === 'ready' && <GraphFilterChips filter={filter} onChange={onFilterChange} />}
+        </div>
+        {/* The census toggle sits on the filter row, and it is drawn whether or not there is a publish to
+            filter: an absent index is one of the answers the drawer exists to give. */}
+        <div class="flex shrink-0 items-center gap-1">
+          <button type="button" class={healthOpen ? HEALTH_OPEN : HEALTH} aria-expanded={healthOpen} aria-controls={DRAWER_ID}
+            onClick={onHealthToggle}>
+            <Activity aria-hidden="true" class="size-3.5" />Health
+          </button>
+          <button type="button" class={helpOpen ? HELP + ' border-border bg-accent-soft text-accent' : HELP} aria-expanded={helpOpen}
+            aria-controls={HELP_ID} aria-label="Line styles" onClick={() => setHelpOpen(open => !open)}>
+            <CircleHelp aria-hidden="true" class="size-3.5" />
+          </button>
+        </div>
+      </div>
+      {/* The note hangs off the header, not the button, so a narrow viewport cannot push it off-screen. */}
+      {helpOpen && <p id={HELP_ID} class="absolute top-full right-3 z-20 mt-1 w-60 max-w-[calc(100%-1.5rem)] rounded-lg border border-border bg-panel p-2 text-[11px] text-muted shadow-lg">
+        Solid lines are calls; dotted lines are containment, inheritance and imports. Each chip at left turns its family on or off.
+      </p>}
       {lockMessage && <div class="flex items-center gap-2 rounded-lg border border-danger bg-danger-soft p-2 text-sm text-danger" role="alert">
         <LockKeyhole aria-hidden="true" class="size-4 shrink-0" />
         <div class="min-w-0 flex-1 wrap-anywhere"><strong>Index locked</strong><p>{lockMessage}</p></div>

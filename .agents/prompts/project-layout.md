@@ -152,8 +152,8 @@ webui/src/pages/<pagename>/         one directory per page (sangkar, telemetry)
   <pagename>.jsx                    page entry; filename matches its directory
   components/                      page-specific components; Sangkar groups panel children in
                                     `left_panel/`, `main_panel/`, and `right_panel/`
-  components/main_panel/GraphFilters.jsx  the graph filter bar: relation presets, relation chips and
-                                    "Hide disconnected nodes"; the active-subgraph counter line
+  components/main_panel/GraphFilters.jsx  the graph toolbar's two control rows: relation presets (beside
+                                    the title) and relation chips with "Hide disconnected nodes"
   helper.ts                        functions used only by this page and its components; Sangkar's also
                                     exports the edge filter — `EDGE_FAMILIES`, `edgeFamily`,
                                     `GRAPH_PRESETS`, `presetId` and `subgraph()` — and `isGraphProjection`

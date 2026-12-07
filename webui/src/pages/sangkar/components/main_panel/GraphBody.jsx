@@ -4,7 +4,7 @@ import { api, projectPath } from '../../../../lib/helper.ts';
 import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
   GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
-  hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, toScreen, zoomAt,
+  hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, symbolName, toScreen, zoomAt,
 } from '../../helper.ts';
 import NodeInspector from './NodeInspector.jsx';
 
@@ -838,15 +838,16 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
         </div>
       </div>
       {(computing || projection.status === 'loading') && <p role="status" aria-live="polite"
-        class="pointer-events-none absolute bottom-8 left-2 rounded border border-border bg-panel/90 px-2 py-1 text-[11px] text-muted">
+        class="pointer-events-none absolute right-2 bottom-8 rounded border border-border bg-panel/90 px-2 py-1 text-[11px] text-muted">
         {projection.status === 'loading' ? 'Loading graph…' : 'Updating layout…'}
       </p>}
-      {notes.length > 0 && <p role="status" class="pointer-events-none absolute inset-x-0 top-0 bg-panel/90 px-2 py-1 text-xs text-muted">{notes.join(' ')}</p>}
+      {notes.length > 0 && <p role="status" class="pointer-events-none absolute inset-x-0 top-12 bg-panel/90 px-2 py-1 text-xs text-muted">{notes.join(' ')}</p>}
     </>
   );
 }
 
-export default function GraphBody({ state, project, symbol, selectionKey, intent, onSelect, onClear, onStale, onRetry, filter, onActive }) {
+export default function GraphBody({ state, project, symbol, previous, selectionKey, intent, onSelect, onClear, onStale, onRetry, filter, onActive,
+  generation, complete, staleIndex }) {
   return (
     <div data-slot="graph-body" class="relative min-h-[clamp(16rem,56dvh,46rem)] min-w-0 flex-1 bg-panel bg-[radial-gradient(var(--color-grid-dot)_1px,transparent_1px)] bg-size-[18px_18px] lg:min-h-0">
       {state.status === 'loading' && <p role="status" class="p-3 text-sm text-muted">Loading project graph…</p>}
@@ -859,6 +860,32 @@ export default function GraphBody({ state, project, symbol, selectionKey, intent
       {state.status === 'ready' && <GraphCanvas key={state.generation} project={project} generation={state.generation}
         filter={filter} selected={symbol} selectionKey={selectionKey} intent={intent} onSelect={onSelect} onClear={onClear}
         onStale={onStale} onActive={onActive} />}
+      {/* The canvas's own chrome: the focus crumb and the publish it belongs to sit at the top edge, and the
+          node-type legend floats at the bottom left above the status bar, so the header stays controls only. */}
+      {state.status === 'ready' && <div class="pointer-events-none absolute inset-x-0 top-3 z-10 flex min-w-0 flex-wrap items-center justify-between gap-2 px-2 font-mono text-[11px] text-muted">
+        <div class="flex min-w-0 items-center gap-2">
+          {previous && <><button type="button" class="pointer-events-auto max-w-[40%] truncate hover:text-accent" onClick={() => onSelect(previous)}>{symbolName(previous)}</button><span aria-hidden="true">›</span></>}
+          <span class="truncate rounded bg-accent-soft px-2 py-1 text-accent">{symbol ? symbolName(symbol) : 'Project overview'}</span>
+          {symbol && <button type="button" class="dashboard-tab pointer-events-auto h-6 min-h-6 shrink-0 px-2 text-[11px]" onClick={onClear}>Clear focus</button>}
+        </div>
+        {generation && <div class="ml-auto flex min-w-0 flex-wrap gap-1" role="group" aria-label="Graph status">
+          <span class="rounded border border-border bg-control px-2 py-1 text-muted wrap-anywhere">
+            Gen <span class="text-accent">{generation}</span>
+          </span>
+          {typeof complete === 'boolean' && <span class={'rounded border border-border px-2 py-1 ' + (complete ? 'bg-accent-soft text-accent' : 'bg-warning-soft text-warning')}>
+            Coverage: {complete ? 'complete' : 'partial'}
+          </span>}
+          {staleIndex && <span class="rounded border border-border bg-warning-soft px-2 py-1 text-warning">Stale index</span>}
+        </div>}
+      </div>}
+      {state.status === 'ready' && <ul aria-label="Node types"
+        class="pointer-events-none absolute bottom-8 left-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded-full border border-border bg-panel/80 px-2.5 py-1 text-[11px] text-muted shadow-lg backdrop-blur-sm">
+        {COLORS.map(kind => (
+          <li key={kind} class="flex items-center gap-1.5">
+            <span aria-hidden="true" class="size-2 rounded-full" style={{ backgroundColor: 'var(--color-node-' + kind + ')' }} />{kind}
+          </li>
+        ))}
+      </ul>}
     </div>
   );
 }
