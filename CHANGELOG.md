@@ -6,6 +6,8 @@
 - **The daemon as a logon task.** With no `-NoService`, the installer stops a running daemon — Windows locks the executable — then registers the `Sangkar` Task Scheduler entry (`schtasks /Create /TN Sangkar /SC ONLOGON /TR "<dest>" daemon run /F`, then `/Run`) and adds the bin directory to the user `PATH`. `schtasks /Query /TN Sangkar` and `sangkar daemon status` answer whether it is there; `-Uninstall` removes only the task the installer recorded.
 - **One checksum file for two platforms.** `SHA256SUMS` carries one line per archive, the Linux `.tar.gz` and the Windows `.zip`, and each installer compares its download against its own line by exact file name.
 - **Publish limit on Windows.** Windows will not replace `graph.db` while a reader holds it, so a publish retries the rename for a 5 000 ms budget in 200 ms steps and then fails loudly, naming the file that is still held; the previous generation keeps serving, and the sealed stage publishes once the holder is gone. Linux spends one attempt, as before.
+- **Project graph.** The toolbar fits into two compact rows, with the legend over the canvas. Node size follows the number of edges in the active filter and scales with zoom. Layout accounts for the different node sizes to reduce overlap.
+- **Linked worktrees.** CLI and MCP accept the path of a linked worktree of a registered repository and read that checkout’s own index, without registering it or starting a watcher.
 
 ## [0.11.0-beta.1] — 2026-12-07
 
