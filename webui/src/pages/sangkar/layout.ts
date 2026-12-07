@@ -47,7 +47,7 @@ const DEFAULT_MAX_ITERATIONS = 80;
 const REFERENCE_CANVAS = 900;
 // ponytail: bounded collision work preserves clusters at the expense of residual overlap on dense frames.
 // A full packing pass would be needed to enforce separation everywhere.
-const DEFAULT_OVERLAP_PADDING = 1.25;
+const DEFAULT_OVERLAP_PADDING = 1.5;
 const MAX_RELAXATION_SWEEPS = 8;
 // Upper bound on grid cells along one axis for the overlap pass. Any cell size at or above the
 // separation still finds every near pair, so a pathologically fine separation only loses precision,

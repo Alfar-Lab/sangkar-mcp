@@ -609,13 +609,13 @@ test('graph: dense node circles scale with zoom above and below fit', async ({ p
     const radii = el.nodeRadii ?? [];
     return { leaf: Math.min(...radii), hub: Math.max(...radii) };
   });
-  await expect.poll(sizes).toEqual({ leaf: 2, hub: 6 });
+  await expect.poll(sizes).toEqual({ leaf: 1, hub: 3 });
   await overview.getByRole('button', { name: 'Zoom in' }).click();
-  await expect.poll(sizes).toEqual({ leaf: expect.closeTo(3.2, 6), hub: expect.closeTo(9.6, 6) });
+  await expect.poll(sizes).toEqual({ leaf: expect.closeTo(1.6, 6), hub: expect.closeTo(4.8, 6) });
   await overview.getByRole('button', { name: 'Fit graph' }).click();
-  await expect.poll(sizes).toEqual({ leaf: 2, hub: 6 });
+  await expect.poll(sizes).toEqual({ leaf: 1, hub: 3 });
   await overview.getByRole('button', { name: 'Zoom out' }).click();
-  await expect.poll(sizes).toEqual({ leaf: expect.closeTo(1.25, 6), hub: expect.closeTo(3.75, 6) });
+  await expect.poll(sizes).toEqual({ leaf: expect.closeTo(0.625, 6), hub: expect.closeTo(1.875, 6) });
 });
 
 test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) => {

@@ -483,19 +483,19 @@ describe('graph layout degenerate input', () => {
 describe('graph layout overlap', () => {
   it('derives the minimum separation from the node footprint and the frame density', () => {
     const diameter = 2 * NODE_RADIUS * (LAYOUT_SPACE / 900);
-    const footprint = diameter * 1.25;
+    const footprint = diameter * 1.5;
     assert.equal(minimumSeparation(400), footprint);
     assert.equal(minimumSeparation(2000), footprint);
     const densityCap = (1.15 * LAYOUT_SPACE) / Math.sqrt(15_000);
-    assert.ok(diameter * 3 > densityCap, 'fixture padding must exercise the density cap');
-    assert.equal(minimumSeparation(15_000, 3), densityCap);
+    assert.ok(diameter * 5 > densityCap, 'fixture padding must exercise the density cap');
+    assert.equal(minimumSeparation(15_000, 5), densityCap);
     assert.ok(Math.abs(minimumSeparation(400, 3.6) - diameter * 3.6) < 1e-9);
     assert.equal(minimumSeparation(400, 0), footprint, 'an unusable padding keeps the default');
     assert.equal(minimumSeparation(0), 0);
   });
 
   it('clears the circles around a hub without pushing equally spaced small nodes apart', () => {
-    const nodes = [node('hub', 3000, 3000), node('near', 3190, 3000),
+    const nodes = [node('hub', 3000, 3000), node('near', 3095, 3000),
       node('small-a', 7000, 7000), node('small-b', 7250, 7000),
       node('far-a', 0, 0), node('far-b', 10000, 10000)];
     // Distinct loop relations grow the hub without adding springs or changing the seed geometry.

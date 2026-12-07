@@ -294,7 +294,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   visible whitespace instead of settling on a shared radius, a rectangular shelf, or a rim around an empty
   middle; a single
   component keeps the one global pass. After normalization, up to eight deterministic collision sweeps nudge
-  nearby nodes apart according to the sum of their drawn radii at the canvas fit zoom, with 25% padding.
+  nearby nodes apart according to the sum of their drawn radii at the canvas fit zoom, with 50% padding.
   The density cap (`1.15 * 10000 / sqrt(n)` on the root-mean-square diameter) preserves cluster shapes,
   so tightly packed clusters may still overlap. The result is translated or scaled back inside the frame.
   The fit frames the nodes actually drawn, so a filter that keeps one cluster fills the canvas. Resizing
@@ -311,10 +311,10 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. The base radius
-  at fit zoom is 2 px regardless of graph density. Zoom scales both circle radii and distances between nodes
+  at fit zoom is 1 px regardless of graph density. Zoom scales both circle radii and distances between nodes
   by the same factor. Nodes with zero or one edge keep the base radius. Above one edge, doubling the number
   of incoming and outgoing edges kept by the filter adds 40% of the base radius. Edge weights are ignored,
-  and a self-loop counts once. At 32 edges the radius caps at three times the base radius (6 px at fit).
+  and a self-loop counts once. At 32 edges the radius caps at three times the base radius (3 px at fit).
   The pointer can select the full circle, with a hit radius of at least 8 px for smaller nodes. Labels are
   claimed greedily in `degree` order (then y, x, id), so a crowded view drops low-degree names instead of
   overprinting them; the hovered node, its one-hop neighbours, the keyboard-active node and the focused node with

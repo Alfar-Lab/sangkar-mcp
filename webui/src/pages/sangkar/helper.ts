@@ -275,7 +275,7 @@ export function edgeRadiusScale(count) {
 }
 
 // Base radius in CSS pixels at fit zoom; shared by the renderer and overlap layout.
-export const NODE_RADIUS = 2;
+export const NODE_RADIUS = 1;
 
 // Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.
 // Pan and zoom only move the camera, not node coordinates.
