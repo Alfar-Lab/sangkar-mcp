@@ -1,0 +1,140 @@
+{
+  "phase": "phase_3",
+  "title": "phase_3",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "install.ps1"
+      ],
+      "id": "TASK-018",
+      "size": "M",
+      "title": "Write install.ps1: verified install, PATH, logon task, uninstall",
+      "details": {
+        "contract": "A new root-level `install.ps1`, Windows PowerShell 5.1 compatible (no `??`, no ternary, no `-Parallel`), runnable as `irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex` with no arguments, and as `pwsh -File install.ps1 -Version …`. Parameters, mirroring `install.sh` option for option: `-Version` (leading `v` stripped), `-BinDir` (default `$env:LOCALAPPDATA\\Programs\\sangkar\\bin`), `-NoService`, `-DryRun`, `-Uninstall`, `-Help`, and one documented test hook `-FromFixture <dir>` that reads the archive and `SHA256SUMS` from a local directory instead of the network (the analogue of `install.sh`'s `SANGKAR_API_URL`/`SANGKAR_DOWNLOAD_BASE`; `-FromFixture` also names the version, so no list call happens). No cmdlet shadowing is expected of the harness. Rules: (1) platform gate before any network call — a non-Windows OS or a `PROCESSOR_ARCHITECTURE` other than AMD64 is refused in one line naming what is supported (`Windows x86_64 only`); (2) the newest release comes from the releases *list* (`?per_page=1`), never `latest`, because every release so far is a prerelease; (3) download `sangkar-$version-x86_64-pc-windows-msvc.zip` and `SHA256SUMS` into a temp directory, verify with `Get-FileHash -Algorithm SHA256` against the line whose file name is exactly the archive name (the same rule as `install.sh`'s `checksum_for`), and write nothing to `$BinDir` unless it matches; (4) the archive expands to exactly `sangkar.exe` at the root — anything else is a refused install; (5) a running daemon is stopped (`& $dest daemon stop`, waiting for `daemon.pid` to disappear, up to the same budget `install.sh` uses) before the executable is replaced, because Windows locks a running binary — the analogue of the systemd takeover; (6) the logon task is registered through the `schtasks.exe` utility (`schtasks /Create /TN Sangkar /SC ONLOGON /TR \"\\\"$dest\\\" daemon run\" /F`), not the `Register-ScheduledTask` cmdlet, so the harness can shadow `schtasks.exe` on `PATH` exactly as `scripts/test-install.sh` shadows `systemctl`; the task description or a marker file records installer ownership so `-Uninstall` touches only its own task; (7) the install prints the resulting path and the `$env:Path` refresh command when `$BinDir` is not on the current `PATH`. No elevation request, no Windows Service (`sc.exe`), no registry write beyond the user `PATH` value.",
+        "goal": "A Windows user installs a verified sangkar with one command, gets it on PATH, and gets the daemon running at logon.",
+        "verify": "python3 - <<'PY'\nimport re,pathlib\ntext = pathlib.Path('install.ps1').read_text()\nassert 'param(' in text.split('\\n',3)[0] or 'param(' in text\nprint('lines', len(text.splitlines()))\nPY\n# and, on a Windows runner only:\npwsh -NoProfile -Command \"$e=$null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./install.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e.Count) { $e | Out-String | Write-Error; exit 1 } else { 'parse ok' }\"\nDone when: the file exists, is valid PowerShell according to the parser check on the CI runner, and TASK-019's harness passes against it.",
+        "steps": [
+          "Write the parameter block, the platform gate and the help text.",
+          "Implement release resolution, download and checksum verification with exact-filename matching.",
+          "Implement expand, daemon stop, copy to `$BinDir` and the PATH append.",
+          "Implement the Task Scheduler registration (`Sangkar`, logon trigger, `daemon run` action, `Managed by the Sangkar installer.` description) and its immediate start.",
+          "Implement `-DryRun` and `-Uninstall` (task, then binary, then PATH entry; settings and graphs kept).",
+          "Parse-check the file with the PowerShell parser (see verify)."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:56:37Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "scripts/test-install.ps1",
+        ".github/workflows/ci.yml"
+      ],
+      "id": "TASK-019",
+      "size": "M",
+      "title": "Add the PowerShell installer harness and wire it into CI",
+      "details": {
+        "contract": "A new `scripts/test-install.ps1` mirroring `scripts/test-install.sh` case for case, with no Pester and no external module: a temp `LOCALAPPDATA`/`USERPROFILE`, a fixture directory holding a small `sangkar-$version-x86_64-pc-windows-msvc.zip` with one `sangkar.exe` member and a two-line `SHA256SUMS` (one line for this archive, one for the Linux tarball, to prove the exact-name match), and a fake `schtasks.exe` (a `.cmd` or `.ps1` shim placed first on `PATH` that records its arguments) so the task registration is observed instead of performed. The single seam is `install.ps1 -FromFixture $fixture`; there is no cmdlet shadowing and no `iex` in the harness — every case invokes `& ./install.ps1` with `-FromFixture` and a temp `-BinDir`. Cases: successful install into a custom `-BinDir`; `-DryRun` writes nothing and names the version, archive, destination and task; platform refusal (a faked `PROCESSOR_ARCHITECTURE`) exits nonzero before any download; checksum mismatch leaves `$BinDir` untouched and exits nonzero; an archive missing `sangkar.exe` is refused; `-NoService` records no `schtasks` call; `-Uninstall` deletes only the installer-managed task, removes the binary and the `PATH` entry, and keeps the data home. It prints `n of m checks failed` and exits nonzero on any failure, exactly like the shell harness. Add two steps to the `windows` job in `ci.yml`: the `Parser::ParseFile` check for `install.ps1`, and `pwsh -NoProfile -File scripts/test-install.ps1`.",
+        "goal": "The Windows installer is tested on a Windows runner the way the Linux installer is tested with a fake release.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && python3 -c \"import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print('yaml ok')\" && grep -n 'test-install.ps1\\|ParseFile' .github/workflows/ci.yml && test -f scripts/test-install.ps1. Done when: the harness exists, `ci.yml` parses and carries both steps, and the report states that the harness itself runs only on the Windows runner.",
+        "steps": [
+          "Write the harness scaffolding: temp homes, fixture zip, fake seams, `expect`-style counters.",
+          "Add the happy-path, dry-run and platform-refusal cases.",
+          "Add the checksum-mismatch, missing-member, no-service and uninstall cases.",
+          "Add the two installer steps to the `windows` job in `ci.yml`.",
+          "Validate the YAML and report that only the runner can execute the harness."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:56:37Z",
+      "pre_request": [
+        "TASK-018"
+      ]
+    },
+    {
+      "agent": "implement",
+      "files": [
+        ".github/workflows/release.yml"
+      ],
+      "id": "TASK-020",
+      "size": "M",
+      "title": "Build and publish Windows in release.yml with one SHA256SUMS",
+      "details": {
+        "contract": "Restructure `.github/workflows/release.yml` into three jobs. `meta`: checkout, read the version from `rust/Cargo.toml`'s `[workspace.package]`, and keep the existing tag-versus-manifest gate verbatim; expose `version` as an output. `linux-x64` (`ubuntu-22.04`, unchanged env `GLIBC_FLOOR: 2.35`): everything the current job does through the strip/ELF/glibc assertion, then build the tarball and upload it as an artifact — the `SHA256SUMS` line moves out of this job. `windows-x64` (`windows-2022`, `TARGET: x86_64-pc-windows-msvc`): Node 22, the dashboard build (the same `npm --prefix webui ci` and `run build`), `cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-pc-windows-msvc`, no `strip`, then a PE assertion in PowerShell — `MZ` at offset 0, `e_lfanew` pointing at `PE\\0\\0`, machine `0x8664` — printing size and SHA256, then `Compress-Archive` of `sangkar.exe` at the archive root into `sangkar-$version-x86_64-pc-windows-msvc.zip`, uploaded as an artifact. `publish` (`ubuntu-22.04`, `needs: [meta, linux-x64, windows-x64]`, tag-only): download both artifacts, write one `SHA256SUMS` with exactly two lines ordered tarball-then-zip, list both archives in the log, and create the Release with three assets. Also rewrite the file's header comment (`:1-11`), which still says 'One tag, one target, two assets' — it now describes two targets, three assets, two runners and the one checksum file, in the same shape `TASK-016` gives `ci.yml`. Rewrite the `body:` for two platforms: one row per archive, the glibc 2.35 paragraph kept for the Linux row only, the Windows row naming Windows 10/11 x86_64 and the logon task, and both install commands (`install.sh` on Linux, `install.ps1` on Windows); the closing paragraph must stop saying macOS and Windows are not published. `workflow_dispatch` keeps building both jobs and uploading artifacts without creating a Release.",
+        "goal": "One tag builds both platforms and publishes three verified assets with a single checksum file.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && python3 -c \"import yaml,sys; d=yaml.safe_load(open('.github/workflows/release.yml')); print(sorted(d['jobs'])); print(list(d['jobs']['publish'].get('needs',[])))\" && grep -n 'windows-msvc\\|SHA256SUMS\\|x86_64-unknown-linux-gnu' .github/workflows/release.yml | head -20. Done when: the YAML parses, the jobs are `linux-x64`, `meta`, `publish`, `windows-x64`, `publish` needs both builds, and no job writes a one-line `SHA256SUMS` any more.",
+        "steps": [
+          "Add the `meta` job and move the version/tag gate into it.",
+          "Keep the Linux build and strip/ELF/glibc assertion, and change its asset step to upload the tarball only.",
+          "Add the Windows build job with the PE assertion and the zip assembly.",
+          "Add the `publish` job that assembles the two-line `SHA256SUMS` and creates the Release.",
+          "Rewrite the release body for two platforms, keeping the glibc paragraph attached to the Linux asset.",
+          "Parse-check the YAML and confirm the asset names are built from the same variables as the docs."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:06:28Z",
+      "pre_request": [
+        "TASK-018"
+      ]
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "install.sh",
+        "scripts/test-install.sh"
+      ],
+      "id": "TASK-021",
+      "size": "S",
+      "title": "Prove install.sh still verifies inside a two-platform SHA256SUMS",
+      "details": {
+        "contract": "`install.sh` keeps its Linux-only gate, its systemd unit and its refusal line, and gains three things. (1) The usage line at `install.sh:35` ('Only one platform is built: Linux x86_64 with glibc 2.35 or newer.') is false once Windows ships: rewrite it to say this script installs Linux x86_64 with glibc 2.35 or newer and that Windows uses `install.ps1`. (2) `scripts/test-install.sh` gets a case whose fixture `SHA256SUMS` holds the Linux line plus a `sangkar-<version>-x86_64-pc-windows-msvc.zip` line with a deliberately different digest, and asserts the install succeeds — this is the `checksum_for` rule (`install.sh:249-268`) that the shared file depends on. If the case exposes a bug, fix `checksum_for` rather than the fixture. (3) A second case asserts a `SHA256SUMS` with no line for the tarball still refuses. `install.sh` must still refuse non-Linux in one line, and its systemd behaviour is untouched.",
+        "goal": "The Linux installer is proven not to break when the release serves two platforms from one checksum file, and its usage text stops claiming one platform.",
+        "steps": [
+          "Add the multi-platform fixture to the harness.",
+          "Assert a successful install with the extra line present.",
+          "Assert the refusal when the tarball's own line is missing.",
+          "Fix `checksum_for` only if the new case fails, and say so.",
+          "Run the harness."
+        ],
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && sh -n install.sh && sh scripts/test-install.sh. Done when: the harness reports `0 of N checks failed` with N greater than today's count, and `install.sh` still refuses a non-Linux host with one line."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:56:37Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-022",
+      "size": "S",
+      "title": "Verify the packaging surface this machine can verify",
+      "details": {
+        "contract": "Changes no product code. Runs the packaging proof that can run on this machine and states exactly what cannot: `sh -n install.sh`, `sh scripts/test-install.sh`, the YAML parse for both workflows, existence and shape checks for the two new files (`test -f install.ps1`, `test -f scripts/test-install.ps1`, a `param(` block grep and a `schtasks` grep), and the two asset names the workflow builds. Report: the harness check count, the two asset names, the jobs in each workflow, and the list of things only a Windows runner can prove (the PE assertion, the zip assembly, `install.ps1` and its harness, the release job itself).",
+        "goal": "The packaging phase is measured before the documentation describes it.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && sh -n install.sh && sh scripts/test-install.sh && test -f install.ps1 && test -f scripts/test-install.ps1 && grep -n 'param(' install.ps1 && grep -n 'schtasks' install.ps1 && python3 -c \"import yaml; [print(f, sorted(yaml.safe_load(open(f))['jobs'])) for f in ('.github/workflows/ci.yml','.github/workflows/release.yml')]\". Done when: the harness is green, both installers exist with a parameter block, `install.ps1` registers the task through `schtasks`, both workflows parse, and progress lists the runner-only proofs verbatim.",
+        "steps": [
+          "Run the shell installer harness and capture its count.",
+          "Parse both workflow files and print their jobs and needs.",
+          "Confirm the asset names from the workflow against the documented shape.",
+          "Record in progress what only the runner can prove."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:06:28Z",
+      "pre_request": [
+        "TASK-018",
+        "TASK-019",
+        "TASK-020",
+        "TASK-021"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-07T05:06:28Z"
+}

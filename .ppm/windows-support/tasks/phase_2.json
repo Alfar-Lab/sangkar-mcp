@@ -1,0 +1,160 @@
+{
+  "phase": "phase_2",
+  "title": "phase_2",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-cli/tests/goldens.rs",
+        "rust/crates/sangkar-cli/tests/dispatch.rs",
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs"
+      ],
+      "id": "TASK-012",
+      "size": "M",
+      "title": "Gate the cli test binaries that need a POSIX shell",
+      "details": {
+        "contract": "Three cli test binaries must compile on Windows without losing their Linux guarantees. `tests/goldens.rs` becomes `#![cfg(unix)]` with a one-line module comment stating why: the fixtures pin `/payload/project/root` to `/tmp/sangkar-parity-capture/...` (`rust/tests/golden/polyglot/status.json:3`), that path is absent from the `IMPRECISE` table at `goldens.rs:121-131`, and the byte gate compares it exactly (`goldens.rs:96-98`), so no Windows run can reproduce it. `tests/dispatch.rs`: gate the permission-bit helper and the three worker-driven cases (`:640`, `:716`, `:786`, all built on the `#!/bin/sh` + `chmod 0o755` helper at `:703-711`) with `#[cfg(unix)]`; the remaining 11 cases must still run on Windows. `tests/mcp_surface.rs`: gate the `from_mode(0o755)` helper, the `/bin/sh`-driven cases and `a_signal_drains_the_session_and_exits_zero` with `#[cfg(unix)]`; every case that does not spawn a shell or signal a process keeps running on Windows. No test is deleted; each gate carries a comment naming what makes it POSIX-only.",
+        "goal": "The three largest cli test binaries compile and run on Windows for every case that is not POSIX-specific, with the golden suite explicitly Linux-only.",
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-cli && cargo check -p sangkar-cli --all-targets --target x86_64-pc-windows-gnu && cargo test -p sangkar-cli --test goldens 2>&1 | grep -i compared. Done when: the Linux suite passes, the goldens still print `60 compared (60 identical)`, and the proxy check compiles all nine test binaries.",
+        "steps": [
+          "Gate `goldens.rs` at file level with the reason in a module comment.",
+          "Gate the POSIX helpers and cases in `dispatch.rs` item by item.",
+          "Gate the POSIX helpers and cases in `mcp_surface.rs` item by item.",
+          "Run the Linux suite and the Windows proxy check for the three binaries."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:56:20Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-core/tests/settings_pidlock.rs",
+        "rust/crates/sangkar-store/tests/db_lock.rs"
+      ],
+      "id": "TASK-013",
+      "size": "M",
+      "title": "Gate only the POSIX assertions in the two lock suites",
+      "details": {
+        "contract": "Measured on 07-12-2026: `cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-msvc` fails with exactly three errors, all in `core/tests/settings_pidlock.rs` — `E0433 cannot find unix in os` at `:20` and two `E0599 no method named ino` at `:278` — and nothing else in that crate's test surface. So this task's scope is exactly those two sites plus the `/proc` assertion. `core/tests/settings_pidlock.rs` keeps the file ungated and gates only what is POSIX-specific: the `std::os::unix::fs::MetadataExt` import and the inode assertion in `a_second_ensure_does_not_rewrite_the_file` (`:268-278`), and the `/proc`-specific assertion in `the_dead_pid_the_cases_use_is_certainly_free` (`:955-961`). Everything else in that file must run on Windows — it is the suite that proves TASK-002's liveness fix. `store/tests/db_lock.rs` gets the same treatment, with one nuance: the `/proc` assertion inside `dead_pid()` itself (`:471`) is removed together with the `true` spawn, because a reaped child is proven dead by its exit rather than by a missing `/proc` entry; the `/proc`-named test case at `:339` is gated to Linux instead. The gated inode assertion must not simply vanish: add a Windows-runnable replacement that uses `sangkar_core::platform::file_identity` (TASK-009) to assert a rewrite of the same file keeps its identity, so the 'a rewrite does not replace the file' guarantee survives on both platforms. No assertion is weakened for the platform that keeps it, and no case is dropped without a `#[cfg(unix)]` that states why.",
+        "goal": "The two lock suites compile and run on Windows, proving liveness, heartbeat and contention there instead of being gated away wholesale.",
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test settings_pidlock && cargo test -p sangkar-store --test db_lock && cargo check -p sangkar-core -p sangkar-store --all-targets --target x86_64-pc-windows-gnu. Done when: both suites are green on Linux with counts no lower than today's, and the proxy check compiles both test binaries.",
+        "steps": [
+          "Gate the `MetadataExt` import and the one inode test in `settings_pidlock.rs`.",
+          "Gate the `/proc`-specific assertions to `target_os = \"linux\"`.",
+          "Do the same for `db_lock.rs`.",
+          "Run both suites on Linux and the proxy check on Windows."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:06:28Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-tools/tests/index.rs",
+        "rust/crates/sangkar-cli/src/webui/tools.rs"
+      ],
+      "id": "TASK-014",
+      "size": "S",
+      "title": "Gate the shell-driven tools test and its inline sibling",
+      "details": {
+        "contract": "`tools/tests/index.rs` becomes `#![cfg(unix)]` with a module comment naming the cause: 21 of 23 cases drive `#!/bin/sh` here-doc workers (`:140`) and `exec sleep 30` (`:1073`), which have no Windows equivalent without rewriting the fixtures. The inline test module in `cli/src/webui/tools.rs` (`index_never_registers_the_project`, worker `[\"/bin/sh\",\"-c\",\"exit 2\"]` at `:164-169`) is gated at the test with `#[cfg(unix)]`, keeping its module and its `src` code ungated. The new Windows coverage for the index tool comes from `tools/tests/{status,search,trace,summary,impact,expand}.rs`, which stay ungated.",
+        "goal": "The tools test surface compiles on Windows with the shell-driven suite gated and everything else running.",
+        "steps": [
+          "Add the file-level gate and comment to `tools/tests/index.rs`.",
+          "Gate the one inline POSIX case in `cli/src/webui/tools.rs`.",
+          "Confirm the six other tools suites are untouched.",
+          "Run the tools suite on Linux and the proxy check on Windows."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-tools && cargo test -p sangkar-cli --test webui_api && cargo check -p sangkar-tools --all-targets --target x86_64-pc-windows-gnu && cargo check -p sangkar-cli --all-targets --target x86_64-pc-windows-gnu. Done when: the Linux suites are green and both proxy checks compile."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:39:30Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "rust/crates/sangkar-index/tests/census.rs",
+        "rust/crates/sangkar-cli/src/webui/server.rs"
+      ],
+      "id": "TASK-015",
+      "size": "S",
+      "title": "Fix the .exe lookup and the port-release deadline",
+      "details": {
+        "contract": "Two assumptions that only fail on Windows are fixed rather than gated. `index/tests/census.rs` looks for a binary named `sangkar` beside the test executable (`:770-787`, called at `:964`); the lookup becomes `format!(\"sangkar{}\", std::env::consts::EXE_SUFFIX)`. `cli/src/webui/server.rs`'s test helper `assert_port_released` (`:1304-1318`) polls for `ConnectionRefused` with a 1 s deadline; Windows releases a loopback port more slowly, so the deadline becomes a named constant with a platform-split value (1 s unix, 5 s Windows) and the failure message still names the port and the elapsed time. No other assertion changes.",
+        "goal": "Two test helpers stop being Linux-shaped without losing their guarantee.",
+        "steps": [
+          "Replace the literal binary name in `census.rs` with the `EXE_SUFFIX` form.",
+          "Split the port-release deadline with a named constant and a comment stating the measurement.",
+          "Run both suites on Linux."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-index --test census && cargo test -p sangkar-cli --test webui_api && cargo check -p sangkar-index -p sangkar-cli --all-targets --target x86_64-pc-windows-gnu. Done when: both suites pass on Linux, the two tests run (not skipped) and the proxy check compiles."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:39:30Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        ".github/workflows/ci.yml"
+      ],
+      "id": "TASK-016",
+      "size": "S",
+      "title": "Add the windows job to ci.yml",
+      "details": {
+        "contract": "Add a `windows` job to `ci.yml` beside `linux`: `runs-on: windows-latest`, the same pinned toolchain step and the same `Swatinem/rust-cache` shape as the linux job, then `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` from `rust/`, plus the dashboard's own unit suite (`npm --prefix webui ci` and `npm --prefix webui test` from the checkout root) so the dashboard that the Windows release embeds is not shipped unverified — the Playwright e2e suite stays a Linux gate because it needs a browser install. The file's header comment (`:1-6`) is rewritten to state two jobs and why they differ (the POSIX-shell suites are gated; the goldens are Linux-only; the e2e suite stays Linux-only). This task adds only the Rust and dashboard steps; the installer steps (`pwsh` parse check and `scripts/test-install.ps1`) are added by TASK-019 in the same file.",
+        "goal": "A Windows runner proves build, clippy, the portable test suite and the dashboard unit tests on every push.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && python3 -c \"import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml')); print('yaml ok')\" && grep -n 'windows-latest\\|cargo test --workspace' .github/workflows/ci.yml. Done when: the YAML parses, the job names `windows-latest`, and the report states plainly that the first real proof of this job is the push that runs it.",
+        "steps": [
+          "Write the `windows` job with checkout, toolchain 1.100.0, cache, clippy, `cargo test --workspace`, and the dashboard unit suite (`npm --prefix webui ci`, `npm --prefix webui test`).",
+          "Rewrite the header comment to describe two jobs and why the e2e suite stays Linux-only.",
+          "Confirm the job has no `working-directory` mistake (the workspace is `rust/`, the npm steps are from the checkout root).",
+          "Validate the YAML locally (parse with python) and report that the job itself can only be proven by a push."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:06:28Z",
+      "pre_request": [
+        "TASK-012",
+        "TASK-013",
+        "TASK-014",
+        "TASK-015"
+      ]
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-017",
+      "size": "S",
+      "title": "Prove the portable suite and report what cannot be proven here",
+      "details": {
+        "contract": "This task changes no product code. It runs the phase's proof on this machine and reports what it could not prove. Required: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p sangkar-cli --test goldens` (must print `60 compared (60 identical)`), and `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`. Report the exact counts, every gated file with the reason it carries, and any check that could not run here.",
+        "goal": "The phase's claims are measured, not assumed, before phase 3 builds on them.",
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo test -p sangkar-cli --test goldens 2>&1 | grep -i compared && cargo check --workspace --all-targets --target x86_64-pc-windows-gnu. Done when: every command is green on this machine, the goldens print 60 identical, and progress records the counts and the list of gated files.",
+        "steps": [
+          "Run the fmt, clippy, test and goldens commands and capture their counts.",
+          "Run the Windows proxy check for the whole workspace.",
+          "Record in progress: the test total, the golden total, and each gated file.",
+          "Report every failure verbatim rather than summarising it away."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:41:47Z",
+      "pre_request": [
+        "TASK-012",
+        "TASK-013",
+        "TASK-014",
+        "TASK-015",
+        "TASK-016"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-07T05:06:28Z"
+}

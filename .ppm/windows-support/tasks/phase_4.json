@@ -1,0 +1,141 @@
+{
+  "phase": "phase_4",
+  "title": "phase_4",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "README.md",
+        "CHANGELOG.md"
+      ],
+      "id": "TASK-023",
+      "size": "M",
+      "title": "State two platforms in README and add the 0.12.0-beta.1 changelog entry",
+      "details": {
+        "contract": "`README.md` keeps its fixed shape — `## sangkar-mcp`, `## Installation & Requirements` (with its `###` subsections), `## Usage` (`### MCP & Skill`, `### CLI`), `## License`, in that order and nothing else. Edits are specific: `### Requirements` states two platforms (Linux x64 with glibc 2.35 or newer; Windows 10/11 x86_64) and the paragraph at `:34-36` stops claiming Windows has no native build, leaving macOS as the only platform on the legacy release. The second stale paragraph at `:82-84` ('**macOS and Windows** install `sangkar-mcp@0.6.0-beta.1` … kept because those platforms have no native one') is rewritten to macOS only. `### Install` gains a Windows block (`irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex`, what it downloads and verifies, `%LOCALAPPDATA%\\Programs\\sangkar\\bin`, the `Sangkar` logon task, `schtasks /Query /TN Sangkar` and `sangkar daemon status` as the two proofs, and a flag table mirroring `install.sh`'s), keeps the Linux block untouched, and states that `install.sh` still refuses non-Linux in one line. The section that carries the data locations adds `%LOCALAPPDATA%\\sangkar` for machine state (and says it is a different root from the program directory) while `<repo>/.sangkar` stays unchanged; the `SANGKAR_HOME` row in the environment table gains its Windows meaning. `### From a checkout` gains the Windows build command. The version sentence names `0.12.0-beta.1`. `CHANGELOG.md` gets a new top entry `## [0.12.0-beta.1] — <today>` with a reference link to `v0.12.0-beta.1` and bullets a user notices: Windows build and installer, the daemon's logon task, the two-platform checksum file, and the publish limit on Windows. Do not invent a test count or a byte size in prose; if a number is stated, it must be one this session measured.",
+        "goal": "The README and changelog describe two platforms and name an installable version, without breaking the fixed section shape.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && grep -n '^## \\|^### ' README.md && grep -n '0\\.1[0-9]\\.[0-9]' README.md && grep -n 'install.ps1\\|LOCALAPPDATA\\|Sangkar' README.md | head. Done when: the headings are exactly `## sangkar-mcp`, `## Installation & Requirements`, `### Requirements`, `### Install`, `### From a checkout`, `### First index`, `## Usage`, `### MCP & Skill`, `### CLI`, `## License` (or the file's existing set, unchanged in order), no sentence claims Windows has no native build, and both installers are documented.",
+        "steps": [
+          "Rewrite `### Requirements` for two platforms and demote the macOS-only legacy paragraph.",
+          "Add the Windows install block, its flag table and the pointer to `install.ps1`.",
+          "Add the Windows machine-home path and the Windows checkout build command.",
+          "Write the changelog entry and its link.",
+          "Check the section order and that every version string names `0.12.0-beta.1` or an older installable release."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:56:57Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "AGENTS.md",
+        ".agents/prompts/run-build.md",
+        ".agents/prompts/project-layout.md",
+        ".agents/prompts/test-map.md",
+        ".agents/prompts/gaps-n-future-works.md"
+      ],
+      "id": "TASK-024",
+      "size": "M",
+      "title": "Update AGENTS.md and the four routed prompt files",
+      "details": {
+        "contract": "`AGENTS.md` line 17 ('One target exists: Linux x86_64 with glibc 2.35 or newer, and `install.sh` refuses every other one in a single line') becomes a two-target sentence: a Linux tarball and a Windows zip, `install.sh` refusing non-Linux in one line, `install.ps1` refusing non-Windows the same way. `.agents/prompts/run-build.md`: the release row gains the Windows build command and `install.ps1`; the 'attaches exactly two assets' line becomes three (tarball, zip, `SHA256SUMS`); the assertion row names the ELF/glibc check for Linux and the PE check for Windows; the golden row states that the goldens are a Linux-only gate and which suites are POSIX-gated. `.agents/prompts/project-layout.md`: line 10's asset name and line 137's `install.sh` row gain `install.ps1` and `scripts/test-install.ps1`, **and the per-module tree block at `:22-38` gains a `rust/crates/sangkar-core/src/platform.rs` line (liveness and file identity, the one crate that may carry `windows-sys`) and rewords the existing `paths.rs` line to cover the filesystem-path helpers (`strip_verbatim`, `same_path`, `strip_repo_prefix`) beside the string helpers it already documents** — `rules.md` requires that tree to move with the module it describes. `.agents/prompts/test-map.md`: the installer row covers both installers and both harnesses, and a row is added for 'changed a Windows-specific code path' → the portable suites plus the `windows` CI job. `.agents/prompts/gaps-n-future-works.md`: §'No second platform exists' is rewritten to what is now true — Windows ships, macOS/arm64/32-bit/musl still do not, the Playwright e2e suite is a Linux gate, `MAX_PATH` is the known Windows limitation, and a publish cannot land while a SQLite reader holds `graph.db` (the retry budget and its limit). Every number or count written must be one this session measured; otherwise state the command instead of a number.",
+        "goal": "The agent-facing instructions describe two platforms, the new module and the new gates, so the next contributor is not told to preserve a single-target story.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && grep -rn 'One target exists\\|exactly two assets\\|No second platform exists' AGENTS.md .agents/prompts/ ; test $? -eq 1 && grep -n 'platform.rs' .agents/prompts/project-layout.md && grep -n 'strip_verbatim\\|same_path' .agents/prompts/project-layout.md. Done when: the first grep finds nothing (exit 1, no stale claim), and `project-layout.md` carries both the new `platform.rs` module line and the reworded `paths.rs` line.",
+        "steps": [
+          "Rewrite the target sentence in `AGENTS.md`.",
+          "Update `run-build.md`'s release rows, asset count and gate description.",
+          "Update `project-layout.md`'s release and installer rows **and its module tree (`:22-38`): add the `rust/crates/sangkar-core/src/platform.rs` line and reword the existing `paths.rs` line** for the filesystem-path helpers.",
+          "Update `test-map.md`'s installer row and add the Windows row.",
+          "Rewrite `gaps-n-future-works.md` §second platform as current fact plus the remaining gaps (macOS/arm64/32-bit/musl absent, e2e a Linux gate, `MAX_PATH`, the publish-under-reader limit)."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:06:42Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "docs/maintainers.md",
+        "docs/my-product/TECH-SPEC.md",
+        "docs/my-product/RUST-MIGRATION.md"
+      ],
+      "id": "TASK-025",
+      "size": "M",
+      "title": "Update the maintainer record and the product design record",
+      "details": {
+        "contract": "`docs/maintainers.md` §Distribution: three assets with their exact names, one `SHA256SUMS` with two lines, the two build jobs and their runners, the Linux glibc floor kept as a Linux-only promise, the Windows PE assertion, and the `publish` job's `needs`. §The installer: two installers side by side — `install.sh` (systemd user unit, `loginctl` lingering, Linux-only gate) and `install.ps1` (Task Scheduler at logon, `%LOCALAPPDATA%` paths, Windows-only gate) — and the honest statement that the goldens are a Linux gate and which suites are POSIX-gated. §The checks: update the command list with the Windows proxy check and the PowerShell parse/harness steps, and re-measure any count in prose rather than copying an older number. `docs/my-product/TECH-SPEC.md` §15: replace 'Linux x86_64 with glibc 2.35 or newer is the whole platform list' and the 'Adding a platform is deferred work' list with the platform table as built (two targets, two asset shapes, two installers, the logon task, `%LOCALAPPDATA%`), and restate the two former blockers as resolved with the mechanism that resolved them (`platform::process_alive`, the stop request, the creation flags, the publish retry). `docs/my-product/RUST-MIGRATION.md`: the header sentence and the 'One platform at first' item get a short amendment recording that Windows was added after the cutover, with the same mechanism names; do not rewrite the migration history.",
+        "goal": "The maintainer record and the product design record state the shipped Windows target and how it is built, verified and installed.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && grep -n 'windows-msvc\\|install.ps1\\|LOCALAPPDATA\\|Task Scheduler' docs/maintainers.md docs/my-product/TECH-SPEC.md | head -20 && grep -n 'whole platform list\\|deferred work, not a table entry' docs/my-product/TECH-SPEC.md || echo 'no stale claim'. Done when: the first grep shows the Windows target and installer in both documents and the second prints nothing.",
+        "steps": [
+          "Rewrite §Distribution and §The installer in `docs/maintainers.md`.",
+          "Update §The checks with the Windows commands and measured counts.",
+          "Replace TECH-SPEC §15's platform list and deferred-work list with the implemented design.",
+          "Amend the two migration-record sentences that say one platform.",
+          "Re-read every edited paragraph for a claim the code does not support."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T04:41:51Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        ".agents/skills/build-n-deploy/SKILL.md",
+        "agent/README.md",
+        "agent/install.sh",
+        "agent/SKILL.md"
+      ],
+      "id": "TASK-026",
+      "size": "M",
+      "title": "Update the release skill and the agent bundle",
+      "details": {
+        "contract": "`.agents/skills/build-n-deploy/SKILL.md` is the release procedure, and every step it describes must match the workflow phase 3 built. Update: the compatibility line (add PowerShell for the Windows installer check, drop 'strip, objdump' as the only tool set); step 5's preflight (add the Windows proxy check, `pwsh` parse check, `scripts/test-install.ps1`, and re-measure the test/golden counts instead of copying `978`/`57`); step 4's README table row for Windows, including the line at `:141` that says the `sangkar-mcp@0.6.0-beta.1` pointer is what 'macOS and Windows install' - after this release it is macOS only; step 8 (three jobs, three assets, the PE assertion, the `publish` job's `needs`, the Windows job's Node/dashboard steps); step 9's outside verification (verify both lines of `SHA256SUMS`, `sha256sum -c` for the tarball, `Get-FileHash` for the zip, and `install.ps1` into a scratch directory on a Windows host); step 10's never list (a tag that names a version whose zip the Release does not carry). `agent/README.md`, `agent/install.sh` and `agent/SKILL.md` carry the single-platform claim in three places - the sentence 'That binary is Linux x64 with glibc 2.35 or newer only; macOS and Windows stay on the last TypeScript build' in the first two, and 'Requires Linux x64 in the first Rust release' in `agent/SKILL.md:5` - all three are replaced by the two-platform statement, and `agent/install.sh`'s behaviour is unchanged.",
+        "goal": "The release skill and the agent bundle tell the two-platform truth, so cutting the next release installs and verifies both targets.",
+        "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && grep -n 'windows-msvc\\|install.ps1\\|SHA256SUMS' .agents/skills/build-n-deploy/SKILL.md | head -20 && { if grep -rn 'stay on the last TypeScript\\|Requires Linux x64' agent/; then echo 'stale single-platform claim' >&2; exit 1; else echo 'agent bundle ok'; fi; } && { if grep -n 'macOS and Windows install' .agents/skills/build-n-deploy/SKILL.md; then echo 'skill still points Windows at the legacy release' >&2; exit 1; else echo 'skill ok'; fi; }. Done when: the skill names both assets and both installers in its steps, the agent bundle carries no single-platform claim, and the skill's legacy-release pointer names macOS only.",
+        "steps": [
+          "Update the skill's compatibility line and preflight command block.",
+          "Rewrite the release steps for three jobs and three assets, including the PE assertion and the shared `SHA256SUMS`.",
+          "Update the outside-verification step for both platforms.",
+          "Replace the single-platform sentence in `agent/README.md` and `agent/install.sh`.",
+          "Re-read the skill for a claim the workflow does not implement."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:07:45Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-027",
+      "size": "S",
+      "title": "Closing verification and the list of runner-only proofs",
+      "details": {
+        "contract": "Changes nothing. Runs the whole preflight the release procedure requires, on this machine, and reports each result verbatim with counts. Required: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo test -p sangkar-cli --test goldens` (must print 60 identical); `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`; `sh -n install.sh`; `sh scripts/test-install.sh`; `npm --prefix webui test`; `npm --prefix webui run build`; and a PyYAML parse of both workflow files. Then the documentation criterion as its own statement that can fail - `if grep -rn 'Only one platform is built\\|exactly two assets\\|macOS and Windows have no native build\\|One target exists\\|stay on the last TypeScript\\|Requires Linux x64\\|one target, two assets\\|are not published: this Release is the only platform' README.md AGENTS.md install.sh scripts docs .agents agent .github/workflows; then echo 'stale single-platform claim' >&2; exit 1; fi` - never joined to the Rust preflight with `||`, because a `||` binds to the whole `&&` chain and would swallow a red clippy or test run. The pattern set matters: `stay on the last TypeScript` matches the line-wrapped sentence in agent/README.md and agent/install.sh, `Requires Linux x64` matches agent/SKILL.md, and the last two alternatives match the release workflow's header comment and closing paragraph. Finally list, explicitly, what this machine cannot prove: the `windows` CI job, the PE assertion and zip assembly, `install.ps1` and its harness, the publish-under-reader behaviour (only observable on Windows), the Task Scheduler entry actually starting the daemon, the `publish` job, and the `workflow_dispatch` rehearsal - each with the exact command that proves it on GitHub or on a Windows host. Do not claim a Windows result that was not observed.",
+        "goal": "The plan's Done-when criteria are measured, and every unproven item is named rather than implied.",
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo test -p sangkar-cli --test goldens 2>&1 | grep -i compared && cargo check --workspace --all-targets --target x86_64-pc-windows-gnu && cd .. && sh -n install.sh && sh scripts/test-install.sh && npm --prefix webui test && npm --prefix webui run build && python3 -c \"import yaml; [yaml.safe_load(open(f)) for f in ('.github/workflows/ci.yml','.github/workflows/release.yml')]; print('yaml ok')\" && { if grep -rn 'Only one platform is built\\|exactly two assets\\|macOS and Windows have no native build\\|One target exists\\|stay on the last TypeScript\\|Requires Linux x64\\|one target, two assets\\|are not published: this Release is the only platform' README.md AGENTS.md install.sh scripts docs .agents agent .github/workflows; then echo 'stale single-platform claim' >&2; exit 1; else echo 'no stale claim'; fi; }. Done when: every command is green, the grep group exits 0 only when it finds nothing, and progress names the seven runner-only proofs with their commands.",
+        "steps": [
+          "Run the Rust preflight and capture the counts.",
+          "Run the shell installer harness, the dashboard suite and the dashboard build.",
+          "Run the Windows proxy check and both YAML parses.",
+          "Run the documentation grep as its own failing statement.",
+          "Record in progress: results, counts, and the runner-only proofs with their commands."
+        ]
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-07T05:07:10Z",
+      "pre_request": [
+        "TASK-023",
+        "TASK-024",
+        "TASK-025",
+        "TASK-026"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-07T05:07:45Z"
+}
