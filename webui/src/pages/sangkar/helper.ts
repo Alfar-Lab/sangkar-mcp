@@ -274,19 +274,8 @@ export function edgeRadiusScale(count) {
   return 1 + 2 * Math.min(1, Math.log2(Math.max(1, count)) / 5);
 }
 
-// Base circle radius at low density; also the layout's spacing reference.
-export const NODE_RADIUS = 2.5;
-const NODE_RADIUS_MIN = 1;
-const NODE_RADIUS_FULL_COUNT = 400;
-const NODE_RADIUS_DENSE_COUNT = 1000;
-
-// Screen-pixel base radius at fit zoom: smaller for dense graphs to preserve whitespace.
-export function nodeRadius(nodeCount) {
-  const count = Number.isFinite(nodeCount) ? nodeCount : 0;
-  const spread = NODE_RADIUS_DENSE_COUNT - NODE_RADIUS_FULL_COUNT;
-  const density = Math.min(1, Math.max(0, (count - NODE_RADIUS_FULL_COUNT) / spread));
-  return NODE_RADIUS - (NODE_RADIUS - NODE_RADIUS_MIN) * density;
-}
+// Base radius in CSS pixels at fit zoom; shared by the renderer and overlap layout.
+export const NODE_RADIUS = 2;
 
 // Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.
 // Pan and zoom only move the camera, not node coordinates.

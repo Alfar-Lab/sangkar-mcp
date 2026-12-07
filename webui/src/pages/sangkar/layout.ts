@@ -17,7 +17,7 @@
 // filled — and a bounded collision pass with per-node radii stabilises the worst overlaps:
 // the clusters the simulation found survive instead of spreading into a uniform grid.
 
-import { FIT_PAD, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, nodeRadius } from './helper.ts';
+import { FIT_PAD, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera } from './helper.ts';
 
 export const LAYOUT_SPACE = 10_000;
 
@@ -738,7 +738,6 @@ function relaxOverlaps(pos, nodes, edges, index, viewport, padding) {
     maxRadius = Math.max(maxRadius, radius);
   }
   const rms = Math.sqrt(totalArea / size);
-  const base = nodeRadius(size);
   const colOf = new Int32Array(size);
   const rowOf = new Int32Array(size);
   const cellOf = new Int32Array(size);
@@ -751,7 +750,7 @@ function relaxOverlaps(pos, nodes, edges, index, viewport, padding) {
       ? fitCamera(bounds, viewport.width, viewport.height).zoom
       : REFERENCE_CANVAS / LAYOUT_SPACE;
     // Cap the RMS diameter without flattening the hub-to-leaf size ratios.
-    const scale = minimumSeparation(size, padding, (base * rms) / zoom) / (2 * rms);
+    const scale = minimumSeparation(size, padding, (NODE_RADIUS * rms) / zoom) / (2 * rms);
     // Adjacent cells must cover even the largest possible pair.
     const cell = Math.max(2 * maxRadius * scale, span / GRID_SIDE);
     const cols = Math.floor((maxX - minX) / cell) + 1;

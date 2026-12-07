@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { api, projectPath } from '../../../../lib/helper.ts';
 import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
-  GRAPH_KINDS, GRAPH_MAX_ZOOM, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
+  GRAPH_KINDS, GRAPH_MAX_ZOOM, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol,
   hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, symbolName, toScreen, zoomAt,
 } from '../../helper.ts';
 import NodeInspector from './NodeInspector.jsx';
@@ -275,7 +275,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
   const view = camera ?? fit ?? NO_VIEW;
   const { zoom, cx, cy } = view;
-  const baseRadius = nodeRadius(nodes.length) * (fit ? zoom / fit.zoom : 1);
+  const baseRadius = NODE_RADIUS * (fit ? zoom / fit.zoom : 1);
   const counts = useMemo(() => edgeCounts(rendered.edges), [rendered.edges]);
   const radiusFor = useCallback(node => baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0), [baseRadius, counts]);
   const hitRadiusFor = node => Math.max(HIT_RADIUS, radiusFor(node));

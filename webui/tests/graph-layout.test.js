@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LAYOUT_SPACE, computeLayout, minimumSeparation, pullOf } from '../src/pages/sangkar/layout.ts';
-import { edgeRadiusScale, fitCamera, nodeRadius } from '../src/pages/sangkar/helper.ts';
+import { NODE_RADIUS, edgeRadiusScale, fitCamera } from '../src/pages/sangkar/helper.ts';
 
 const node = (id, x, y) => ({ id, kind: 'function', qn: `src/main.ts::${id}`, path: 'src/main.ts', x, y });
 const edge = (source, target, kind = 'calls', weight = 1) => ({ source, target, kind, weight });
@@ -482,27 +482,26 @@ describe('graph layout degenerate input', () => {
 
 describe('graph layout overlap', () => {
   it('derives the minimum separation from the node footprint and the frame density', () => {
-    const diameter = 2 * nodeRadius(400) * (LAYOUT_SPACE / 900);
+    const diameter = 2 * NODE_RADIUS * (LAYOUT_SPACE / 900);
     const footprint = diameter * 1.25;
     assert.equal(minimumSeparation(400), footprint);
     assert.equal(minimumSeparation(2000), footprint);
     const densityCap = (1.15 * LAYOUT_SPACE) / Math.sqrt(15_000);
-    assert.ok(diameter * 2 > densityCap, 'fixture padding must exercise the density cap');
-    assert.equal(minimumSeparation(15_000, 2), densityCap);
+    assert.ok(diameter * 3 > densityCap, 'fixture padding must exercise the density cap');
+    assert.equal(minimumSeparation(15_000, 3), densityCap);
     assert.ok(Math.abs(minimumSeparation(400, 3.6) - diameter * 3.6) < 1e-9);
     assert.equal(minimumSeparation(400, 0), footprint, 'an unusable padding keeps the default');
     assert.equal(minimumSeparation(0), 0);
   });
 
   it('clears the circles around a hub without pushing equally spaced small nodes apart', () => {
-    const nodes = [node('hub', 3000, 3000), node('near', 3200, 3000),
+    const nodes = [node('hub', 3000, 3000), node('near', 3190, 3000),
       node('small-a', 7000, 7000), node('small-b', 7250, 7000),
       node('far-a', 0, 0), node('far-b', 10000, 10000)];
     // Distinct loop relations grow the hub without adding springs or changing the seed geometry.
     const edges = Array.from({ length: 32 }, () => edge('hub', 'hub'));
     const viewport = { width: 860, height: 448 };
-    const base = nodeRadius(nodes.length);
-    const radiusSum = base * (edgeRadiusScale(edges.length) + 1);
+    const radiusSum = NODE_RADIUS * (edgeRadiusScale(edges.length) + 1);
     const before = computeLayout(nodes, edges, { viewport, preventOverlap: false });
     const after = computeLayout(nodes, edges, { viewport });
     const screenDistance = result => distance(result, 0, 1) * fitCamera(result.bounds, viewport.width, viewport.height).zoom;
