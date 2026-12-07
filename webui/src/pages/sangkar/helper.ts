@@ -275,8 +275,8 @@ export function edgeRadiusScale(count) {
 }
 
 // Base circle radius at low density; also the layout's spacing reference.
-export const NODE_RADIUS = 4;
-const NODE_RADIUS_MIN = 2;
+export const NODE_RADIUS = 2.5;
+const NODE_RADIUS_MIN = 1;
 const NODE_RADIUS_FULL_COUNT = 400;
 const NODE_RADIUS_DENSE_COUNT = 1000;
 

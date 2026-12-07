@@ -4,16 +4,16 @@ import { NODE_RADIUS, edgeCounts, edgeRadiusScale, nodeRadius, subgraph } from '
 
 describe('graph node radius', () => {
   it('draws the full circle up to 400 nodes and the small one from 1 000', () => {
-    assert.equal(NODE_RADIUS, 4);
-    assert.equal(nodeRadius(400), 4);
-    assert.equal(nodeRadius(1000), 2);
-    assert.equal(nodeRadius(2000), 2);
-    assert.equal(nodeRadius(0), 4);
-    assert.equal(nodeRadius(15_000), 2);
+    assert.equal(NODE_RADIUS, 2.5);
+    assert.equal(nodeRadius(400), 2.5);
+    assert.equal(nodeRadius(1000), 1);
+    assert.equal(nodeRadius(2000), 1);
+    assert.equal(nodeRadius(0), 2.5);
+    assert.equal(nodeRadius(15_000), 1);
   });
 
   it('keeps leaves at base size and makes hubs visibly larger even at high density', () => {
-    for (const [size, base] of [[400, 4], [1000, 2]]) {
+    for (const [size, base] of [[400, 2.5], [1000, 1]]) {
       const [isolated, leaf, small, medium, hub, capped, extreme] = [0, 1, 4, 8, 16, 32, 35_000]
         .map(count => nodeRadius(size) * edgeRadiusScale(count));
       assert.equal(isolated, base);
@@ -29,7 +29,7 @@ describe('graph node radius', () => {
   it('shrinks smoothly between the two densities', () => {
     // 700 nodes is half way through the 400..1 000 ramp, so the circle is half way down.
     const mid = nodeRadius(700);
-    assert.equal(mid, 3);
+    assert.equal(mid, 1.75);
     assert.ok(nodeRadius(550) > mid);
     assert.ok(nodeRadius(850) < mid);
   });
