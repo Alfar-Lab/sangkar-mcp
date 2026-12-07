@@ -738,7 +738,7 @@ function relaxOverlaps(pos, nodes, edges, index, viewport, padding) {
     maxRadius = Math.max(maxRadius, radius);
   }
   const rms = Math.sqrt(totalArea / size);
-  const base = nodeRadius(size, 1, 1);
+  const base = nodeRadius(size);
   const colOf = new Int32Array(size);
   const rowOf = new Int32Array(size);
   const cellOf = new Int32Array(size);

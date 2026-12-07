@@ -276,9 +276,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
   const view = camera ?? fit ?? NO_VIEW;
   const { zoom, cx, cy } = view;
-  // Circles shrink with the number of nodes drawn and grow back as the camera zooms past the fit, so a
-  // dense frame keeps its edges and the whitespace between clusters visible.
-  const baseRadius = nodeRadius(nodes.length, view.zoom, fit?.zoom ?? view.zoom);
+  const baseRadius = nodeRadius(nodes.length);
   const counts = useMemo(() => edgeCounts(rendered.edges), [rendered.edges]);
   const radiusFor = useCallback(node => baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0), [baseRadius, counts]);
   const hitRadiusFor = node => Math.max(HIT_RADIUS, radiusFor(node));

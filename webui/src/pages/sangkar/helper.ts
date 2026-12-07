@@ -274,33 +274,18 @@ export function edgeRadiusScale(count) {
   return 1 + 2 * Math.min(1, Math.log2(Math.max(1, count)) / 5);
 }
 
-// Base circle radius at fit zoom and low density; also the layout's spacing reference.
+// Base circle radius at low density; also the layout's spacing reference.
 export const NODE_RADIUS = 4;
 const NODE_RADIUS_MIN = 2;
 const NODE_RADIUS_FULL_COUNT = 400;
 const NODE_RADIUS_DENSE_COUNT = 1000;
-// Full size comes back at this multiple of the fit zoom.
-const NODE_RADIUS_FULL_ZOOM_RATIO = 4;
-const LOG_ZOOM_RATIO = Math.log(NODE_RADIUS_FULL_ZOOM_RATIO);
 
-/**
- * Circle radius in screen px for a graph of `nodeCount` at `zoom` against the `fitZoom` the camera
- * framed it with. Density shrinks the circle because a far-zoomed thousand-node graph turns its edges
- * and the whitespace between them into one solid mass at 4 px each; zooming in past the fit restores
- * the full circle, so a focused neighbourhood still reads as nodes. Pure and total: every input,
- * including 0 and NaN, returns a finite radius in `NODE_RADIUS_MIN..NODE_RADIUS`.
- */
-export function nodeRadius(nodeCount, zoom, fitZoom) {
+// Screen-pixel radius: smaller for dense graphs, fixed across camera zoom levels.
+export function nodeRadius(nodeCount) {
   const count = Number.isFinite(nodeCount) ? nodeCount : 0;
   const spread = NODE_RADIUS_DENSE_COUNT - NODE_RADIUS_FULL_COUNT;
   const density = Math.min(1, Math.max(0, (count - NODE_RADIUS_FULL_COUNT) / spread));
-  const shrunk = NODE_RADIUS - (NODE_RADIUS - NODE_RADIUS_MIN) * density;
-  // An unknowable ratio (no fit yet, or a NaN zoom) draws the full circle rather than guessing.
-  const grow = fitZoom > 0 && zoom > 0
-    ? Math.min(1, Math.max(0, Math.log(zoom / fitZoom) / LOG_ZOOM_RATIO))
-    : 1;
-  const radius = shrunk + (NODE_RADIUS - shrunk) * grow;
-  return Number.isFinite(radius) ? Math.min(NODE_RADIUS, Math.max(NODE_RADIUS_MIN, radius)) : NODE_RADIUS;
+  return NODE_RADIUS - (NODE_RADIUS - NODE_RADIUS_MIN) * density;
 }
 
 // Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.

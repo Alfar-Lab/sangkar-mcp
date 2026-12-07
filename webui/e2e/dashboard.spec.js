@@ -575,6 +575,48 @@ test('graph: the wheel zooms around the pointer without refetching the projectio
   expect(calls.projection).toHaveLength(1);
 });
 
+test('graph: dense node circles keep their screen radius when zooming', async ({ page, daemon }) => {
+  const { a } = daemon.repos;
+  const nodes = Array.from({ length: 1000 }, (_, i) => ({
+    ...FN_NODE, id: String(i + 3), x: 1000 + (i % 40) * 200, y: 1000 + Math.floor(i / 40) * 320,
+  }));
+  const hub = nodes[500].id;
+  // Self-loops keep the nodes visible without pulling their published coordinates.
+  const loop = id => ({ ...CALL_EDGE, source: id, target: id });
+  const edges = [...nodes.map(node => loop(node.id)), ...Array.from({ length: 31 }, () => loop(hub))];
+  await mockGraph(page, a, {
+    stats: { total_nodes: nodes.length, total_edges: edges.length, bounds: { min_x: 1000, max_x: 8800, min_y: 1000, max_y: 8680 }, generation: GENERATION },
+    projection: route => route.fulfill({ json: projectionOf(nodes, edges) }),
+  });
+  await page.addInitScript(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const { arc, clearRect } = proto;
+    proto.clearRect = function (...args) {
+      if (this.canvas.getAttribute('aria-label') === 'Project graph canvas') this.canvas.nodeRadii = [];
+      return clearRect.apply(this, args);
+    };
+    proto.arc = function (x, y, radius, ...args) {
+      this.canvas.nodeRadii?.push(radius);
+      return arc.call(this, x, y, radius, ...args);
+    };
+  });
+  await openSangkar(page, daemon.origin, a);
+  const overview = page.getByRole('region', { name: 'Project graph' });
+  const canvas = overview.getByRole('application', { name: 'Project graph canvas' });
+  await expect(overview.getByText('1,000 / 1,000 nodes · 1,031 / 1,031 edges', { exact: true })).toBeVisible();
+  await expect(overview.getByText('Updating layout…', { exact: true })).toBeHidden();
+  const sizes = () => canvas.evaluate(el => {
+    const radii = el.nodeRadii ?? [];
+    return { count: radii.length, leaf: Math.min(...radii), hub: Math.max(...radii) };
+  });
+  await expect.poll(sizes).toEqual({ count: 1000, leaf: 2, hub: 6 });
+  await overview.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(async () => (await sizes()).count).toBeLessThan(1000);
+  expect(await sizes()).toMatchObject({ leaf: 2, hub: 6 });
+  await overview.getByRole('button', { name: 'Zoom out' }).click();
+  await expect.poll(sizes).toEqual({ count: 1000, leaf: 2, hub: 6 });
+});
+
 test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const calls = await mockGraph(page, a);

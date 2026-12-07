@@ -500,7 +500,7 @@ describe('graph layout overlap', () => {
     // Distinct loop relations grow the hub without adding springs or changing the seed geometry.
     const edges = Array.from({ length: 32 }, () => edge('hub', 'hub'));
     const viewport = { width: 860, height: 448 };
-    const base = nodeRadius(nodes.length, 1, 1);
+    const base = nodeRadius(nodes.length);
     const radiusSum = base * (edgeRadiusScale(edges.length) + 1);
     const before = computeLayout(nodes, edges, { viewport, preventOverlap: false });
     const after = computeLayout(nodes, edges, { viewport });

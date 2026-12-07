@@ -311,8 +311,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   Drag to pan, scroll to zoom around the pointer, or use the zoom controls; the pointer becomes a hand over a node. Arrow keys move between nodes,
   while Enter or a click opens details without hiding the overview. Each node is labelled with its own name
   — a file by basename, a callable with `()` — and its kind by colour, keyed by the legend. The base radius
-  is 4 px up to 400 nodes, shrinks smoothly to 2 px at 1 000 or more to preserve whitespace at the fit zoom,
-  and grows back to 4 px by 4× the fit zoom. Nodes with zero or one edge keep the base radius. Above one edge,
+  is 4 px up to 400 active nodes and shrinks smoothly to 2 px at 1 000 or more to preserve whitespace.
+  Zoom changes the distance between nodes, not their radius in screen pixels. Nodes with zero or one edge
+  keep the base radius. Above one edge,
   doubling the number of incoming and outgoing edges kept by the filter adds 40% of the base radius. Edge
   weights are ignored, and a self-loop counts once. At 32 edges the radius caps at three times the base
   radius (at most 12 px). The pointer can select the full circle,
