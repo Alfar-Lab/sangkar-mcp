@@ -54,6 +54,13 @@ describe('graph hit testing', () => {
     assert.equal(hitNode(nodes, fit, WIDTH, HEIGHT, centre.x, centre.y)?.id, 'a');
     assert.equal(hitNode(nodes, fit, WIDTH, HEIGHT, centre.x, centre.y + 40), null);
   });
+
+  it('hits a large node outside the default radius but not beyond its own edge', () => {
+    const centre = toScreen(fit, WIDTH, HEIGHT, 1000, 500);
+    const radiusFor = node => node.id === 'a' ? 12 : 8;
+    assert.equal(hitNode(nodes, fit, WIDTH, HEIGHT, centre.x, centre.y + 11, radiusFor)?.id, 'a');
+    assert.equal(hitNode(nodes, fit, WIDTH, HEIGHT, centre.x, centre.y + 13, radiusFor), null);
+  });
 });
 
 describe('graph camera glide', () => {

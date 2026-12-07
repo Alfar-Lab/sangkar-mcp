@@ -13,13 +13,17 @@ describe('graph node radius', () => {
     assert.equal(nodeRadius(15_000, 1, 1), 2);
   });
 
-  it('grows with edge count without letting hubs dominate dense graphs', () => {
+  it('keeps leaves at base size and makes hubs visibly larger even at high density', () => {
     for (const [size, base] of [[400, 4], [1000, 2]]) {
-      const sizes = [0, 1, 4, 12, 31, 35000].map(count => nodeRadius(size, 1, 1) * edgeRadiusScale(count));
-      assert.equal(sizes[0], base);
-      for (let i = 1; i < 5; i += 1) assert.ok(sizes[i] > sizes[i - 1]);
-      assert.equal(sizes[4], 2 * base);
-      assert.equal(sizes[5], 2 * base);
+      const [isolated, leaf, small, medium, hub, capped, extreme] = [0, 1, 4, 8, 16, 32, 35_000]
+        .map(count => nodeRadius(size, 1, 1) * edgeRadiusScale(count));
+      assert.equal(isolated, base);
+      assert.equal(leaf, base);
+      assert.ok(small >= 1.75 * base);
+      assert.ok(medium > small);
+      assert.ok(hub > medium && hub >= 2.5 * base && hub < capped);
+      assert.equal(capped, 3 * base);
+      assert.equal(extreme, capped);
     }
   });
 

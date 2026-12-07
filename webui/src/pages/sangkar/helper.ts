@@ -269,9 +269,9 @@ export function edgeCounts(edges) {
   return counts;
 }
 
-// Logarithmic growth makes small differences visible without letting high-degree hubs hide edges.
+// Keep leaves small for contrast, then cap logarithmic growth so hubs cannot hide whole clusters.
 export function edgeRadiusScale(count) {
-  return 1 + Math.min(1, Math.log2(1 + count) / 5);
+  return 1 + 2 * Math.min(1, Math.log2(Math.max(1, count)) / 5);
 }
 
 // Base circle radius at fit zoom and low density; also the layout's spacing reference.
@@ -363,14 +363,15 @@ export function hopSegments(focus, positions) {
   return segments;
 }
 
-// Nearest node whose circle lies within `radius` screen px of the point, or null.
+// Nearest node whose hit circle contains the point, or null. Radius is in screen px.
 export function hitNode(nodes, view, width, height, px, py, radius = 8) {
+  const radiusFor = typeof radius === 'function' ? radius : () => radius;
   let best = null;
-  let bestDistance = radius;
+  let bestDistance = Infinity;
   for (const node of nodes) {
     const p = toScreen(view, width, height, node.x, node.y);
     const distance = Math.hypot(p.x - px, p.y - py);
-    if (distance <= bestDistance) {
+    if (distance <= bestDistance && distance <= radiusFor(node)) {
       best = node;
       bestDistance = distance;
     }

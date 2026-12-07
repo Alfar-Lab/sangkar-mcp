@@ -1,5 +1,5 @@
 import { Maximize, Minus, Plus } from 'lucide-preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
@@ -280,6 +280,8 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   // dense frame keeps its edges and the whitespace between clusters visible.
   const baseRadius = nodeRadius(nodes.length, view.zoom, fit?.zoom ?? view.zoom);
   const counts = useMemo(() => edgeCounts(rendered.edges), [rendered.edges]);
+  const radiusFor = useCallback(node => baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0), [baseRadius, counts]);
+  const hitRadiusFor = node => Math.max(HIT_RADIUS, radiusFor(node));
   const ordered = useMemo(() => [...nodes].sort(byPosition), [nodes]);
   const activeNode = ordered.find(node => node.id === activeId) ?? null;
   const focusNode = activeNode ?? focus?.node ?? null;
@@ -381,7 +383,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
       const point = at(node);
       screen.set(node.id, point);
       if (near(point)) {
-        point.radius = baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0);
+        point.radius = radiusFor(node);
         inView.push(node);
       }
     }
@@ -536,7 +538,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
         context.fillText(text, x, y + LABEL_BASELINE);
       }
     }
-  }, [rendered, view, baseRadius, counts, focus, activeId, forcedIds, hoverId, width, height, ratio, emphasis]);
+  }, [rendered, view, radiusFor, focus, activeId, forcedIds, hoverId, width, height, ratio, emphasis]);
 
   function zoomBy(factor) {
     if (!fit) return;
@@ -790,7 +792,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
         onPointerMove={event => {
           if (!drag.current) {
             const { left, top } = canvasRef.current.getBoundingClientRect();
-            hoverOn(hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS));
+            hoverOn(hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, hitRadiusFor));
             return;
           }
           const start = drag.current;
@@ -808,7 +810,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
         onPointerUp={event => {
           if (drag.current && !drag.current.moved) {
             const { left, top } = canvasRef.current.getBoundingClientRect();
-            const hit = hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, HIT_RADIUS);
+            const hit = hitNode(nodes, view, width, height, event.clientX - left, event.clientY - top, hitRadiusFor);
             setActive(null);
             if (hit) inspect(hit);
           }
