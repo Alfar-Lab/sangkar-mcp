@@ -55,7 +55,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.11.0-beta.1` and `--version 0.11.0-beta.1` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.12.0-beta.1` and `--version 0.12.0-beta.1` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
