@@ -113,13 +113,13 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   // A worker that threw cannot be trusted with a later request; the canvas keeps the published frame.
   const workerFailed = useRef(false);
   const requestSeq = useRef(0);
-  // The request whose answer may still be installed; a superseded filter's reply is dropped.
+  // The request whose answer may still be installed; superseded replies are dropped.
   const pendingLayout = useRef(null);
   const [size, setSize] = useState({ width: 0, height: 0, ratio: 1 });
   // Camera: `zoom` screen px per world unit; (cx, cy) is the world point at the canvas centre. Null = fit.
   const [camera, setCamera] = useState(null);
   const [projection, setProjection] = useState(IDLE_PROJECTION);
-  // The worker's answer, tagged with the active set it was computed for.
+  // The worker's answer, tagged with the active set and canvas size it was computed for.
   const [layout, setLayout] = useState(null);
   const [workerReady, setWorkerReady] = useState(false);
   const [focus, setFocus] = useState(null);
@@ -180,12 +180,12 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
       const nodes = request.active.nodes;
       const positions = data.positions;
       if (data.error || !(positions instanceof Float64Array) || positions.length !== nodes.length * 2) {
-        setLayout({ active: request.active, byId: null, bounds: null, error: data.error ? String(data.error) : 'Unexpected layout result.' });
+        setLayout({ ...request, byId: null, bounds: null, error: data.error ? String(data.error) : 'Unexpected layout result.' });
         return;
       }
       const byId = new Map();
       for (let i = 0; i < nodes.length; i += 1) byId.set(nodes[i].id, { x: positions[2 * i], y: positions[2 * i + 1] });
-      setLayout({ active: request.active, byId, bounds: data.bounds ?? null, error: null });
+      setLayout({ ...request, byId, bounds: data.bounds ?? null, error: null });
     };
     // A worker that dies before answering must not leave the canvas saying "Updating layout…" forever;
     // the published coordinates stay, and the note explains why they did not move.
@@ -196,7 +196,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
       setWorkerReady(false);
       if (!request) return;
       pendingLayout.current = null;
-      setLayout({ active: request.active, byId: null, bounds: null, error: 'The layout worker stopped.' });
+      setLayout({ ...request, byId: null, bounds: null, error: 'The layout worker stopped.' });
     };
     return () => {
       pendingLayout.current = null;
@@ -245,9 +245,9 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   );
   // Positions belong to the active set they were computed for, so a filter change falls back to the
   // published coordinates immediately instead of mixing two layouts.
-  const answered = layout !== null && layout.active === active;
-  const current = answered ? layout : null;
-  const computing = workerReady && active !== null && active.nodes.length > 0 && !answered;
+  const current = layout !== null && layout.active === active ? layout : null;
+  const answered = current?.width === width && current?.height === height;
+  const computing = workerReady && width > 0 && height > 0 && active !== null && active.nodes.length > 0 && !answered;
   const rendered = useMemo(() => {
     const drawn = active?.nodes ?? [];
     const edges = active?.edges ?? [];
@@ -312,20 +312,28 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     return ids;
   }, [emphasis, hoverNeighbours, hoverId, activeId, focus]);
 
-  // Every filter change re-extracts and re-lays out: only the active nodes and only the active edges reach
-  // the worker, so a removed relation cannot keep pulling its endpoints.
+  // Re-layout on filter or canvas size changes, not pan/zoom. Keep the last layout on screen while
+  // resizing; a filter change instead draws the new active set on its published coordinates.
   useEffect(() => {
     const thread = layoutWorker.current;
-    if (!thread || workerFailed.current || active === null || active.nodes.length === 0) return;
-    requestSeq.current += 1;
-    const requestId = requestSeq.current;
-    pendingLayout.current = { requestId, active };
-    thread.postMessage({
-      requestId,
-      nodes: active.nodes.map(node => ({ id: node.id, path: node.path, x: node.x, y: node.y })),
-      edges: active.edges.map(edge => ({ source: edge.source, target: edge.target, kind: edge.kind, weight: edge.weight })),
-    });
-  }, [active]);
+    if (!thread || workerFailed.current || !active?.nodes.length || !(width > 0 && height > 0)) return;
+    // Coalesce resize bursts so stale layouts do not pile up in the worker.
+    const timer = setTimeout(() => {
+      if (workerFailed.current) return;
+      const requestId = ++requestSeq.current;
+      pendingLayout.current = { requestId, active, width, height };
+      thread.postMessage({
+        requestId,
+        viewport: { width, height },
+        nodes: active.nodes.map(node => ({ id: node.id, path: node.path, x: node.x, y: node.y })),
+        edges: active.edges.map(edge => ({ source: edge.source, target: edge.target, kind: edge.kind, weight: edge.weight })),
+      });
+    }, 100);
+    return () => {
+      clearTimeout(timer);
+      pendingLayout.current = null;
+    };
+  }, [active, width, height]);
 
   // The counts belong to the active set, not the published totals, so the header reads the filtered graph.
   useEffect(() => {

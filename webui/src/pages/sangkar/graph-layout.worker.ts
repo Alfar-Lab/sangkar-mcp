@@ -7,6 +7,7 @@ import { computeLayout } from './layout.ts';
 
 interface LayoutRequest {
   requestId: number;
+  viewport: { width: number; height: number };
   // `path` is the node's graph-relative file: the layout boosts springs whose endpoints share a file
   // or a parent directory, so a module's symbols stay one island.
   nodes: { id: string; path?: string | null; file?: string | null; x?: number | null; y?: number | null }[];
@@ -16,9 +17,9 @@ interface LayoutRequest {
 const worker = self as unknown as DedicatedWorkerGlobalScope;
 
 worker.onmessage = ({ data }: MessageEvent<LayoutRequest>) => {
-  const { requestId, nodes, edges } = data;
+  const { requestId, nodes, edges, viewport } = data;
   try {
-    const { positions, bounds, warm_started, iterations } = computeLayout(nodes, edges);
+    const { positions, bounds, warm_started, iterations } = computeLayout(nodes, edges, { viewport });
     worker.postMessage({ requestId, positions, bounds, warm_started, iterations }, [positions.buffer]);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

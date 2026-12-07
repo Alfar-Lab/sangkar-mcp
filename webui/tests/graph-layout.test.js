@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LAYOUT_SPACE, computeLayout, minimumSeparation, pullOf } from '../src/pages/sangkar/layout.ts';
+import { edgeRadiusScale, fitCamera, nodeRadius } from '../src/pages/sangkar/helper.ts';
 
 const node = (id, x, y) => ({ id, kind: 'function', qn: `src/main.ts::${id}`, path: 'src/main.ts', x, y });
 const edge = (source, target, kind = 'calls', weight = 1) => ({ source, target, kind, weight });
@@ -481,10 +482,8 @@ describe('graph layout degenerate input', () => {
 
 describe('graph layout overlap', () => {
   it('derives the minimum separation from the node footprint and the frame density', () => {
-    // 2 * 4 px radius * 1.15 padding at the 900 px reference canvas: just over one node footprint,
-    // because the pass is a light stabilisation and not a packing grid.
-    const footprint = 2 * 4 * 1.15 * (LAYOUT_SPACE / 900);
-    assert.equal(footprint, 102.22222222222221);
+    // 2 * 4 px radius * 1.25 padding at the 900 px reference canvas.
+    const footprint = 2 * 4 * 1.25 * (LAYOUT_SPACE / 900);
     assert.equal(minimumSeparation(400), footprint);
     assert.equal(minimumSeparation(2000), footprint);
     assert.equal(minimumSeparation(15_000), (1.15 * LAYOUT_SPACE) / Math.sqrt(15_000));
@@ -492,6 +491,27 @@ describe('graph layout overlap', () => {
     assert.ok(Math.abs(minimumSeparation(400, 3.6) - 2 * 4 * 3.6 * (LAYOUT_SPACE / 900)) < 1e-9);
     assert.equal(minimumSeparation(400, 0), footprint, 'an unusable padding keeps the default');
     assert.equal(minimumSeparation(0), 0);
+  });
+
+  it('clears the circles around a hub without pushing equally spaced small nodes apart', () => {
+    const nodes = [node('hub', 3000, 3000), node('near', 3250, 3000),
+      node('small-a', 7000, 7000), node('small-b', 7250, 7000),
+      node('far-a', 0, 0), node('far-b', 10000, 10000)];
+    // Distinct loop relations grow the hub without adding springs or changing the seed geometry.
+    const edges = Array.from({ length: 32 }, () => edge('hub', 'hub'));
+    const viewport = { width: 860, height: 448 };
+    const base = nodeRadius(nodes.length, 1, 1);
+    const radiusSum = base * (edgeRadiusScale(edges.length) + 1);
+    const before = computeLayout(nodes, edges, { viewport, preventOverlap: false });
+    const after = computeLayout(nodes, edges, { viewport });
+    const screenDistance = result => distance(result, 0, 1) * fitCamera(result.bounds, viewport.width, viewport.height).zoom;
+    assert.ok(screenDistance(before) < radiusSum, 'fixture starts with overlapping circles');
+    assert.ok(screenDistance(after) > radiusSum, 'hub and neighbour have a visible gap at final fit');
+    assert.equal(distance(after, 2, 3), distance(before, 2, 3));
+    const tall = computeLayout(nodes, edges, { viewport: { width: 860, height: 860 } });
+    assert.equal(distance(tall, 0, 1), distance(before, 0, 1), 'a roomier canvas does not need the nudge');
+    const invalid = computeLayout(nodes, edges, { viewport: { width: Infinity, height: 1 } });
+    assert.deepEqual(invalid.positions, computeLayout(nodes, edges).positions);
   });
 
   it('separates a cluster whose warm coordinates coincide', () => {
@@ -509,9 +529,7 @@ describe('graph layout overlap', () => {
     const relaxed = computeLayout(nodes, edges);
     const free = computeLayout(nodes, edges, { preventOverlap: false });
     assert.equal(relaxed.components, 1);
-    // The pass is a light stabilisation, not a packing pass: four sweeps at the 1.15 padding reach 78
-    // of the 102 world-unit target on forty coincident bodies (measured), and demanding the full target
-    // is what needed the eight sweeps that spread the whole frame into a tile grid.
+    // Bounded sweeps should clear the worst overlap without guaranteeing a perfect packing.
     assert.ok(minimumDistance(relaxed) >= 0.75 * separation,
       `min distance ${minimumDistance(relaxed)} for separation ${separation}`);
     assert.ok(minimumDistance(free) < 0.75 * separation,

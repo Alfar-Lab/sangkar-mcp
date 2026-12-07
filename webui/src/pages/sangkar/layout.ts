@@ -14,8 +14,10 @@
 // middle. Each component therefore relaxes in its own frame, the frames are scaled into world units and
 // packed as padded bounding circles on an outward spiral — by cumulative padded area with the size ends
 // alternating, or, for a small mixed pack, by scanning that spiral from the centre so every gap is
-// filled — and a light four-sweep collision pass at `nodeRadius * 1.15` afterwards only stabilises the
-// worst overlaps: the clusters the simulation found survive instead of spreading into a uniform grid.
+// filled — and a bounded collision pass with per-node radii stabilises the worst overlaps:
+// the clusters the simulation found survive instead of spreading into a uniform grid.
+
+import { FIT_PAD, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, nodeRadius } from './helper.ts';
 
 export const LAYOUT_SPACE = 10_000;
 
@@ -41,14 +43,12 @@ const MIN_ITERATIONS = 1;
 const MAX_ITERATIONS = 500;
 const DEFAULT_MIN_ITERATIONS = 50;
 const DEFAULT_MAX_ITERATIONS = 80;
-// Use the unscaled 4 px base radius at a 900 px reference width for spacing. The renderer shrinks
-// that base in dense graphs and may draw hubs larger without widening every cluster.
-const NODE_RADIUS = 4;
+// Fallback world-to-screen scale for callers that do not provide a canvas size.
 const REFERENCE_CANVAS = 900;
-// Light stabilisation, not a packing pass: just over one footprint and four sweeps. A wider padding
-// with eight sweeps spreads every cluster into a uniform tile grid instead.
-const DEFAULT_OVERLAP_PADDING = 1.15;
-const MAX_RELAXATION_SWEEPS = 4;
+// ponytail: bounded collision work preserves clusters at the expense of residual overlap on dense frames.
+// A full packing pass would be needed to enforce separation everywhere.
+const DEFAULT_OVERLAP_PADDING = 1.25;
+const MAX_RELAXATION_SWEEPS = 8;
 // Upper bound on grid cells along one axis for the overlap pass. Any cell size at or above the
 // separation still finds every near pair, so a pathologically fine separation only loses precision,
 // never correctness.
@@ -440,18 +440,14 @@ function normalize(pos, bounds) {
 }
 
 /**
- * Centre distance the overlap pass enforces, in world units: a node footprint at `padding` (1.15 by
- * default, so just over one circle) at the reference canvas scale, capped by the density the frame can
- * give every node. This is a light final stabilisation, not a packing pass: it only nudges the pairs
- * that would draw as one blob, so the edge-driven clusters the simulation found keep their shape. The
- * cap sits just above the hexagonal-packing limit (`sqrt(2/sqrt(3)) * LAYOUT_SPACE / sqrt(n)`), so a
- * 15 000-node frame never asks for a footprint the canvas cannot hold; where the cap binds, the four
- * sweeps stop near the frame's own packing limit instead of expanding the whole layout.
+ * Target diameter of the average footprint, in world units, capped by the frame density.
+ * The cap sits just above the hexagonal-packing limit (`sqrt(2/sqrt(3)) * LAYOUT_SPACE / sqrt(n)`).
  */
-export function minimumSeparation(nodeCount, padding = DEFAULT_OVERLAP_PADDING) {
+export function minimumSeparation(nodeCount, padding = DEFAULT_OVERLAP_PADDING,
+  worldRadius = NODE_RADIUS * (LAYOUT_SPACE / REFERENCE_CANVAS)) {
   const pad = Number.isFinite(padding) && padding > 0 ? padding : DEFAULT_OVERLAP_PADDING;
   if (!(Number.isFinite(nodeCount) && nodeCount > 0)) return 0;
-  const footprint = 2 * NODE_RADIUS * pad * (LAYOUT_SPACE / REFERENCE_CANVAS);
+  const footprint = 2 * pad * worldRadius;
   const density = (1.15 * LAYOUT_SPACE) / Math.sqrt(nodeCount);
   return Math.min(footprint, density);
 }
@@ -729,31 +725,35 @@ function packCircles(components) {
   }
 }
 
-// Collision relaxation: every node moves away from each neighbour whose centre is closer than
-// `separation`, taking half of each overlap, with the summed displacement capped at `separation` per
-// sweep. Nodes are visited in index order, so the pass is deterministic; a uniform grid keeps the
-// neighbour scan local. Coordinates that are exactly equal have no direction to separate along, so they
-// use a slot-derived angle instead of leaving the pair stacked.
-function relaxOverlaps(pos, size, separation) {
-  if (size < 2 || !(separation > 0) || !Number.isFinite(separation)) return;
-  const limit = separation * separation;
+function relaxOverlaps(pos, nodes, edges, index, viewport, padding) {
+  const size = nodes.length;
+  const hasViewport = Number.isFinite(viewport?.width) && viewport.width > 2 * FIT_PAD
+    && Number.isFinite(viewport?.height) && viewport.height > 2 * FIT_PAD;
+  const counts = edgeCounts(edges.filter(({ source, target }) => index.has(source) && index.has(target)));
+  const radii = Float64Array.from(nodes, node => edgeRadiusScale(counts.get(node.id) ?? 0));
+  let totalArea = 0;
+  let maxRadius = 0;
+  for (const radius of radii) {
+    totalArea += radius * radius;
+    maxRadius = Math.max(maxRadius, radius);
+  }
+  const rms = Math.sqrt(totalArea / size);
+  const base = nodeRadius(size, 1, 1);
   const colOf = new Int32Array(size);
   const rowOf = new Int32Array(size);
   const cellOf = new Int32Array(size);
   for (let sweep = 0; sweep < MAX_RELAXATION_SWEEPS; sweep += 1) {
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < size; i += 1) {
-      const x = pos[2 * i];
-      const y = pos[2 * i + 1];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    }
-    const cell = Math.max(separation, Math.max(maxX - minX, maxY - minY) / GRID_SIDE);
+    const bounds = boundsOf(pos);
+    const { min_x: minX, max_x: maxX, min_y: minY, max_y: maxY } = bounds;
+    const span = Math.max(maxX - minX, maxY - minY);
+    // Nudges may grow the frame. Update the fit scale each sweep so a larger frame does not undo spacing.
+    const zoom = hasViewport && span > 0
+      ? fitCamera(bounds, viewport.width, viewport.height).zoom
+      : REFERENCE_CANVAS / LAYOUT_SPACE;
+    // Cap the RMS diameter without flattening the hub-to-leaf size ratios.
+    const scale = minimumSeparation(size, padding, (base * rms) / zoom) / (2 * rms);
+    // Adjacent cells must cover even the largest possible pair.
+    const cell = Math.max(2 * maxRadius * scale, span / GRID_SIDE);
     const cols = Math.floor((maxX - minX) / cell) + 1;
     const rows = Math.floor((maxY - minY) / cell) + 1;
     const cells = cols * rows;
@@ -790,7 +790,8 @@ function relaxOverlaps(pos, size, separation) {
             const vx = px - pos[2 * j];
             const vy = py - pos[2 * j + 1];
             const d2 = vx * vx + vy * vy;
-            if (!(d2 < limit)) continue;
+            const separation = (radii[i] + radii[j]) * scale;
+            if (!(d2 < separation * separation)) continue;
             const d = Math.sqrt(d2);
             const push = (separation - d) / 2;
             if (d > 0) {
@@ -806,7 +807,7 @@ function relaxOverlaps(pos, size, separation) {
       }
       const length = Math.sqrt(dx * dx + dy * dy);
       if (length === 0 || !Number.isFinite(length)) continue;
-      const step = Math.min(length, separation) / length;
+      const step = Math.min(length, 2 * radii[i] * scale) / length;
       pos[2 * i] += dx * step;
       pos[2 * i + 1] += dy * step;
       moved = true;
@@ -846,8 +847,8 @@ function fitFrame(pos, bounds) {
  *
  * A subgraph with more than one component lays each component out in its own frame, expresses the frames
  * in world units and packs their bounding circles on an outward spiral, so disconnected pieces cannot
- * settle onto a shared radius. A light overlap pass then keeps node centres roughly one node footprint
- * apart, so a cluster the simulation packed tightly still reads as separate circles.
+ * settle onto a shared radius. A light overlap pass then spaces each pair by its rendered radii at
+ * the canvas fit zoom (`options.viewport`), with a cap for crowded frames.
  */
 export function computeLayout(nodes, edges, options = {}) {
   const requested = options.iterations;
@@ -1033,7 +1034,7 @@ export function computeLayout(nodes, edges, options = {}) {
       Math.max(0.1 * Math.sqrt(size), 1));
   }
 
-  // Nothing to relax: hand back the warm frame itself, re-framed so the canvas still gets a coherent
+  // With no springs, use the warm frame itself, re-framed so the canvas still gets a coherent
   // world. A degenerate warm frame has no extent to re-frame, so it is kept point for point.
   let started = warm;
   let framed;
@@ -1049,8 +1050,8 @@ export function computeLayout(nodes, edges, options = {}) {
     framed = normalize(positions, boundsOf(positions));
   }
 
-  if (preventOverlap) {
-    relaxOverlaps(framed, size, minimumSeparation(size, overlapPadding));
+  if (preventOverlap && size > 1) {
+    relaxOverlaps(framed, nodes, edges, index, options.viewport, overlapPadding);
     framed = fitFrame(framed, boundsOf(framed));
   }
 

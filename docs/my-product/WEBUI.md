@@ -293,14 +293,15 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   gaps around the big ones — so disconnected pieces float as separate islands across the whole canvas with
   visible whitespace instead of settling on a shared radius, a rectangular shelf, or a rim around an empty
   middle; a single
-  component keeps the one global pass. After normalization up to four deterministic collision sweeps keep node
-  centres at least `minimumSeparation(n)` apart — one collision circle of `nodeRadius * 1.15` at a 900 px
-  reference canvas, capped by the frame's density (`1.15 * 10000 / sqrt(n)`) — a light stabilisation that leaves
-  the edge-driven cluster shapes intact, and the result is translated or scaled back inside the frame, so a
-  dense cluster never draws a solid blob. The fit frames the nodes actually drawn,
-  so a filter that keeps one cluster fills the canvas; a manual pan or zoom is kept as it is. Only the latest
-  request's answer is installed: a superseded reply is dropped, and the canvas keeps the active subgraph on
-  its published coordinates with an "Updating layout…" status until the worker answers. The header counter
+  component keeps the one global pass. After normalization, up to eight deterministic collision sweeps nudge
+  nearby nodes apart according to the sum of their drawn radii at the canvas fit zoom, with 25% padding.
+  The density cap (`1.15 * 10000 / sqrt(n)` on the root-mean-square diameter) preserves cluster shapes,
+  so tightly packed clusters may still overlap. The result is translated or scaled back inside the frame.
+  The fit frames the nodes actually drawn, so a filter that keeps one cluster fills the canvas. Resizing
+  the canvas updates spacing while keeping the previous layout visible; pan and zoom do not recompute it.
+  Only the latest request's answer is installed: a superseded reply is dropped, and after a filter change
+  the canvas keeps the active subgraph on its published coordinates with an "Updating layout…" status
+  until the worker answers. The header counter
   pairs the active graph with the published totals ("X / T nodes · Y / E edges", comma-grouped, with the
   published totals in its `title`), the node-type legend floats at the canvas's bottom left, the focus crumb
   and the generation/coverage badges along its top edge, the long solid/dotted explanation sits behind the
@@ -314,7 +315,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   and grows back to 4 px by 4× the fit zoom. Nodes with zero or one edge keep the base radius. Above one edge,
   doubling the number of incoming and outgoing edges kept by the filter adds 40% of the base radius. Edge
   weights are ignored, and a self-loop counts once. At 32 edges the radius caps at three times the base
-  radius (at most 12 px), without changing the node positions. The pointer can select the full circle,
+  radius (at most 12 px). The pointer can select the full circle,
   with a hit radius of at least 8 px for smaller nodes. Labels are
   claimed greedily in `degree` order (then y, x, id), so a crowded view drops low-degree names instead of
   overprinting them; the hovered node, its one-hop neighbours, the keyboard-active node and the focused node with

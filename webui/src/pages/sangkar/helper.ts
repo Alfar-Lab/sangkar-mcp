@@ -158,7 +158,7 @@ export const GRAPH_KINDS = Object.freeze(['file', 'module', 'class', 'function',
 export const GRAPH_MAX_ZOOM = 64;
 // A symbol picked outside the canvas centres at this multiple of the fit zoom, past the overview.
 export const GRAPH_FOCUS_ZOOM = 8;
-const FIT_PAD = 24;
+export const FIT_PAD = 24;
 
 // The relation families a filter can select. An edge whose kind maps to none of them is `other`.
 export const EDGE_FAMILIES = Object.freeze(['calls', 'containment', 'inheritance', 'imports']);
@@ -304,7 +304,7 @@ export function nodeRadius(nodeCount, zoom, fitZoom) {
 }
 
 // Camera: `zoom` screen px per world unit, (cx, cy) is the world point at the canvas centre.
-// World coordinates never change within a generation, so only the camera moves.
+// Pan and zoom only move the camera, not node coordinates.
 export function fitCamera(bounds, width, height) {
   const spanX = Math.max(bounds.max_x - bounds.min_x, 1);
   const spanY = Math.max(bounds.max_y - bounds.min_y, 1);
