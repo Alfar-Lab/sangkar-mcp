@@ -205,9 +205,10 @@ function Run {
     $env:Path = $path
     $env:PATH = $path
     if ($onWindows) {
-        # A resolved real schtasks would register a task on the runner; the shim is what must answer.
-        $resolved = Get-Command -Name 'schtasks' -CommandType Application -ErrorAction SilentlyContinue
-        if (-not $resolved -or ($resolved.Source -notmatch '\\fakebin\\')) {
+        # Check the command the installer would actually run, not every application on PATH.
+        $resolved = Get-Command -Name 'schtasks' -ErrorAction SilentlyContinue
+        $expected = Join-Path $script:fake 'schtasks.cmd'
+        if ($resolved.CommandType -ne 'Application' -or $resolved.Source -ne $expected) {
             throw "the schtasks shim is not first on PATH; schtasks resolves to $(if ($resolved) { $resolved.Source } else { 'nothing' })"
         }
     }
