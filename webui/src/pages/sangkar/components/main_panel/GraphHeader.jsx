@@ -57,7 +57,7 @@ export default function GraphHeader({ state, lockMessage, onDismissLock, healthO
       </div>
       {/* The note hangs off the header, not the button, so a narrow viewport cannot push it off-screen. */}
       {helpOpen && <p id={HELP_ID} class="absolute top-full right-3 z-20 mt-1 w-60 max-w-[calc(100%-1.5rem)] rounded-lg border border-border bg-panel p-2 text-[11px] text-muted shadow-lg">
-        Solid lines are calls; dotted lines are containment, inheritance and imports. Each chip at left turns its family on or off.
+        Solid lines are calls; dotted lines are containment, inheritance and imports. Each chip at left turns its family on or off. Nodes with more edges in the active filter are larger.
       </p>}
       {lockMessage && <div class="flex items-center gap-2 rounded-lg border border-danger bg-danger-soft p-2 text-sm text-danger" role="alert">
         <LockKeyhole aria-hidden="true" class="size-4 shrink-0" />

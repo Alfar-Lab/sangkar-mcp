@@ -41,9 +41,8 @@ const MIN_ITERATIONS = 1;
 const MAX_ITERATIONS = 500;
 const DEFAULT_MIN_ITERATIONS = 50;
 const DEFAULT_MAX_ITERATIONS = 80;
-// The renderer draws a node as a circle up to 4 px across (helper.ts `nodeRadius` shrinks it with
-// density, never below 2 px) over a canvas whose reference width is 900 px, so a world gap below the
-// full footprint reads as one blob until the user zooms in.
+// Use the unscaled 4 px base radius at a 900 px reference width for spacing. The renderer shrinks
+// that base in dense graphs and may draw hubs larger without widening every cluster.
 const NODE_RADIUS = 4;
 const REFERENCE_CANVAS = 900;
 // Light stabilisation, not a packing pass: just over one footprint and four sweeps. A wider padding

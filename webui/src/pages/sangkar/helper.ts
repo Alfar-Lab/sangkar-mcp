@@ -259,9 +259,22 @@ export function isGraphNeighbors(value) {
     && side(value.incoming) && side(value.outgoing);
 }
 
-// The renderer's node circle at fit zoom and low density. The layout's own footprint uses the same
-// value (`NODE_RADIUS` in layout.ts), because a graph whose nodes cannot draw smaller must not be
-// packed tighter than they render.
+export function edgeCounts(edges) {
+  const counts = new Map();
+  const add = id => counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const { source, target } of edges) {
+    add(source);
+    if (target !== source) add(target);
+  }
+  return counts;
+}
+
+// Logarithmic growth makes small differences visible without letting high-degree hubs hide edges.
+export function edgeRadiusScale(count) {
+  return 1 + Math.min(1, Math.log2(1 + count) / 5);
+}
+
+// Base circle radius at fit zoom and low density; also the layout's spacing reference.
 export const NODE_RADIUS = 4;
 const NODE_RADIUS_MIN = 2;
 const NODE_RADIUS_FULL_COUNT = 400;

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
-  GRAPH_KINDS, GRAPH_MAX_ZOOM, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
+  GRAPH_KINDS, GRAPH_MAX_ZOOM, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, focusCamera, glideCamera, graphLabel, nodeRadius, placeLabel, graphSymbol,
   hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, symbolName, toScreen, zoomAt,
 } from '../../helper.ts';
 import NodeInspector from './NodeInspector.jsx';
@@ -278,7 +278,8 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   const { zoom, cx, cy } = view;
   // Circles shrink with the number of nodes drawn and grow back as the camera zooms past the fit, so a
   // dense frame keeps its edges and the whitespace between clusters visible.
-  const nodeSize = nodeRadius(nodes.length, view.zoom, fit?.zoom ?? view.zoom);
+  const baseRadius = nodeRadius(nodes.length, view.zoom, fit?.zoom ?? view.zoom);
+  const counts = useMemo(() => edgeCounts(rendered.edges), [rendered.edges]);
   const ordered = useMemo(() => [...nodes].sort(byPosition), [nodes]);
   const activeNode = ordered.find(node => node.id === activeId) ?? null;
   const focusNode = activeNode ?? focus?.node ?? null;
@@ -379,7 +380,10 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     for (const node of nodes) {
       const point = at(node);
       screen.set(node.id, point);
-      if (near(point)) inView.push(node);
+      if (near(point)) {
+        point.radius = baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0);
+        inView.push(node);
+      }
     }
 
     // A dimmed radius keeps the skeleton it leaves behind, so the graph reads as dimmed and not as
@@ -470,16 +474,16 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     // Circles in projection order: only the labels below are reordered by priority. A dimmed radius
     // draws the nodes outside it as ghosts, and every circle keeps its kind fill either way.
     for (const node of inView) {
-      const { x, y } = screen.get(node.id);
+      const { x, y, radius } = screen.get(node.id);
       context.globalAlpha = dimmed && !emphasis.nodes.has(node.id) ? DIM_NODE_ALPHA : 1;
       context.beginPath();
-      context.arc(x, y, nodeSize, 0, Math.PI * 2);
+      context.arc(x, y, radius, 0, Math.PI * 2);
       context.fillStyle = palette.get(kindOf(node));
       context.fill();
       const ring = ringToken(node.id, emphasis, related, focus?.id, activeId);
       if (ring !== null) {
         context.beginPath();
-        context.arc(x, y, nodeSize + 3, 0, Math.PI * 2);
+        context.arc(x, y, radius + 3, 0, Math.PI * 2);
         context.strokeStyle = color(ring);
         context.lineWidth = 1.5;
         context.stroke();
@@ -497,17 +501,18 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     const labels = [];
     for (const node of labelOrder(candidates, forcedIds)) {
       const mustDraw = forcedIds.has(node.id);
-      const { x, y } = screen.get(node.id);
+      const { x, y, radius } = screen.get(node.id);
+      const labelY = y + Math.max(0, radius - NODE_RADIUS);
       const text = graphLabel(node);
       const half = context.measureText(text).width / 2;
       const box = [
-        x - half - LABEL_PAD_X, y + LABEL_TOP - LABEL_PAD_Y,
-        x + half + LABEL_PAD_X, y + LABEL_BOTTOM + LABEL_PAD_Y,
+        x - half - LABEL_PAD_X, labelY + LABEL_TOP - LABEL_PAD_Y,
+        x + half + LABEL_PAD_X, labelY + LABEL_BOTTOM + LABEL_PAD_Y,
       ];
       // A forced name is drawn even over a claimed box: it is the one the eye is on, and the patch below
       // keeps it readable.
       if (!placeLabel(placed, box) && !mustDraw) continue;
-      labels.push({ node, text, x, y, half, forced: mustDraw });
+      labels.push({ node, text, x, y: labelY, half, forced: mustDraw });
     }
     // The name under the pointer is painted last of all: a forced neighbour drawn after it must not
     // cover the label the user is reading.
@@ -531,7 +536,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
         context.fillText(text, x, y + LABEL_BASELINE);
       }
     }
-  }, [rendered, view, nodeSize, focus, activeId, forcedIds, hoverId, width, height, ratio, emphasis]);
+  }, [rendered, view, baseRadius, counts, focus, activeId, forcedIds, hoverId, width, height, ratio, emphasis]);
 
   function zoomBy(factor) {
     if (!fit) return;

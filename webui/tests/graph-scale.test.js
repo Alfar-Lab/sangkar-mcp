@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { NODE_RADIUS, nodeRadius } from '../src/pages/sangkar/helper.ts';
+import { NODE_RADIUS, edgeCounts, edgeRadiusScale, nodeRadius, subgraph } from '../src/pages/sangkar/helper.ts';
 
 describe('graph node radius', () => {
   it('draws the full circle up to 400 nodes and the small one from 1 000', () => {
@@ -11,6 +11,16 @@ describe('graph node radius', () => {
     // Below the density floor and above the ceiling are the same value: the clamp holds.
     assert.equal(nodeRadius(0, 1, 1), 4);
     assert.equal(nodeRadius(15_000, 1, 1), 2);
+  });
+
+  it('grows with edge count without letting hubs dominate dense graphs', () => {
+    for (const [size, base] of [[400, 4], [1000, 2]]) {
+      const sizes = [0, 1, 4, 12, 31, 35000].map(count => nodeRadius(size, 1, 1) * edgeRadiusScale(count));
+      assert.equal(sizes[0], base);
+      for (let i = 1; i < 5; i += 1) assert.ok(sizes[i] > sizes[i - 1]);
+      assert.equal(sizes[4], 2 * base);
+      assert.equal(sizes[5], 2 * base);
+    }
   });
 
   it('shrinks smoothly between the two densities', () => {
@@ -43,6 +53,20 @@ describe('graph node radius', () => {
       previous = radius;
     }
     assert.equal(previous, 4);
+  });
+
+  it('counts each filtered edge once per endpoint, regardless of weight', () => {
+    const nodes = ['a', 'b', 'c', 'island'].map(id => ({ id }));
+    const edges = [
+      { source: 'a', target: 'b', kind: 'calls', weight: 20 },
+      { source: 'b', target: 'b', kind: 'calls', weight: 1 },
+      { source: 'c', target: 'b', kind: 'imports', weight: 1 },
+      { source: 'b', target: 'missing', kind: 'calls', weight: 1 },
+    ];
+    const all = subgraph(nodes, edges, { families: ['calls', 'imports'] });
+    const calls = subgraph(nodes, edges, { families: ['calls'] });
+    assert.deepEqual(edgeCounts(all.edges), new Map([['a', 1], ['b', 3], ['c', 1]]));
+    assert.deepEqual(edgeCounts(calls.edges), new Map([['a', 1], ['b', 2]]));
   });
 
   it('returns a finite radius in range for inputs it cannot use', () => {
