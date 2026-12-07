@@ -7,9 +7,10 @@ compatibility: sangkar MCP server over a registered repository (or one named wit
 
 # sangkar: four questions, seven tools, every registered repository
 
-The server serves every repository in the registry. Pass `repo` — a path or a basename — to answer
-from another one; omit it for the working directory's repository, or for the only registered one. A
-name that is not registered answers `not_found` with a hint instead of falling back, because
+The server serves every repository in the registry. Pass `repo` — a registered path, a unique basename,
+or a path to a linked worktree of a registered checkout — to answer from another one; omit it for the
+working directory's repository, or for the only registered one. A name that is not registered
+answers `not_found` with a hint instead of falling back, because
 answering from the wrong tree is the worst answer this design could give. There is no query
 language and no index to build before asking: `index` is a repair, not a step.
 
@@ -83,10 +84,11 @@ answer is cut, `next` continues it and `totals` keeps the untruncated counts.
 
 ## Per-tool arguments worth knowing
 
-- `repo` is accepted by all seven tools: a registered repository's path or basename, resolved before
-  the tool does any work. Omit it for the working directory's tree; `sangkar repo add <path>`
-  registers one, and a path that is not registered answers `not_found` rather than being served
-  unwatched.
+- `repo` is accepted by all seven tools: a registered repository's path or basename, or a path to a
+  linked worktree of a registered checkout, resolved before the tool does any work. A linked worktree
+  answers from its own graph (`bootstrapping` while absent) and is never watched. Omit it for the
+  working directory's tree; `sangkar repo add <path>` registers one, and any other path that is not
+  registered answers `not_found` rather than being served unwatched.
 - `summary`: `scope` (`change` default, `repo`, `area`), `target` (the path for `area`, ignored
   otherwise), `base`, `budget`, `cursor`, and `detail: "health"` for the circular dependency chains and
   orphan symbol candidates. Absent `detail` returns the counts only: every payload ends with
@@ -132,8 +134,9 @@ Use `detail: "ranking"` if degree helps distinguish same-named functions.
 
 - Do not use `trace` to read source. It returns relationships, not code. Read files with your own
   reader; `expand` `{what: "source"}` exists for the twenty-line case, not as a viewer.
-- Do not pass a `project` argument, and do not expect `repo` to reach a tree that is not
-  registered. `repo` selects among registered repositories; `--repo-root` on the CLI is how one
+- Do not pass a `project` argument, and do not expect `repo` to reach a tree that is neither
+  registered nor a linked worktree of a registered checkout. `repo` selects among registered
+  repositories; `--repo-root` on the CLI is how one
   command points at a tree the daemon does not watch.
 - Do not rebuild the graph to answer a question: the daemon keeps registered trees current, and a
   reindex is expensive next to a `status` call.

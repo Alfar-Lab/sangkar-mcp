@@ -744,6 +744,129 @@ fn index_publishes_with_coverage_null_on_the_wire() {
     assert!(indexed["read_status"].get("decisive").is_none());
 }
 
+#[test]
+fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
+    let machine = Machine::new("linked-worktree");
+    let git = |root: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+            ])
+            .args(args)
+            .current_dir(root)
+            .env("HOME", machine.home())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&machine.tree, &["init", "-b", "main"]);
+    fs::create_dir_all(machine.tree.join("src")).unwrap();
+    fs::write(machine.tree.join("src/lib.rs"), "pub fn main_only() {}\n").unwrap();
+    git(&machine.tree, &["add", "src/lib.rs"]);
+    git(&machine.tree, &["commit", "-m", "main"]);
+    let main_commit = git(&machine.tree, &["rev-parse", "HEAD"]);
+
+    // Same basename makes an accidental basename fallback return the main checkout.
+    let worktree = machine.home().join("linked checkout/tree");
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    let worktree_path = worktree.to_str().unwrap();
+    git(
+        &machine.tree,
+        &["worktree", "add", "-b", "feature", worktree_path],
+    );
+    fs::write(worktree.join("src/lib.rs"), "pub fn worktree_only() {}\n").unwrap();
+    git(&worktree, &["commit", "-am", "linked checkout"]);
+    let linked_commit = git(&worktree, &["rev-parse", "HEAD"]);
+
+    let index = |root: &Path| {
+        let mut command = Command::new(SANGGAR);
+        command.args(["index", "--json", "--repo-root"]).arg(root);
+        if root == machine.tree {
+            command.arg("--data-dir").arg(&machine.data_dir);
+        } else {
+            command.arg("--no-register");
+        }
+        let result = command
+            .env("HOME", machine.home())
+            .env("SANGKAR_HOME", machine.home())
+            .env("SANGKAR_TELEMETRY", "off")
+            .output()
+            .expect("run sangkar index");
+        assert!(result.status.success(), "index failed: {result:?}");
+    };
+    index(&machine.tree);
+    let unrelated = machine.home().join("unrelated/tree");
+    fs::create_dir_all(&unrelated).unwrap();
+    // An actual gitfile does not make another directory a member of the worktree family.
+    fs::copy(worktree.join(".git"), unrelated.join(".git")).unwrap();
+    let unrelated_status = serde_json::json!({"repo": unrelated}).to_string();
+    let worktree_status = serde_json::json!({"repo": worktree_path}).to_string();
+    let worktree_search =
+        |symbol| serde_json::json!({"repo": worktree_path, "query": symbol}).to_string();
+    let calls = session_frames(&[
+        tool_call(2, "status", &worktree_status),
+        tool_call(3, "search", &worktree_search("worktree_only")),
+        tool_call(4, "search", &worktree_search("main_only")),
+        tool_call(5, "status", r#"{"repo":"tree"}"#),
+        tool_call(6, "status", &unrelated_status),
+    ]);
+    let cold = machine.session(&["--json"], &calls);
+    let envelope = |session: &Session, id| -> Value {
+        serde_json::from_str(&text_of(&session.answer(id))).unwrap()
+    };
+    for id in [2, 3] {
+        let cold_answer = envelope(&cold, id);
+        assert_eq!(cold_answer["status"], "bootstrapping", "{cold_answer}");
+        assert!(
+            cold_answer["summary"]
+                .as_str()
+                .unwrap()
+                .contains(worktree_path)
+        );
+    }
+    let main = envelope(&cold, 5);
+    assert_eq!(main["status"], "ok", "{main}");
+    assert_eq!(
+        main["payload"]["project"]["root"],
+        machine.tree.to_str().unwrap()
+    );
+    assert_eq!(main["payload"]["project"]["branch"], "main");
+    assert_eq!(main["payload"]["project"]["commit"], main_commit);
+    let unrelated = envelope(&cold, 6);
+    assert_eq!(unrelated["error"]["code"], "not_found", "{unrelated}");
+
+    index(&worktree);
+    let warm = machine.session(&["--json"], &calls);
+    let status = envelope(&warm, 2);
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["payload"]["project"]["root"], worktree_path);
+    assert_eq!(status["payload"]["project"]["branch"], "feature");
+    assert_eq!(status["payload"]["project"]["commit"], linked_commit);
+    let found = envelope(&warm, 3);
+    assert_eq!(found["status"], "ok", "{found}");
+    assert!(
+        found["payload"]["results"][0]["qn"]
+            .as_str()
+            .unwrap()
+            .ends_with("worktree_only")
+    );
+    let absent = envelope(&warm, 4);
+    assert_eq!(absent["status"], "not_found", "{absent}");
+    assert_eq!(absent["payload"]["results"], serde_json::json!([]));
+    let registry: Value =
+        serde_json::from_slice(&fs::read(machine.home().join("sangkar.json")).unwrap()).unwrap();
+    assert_eq!(registry["repos"], serde_json::json!([machine.tree]));
+}
+
 /// One graph answered on both surfaces: every envelope decodes to the same shape, key sets, key order,
 /// array lengths and values, numbers compared by *value* because TOON writes a whole-valued `f64` as an
 /// integer (`1.0` → `1`), which is what `search --detail ranking`'s `instability: 1.0` decodes back as.

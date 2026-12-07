@@ -17,7 +17,9 @@ and `install.sh` at the repository root downloads that tarball, verifies its sha
 with no interpreter in the path. The `webui-assets` feature splits the build: the default is Rust-only and answers 503 on `/`, while the release build embeds `webui/dist` so the dashboard is served by the binary. One target exists: Linux x86_64 with glibc 2.35 or newer, and `install.sh`
 refuses every other one in a single line.
 
-A call answers from one repository: `repo` selects among the registered ones, and a call that names
+A call answers from one repository: `repo` selects among the registered ones by exact path or unique
+basename, and a path may also name a linked worktree of a registered checkout (same Git common
+directory), answered from its own graph without auto-registration or a watcher. A call that names
 none falls back to `--repo-root` or the tree autodetected from `cwd` — so no tool takes a `project`
 argument.
 
@@ -56,6 +58,6 @@ argument.
   `## Usage` (`### MCP & Skill`, `### CLI`), `## License`. Maintainer material
   belongs in `docs/maintainers.md`, not in a new top-level README section.
 - `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` — the agent-facing text embedded as `INSTRUCTIONS_TEXT`;
-  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (5 490 bytes, 5 490 characters).
+  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (5 858 bytes, 5 858 characters).
 
 Changing behaviour that a doc specifies means changing the doc in the same commit.

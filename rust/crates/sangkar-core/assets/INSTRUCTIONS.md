@@ -1,10 +1,13 @@
 # Using the graph: five rules, seven tools, every registered repository
 
-The server serves every registered repository: pass `repo`, a path or a basename, to answer from
-another one. Omit it and the working directory's repository, or the only registered one, is used.
-A call naming an unregistered repository fails with `not_found` and a hint listing the registry. A
-background daemon watches registered repositories and this server does not, so an answer is only as
-fresh as its `read_status` generation. Check that before you trust it.
+The server serves every registered repository: pass `repo` to answer from another one. A bare name
+must match one registered basename (`ambiguous` when two share it). A path (absolute, containing a
+slash, or `.` or `..`) matches a registered checkout exactly, or a Git linked worktree of one; it
+never falls back to a basename match. A linked worktree answers from its own graph and is not
+registered or watched. Omit `repo` and the working directory's repository, or the only registered
+one, is used. Anything else fails with `not_found` and a hint listing the registry. A background
+daemon watches registered repositories and this server does not, so an answer is only as fresh as
+its `read_status` generation. Check that before you trust it.
 
 Every answer carries `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
 `truncation_reason`, `next` and `payload`. The envelope `status` is the outcome: `ok`, `ambiguous`
@@ -89,8 +92,9 @@ code.
   candidates, and an empty or partial list does not prove absence.
 - **Do not use `trace` to read source.** Read files with your own reader; `expand` with
   `what: source` is for the twenty-line case, not a viewer.
-- **Do not expect `repo` to work for an unregistered path.** Add the repository with
-  `sangkar repo add <path>`, and the next answer can name it.
+- **Do not expect `repo` to work for an unregistered path.** Only a linked worktree of a registered
+  checkout is served without registration. Add any other repository with `sangkar repo add <path>`,
+  and the next answer can name it.
 - **Do not use `index` as a query.** A rebuild is a repair.
 
 The surface is seven tools: `status`, `summary`, `trace`, `search`, `impact`, `expand` and `index`.

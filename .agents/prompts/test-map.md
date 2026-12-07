@@ -15,7 +15,7 @@ payload that moves on purpose moves its golden in the same commit.
 | the envelope, `emit()`, truncation, budgets, the `eq`→`gte` downgrade | `rust/crates/sangkar-core/tests/envelope_budget.rs`; the truncation point itself in `rust/crates/sangkar-core/src/budget.rs` |
 | a cursor's bytes: key order, integer spelling, base64url padding, the page arithmetic, expiry | `rust/crates/sangkar-core/tests/cursor_interop.rs`, over the vectors in `rust/tests/vectors/cursor_vectors.json`; `rust/crates/sangkar-core/src/cursor.rs` |
 | the error-code union, the one stderr line, the path and qn helpers | `rust/crates/sangkar-core/tests/kernel.rs`; `rust/crates/sangkar-core/src/log.rs` |
-| config precedence, the tree `sangkar` autodetects, the machine registry, which tree a call selects | `rust/crates/sangkar-core/tests/config_registry.rs` |
+| config precedence, the tree `sangkar` autodetects, the machine registry, which tree a call selects (exact path, unique basename, linked worktree path) | `rust/crates/sangkar-core/tests/config_registry.rs`; a linked worktree end to end in `rust/crates/sangkar-cli/tests/mcp_surface.rs` (`an_unregistered_linked_worktree_answers_only_from_its_own_index`) |
 | the instructions text shipped to an agent, and the `next_tools` table | `rust/crates/sangkar-core/tests/instructions.rs`, which pins `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` byte for byte |
 | the installation's settings file, one tree's settings file, its defaults and its clamp, the daemon's pid file | `rust/crates/sangkar-core/tests/settings_pidlock.rs`; `rust/crates/sangkar-core/src/pidlock.rs` |
 | the process facts a telemetry record carries (`runtime_version()`, os, arch, git) | `rust/crates/sangkar-core/tests/runtime.rs` |

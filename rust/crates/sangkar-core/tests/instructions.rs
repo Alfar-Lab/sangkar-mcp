@@ -1,30 +1,20 @@
-//! The shipped guide and the `next_tools` table, pinned against the TypeScript oracle.
-//!
-//! Every expectation here was read off `src/shared/instructions.ts` and its test
-//! (`tests/instructions.test.ts`), not re-derived: the guide is one deliverable published twice, so
-//! a silent edit to either copy is the whole failure mode these assertions exist to catch.
+//! The shipped guide and the tool routing table. The routing expectations originate from the
+//! TypeScript capture; the guide tracks the current behavior.
 
 use sangkar_core::instructions::{INSTRUCTIONS_TEXT, TOOL_NAMES, next_tools_for};
 
-/// `wc -c src/prompts/INSTRUCTIONS.md` — the byte count of the file `INSTRUCTIONS_TEXT` embeds,
+/// The byte count of `sangkar-core/assets/INSTRUCTIONS.md`, which `INSTRUCTIONS_TEXT` embeds,
 /// trailing newline included. Pinned as a literal so an edit to either side fails the build.
-const INSTRUCTIONS_BYTES: usize = 5490;
+const INSTRUCTIONS_BYTES: usize = 5858;
 
 /// The same text counted in characters. A byte count alone would accept a swap of a two-byte dash
 /// for two ASCII bytes; the pair of pins closes the cheap way to keep the byte count and lose the
-/// guide. `python3 -c 'print(len(open("src/prompts/INSTRUCTIONS.md").read()))'` gives this number.
-const INSTRUCTIONS_CHARS: usize = 5490;
+/// guide.
+const INSTRUCTIONS_CHARS: usize = 5858;
 
 #[test]
 fn the_guide_embeds_the_pinned_bytes() {
-    // `wc -c src/prompts/INSTRUCTIONS.md` and this constant have to agree, so the file cannot grow
-    // or shrink without a test going red on both sides of the port.
-    assert_eq!(
-        INSTRUCTIONS_TEXT.len(),
-        INSTRUCTIONS_BYTES,
-        "INSTRUCTIONS_TEXT no longer matches src/prompts/INSTRUCTIONS.md; re-run \
-         `wc -c src/prompts/INSTRUCTIONS.md` and update this pin only if the TypeScript side moved too"
-    );
+    assert_eq!(INSTRUCTIONS_TEXT.len(), INSTRUCTIONS_BYTES);
     assert_eq!(
         INSTRUCTIONS_TEXT.chars().count(),
         INSTRUCTIONS_CHARS,

@@ -37,7 +37,7 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/src/registry.rs       the machine registry and which tree a call selects
   rust/crates/sangkar-core/src/pidlock.rs        the daemon's pid file: acquire, heartbeat, release, reclaim
   rust/crates/sangkar-core/src/runtime.rs        the process facts telemetry records
-  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 5490 bytes
+  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 5858 bytes
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
 
 rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, migrations, publish

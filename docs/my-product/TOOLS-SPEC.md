@@ -248,13 +248,19 @@ The registry is `<home>/sangkar.json`, the list `sangkar repo add|remove|list` m
 is stored canonicalised, so `~` is expanded, a relative spelling is resolved and symlinks are
 followed before any comparison.
 
-**Resolution order** — `selectRepo` in `src/shared/registry.ts` is the whole contract:
+**Resolution order** — `select_repo` in `rust/crates/sangkar-core/src/registry.rs`:
 
-1. **A supplied `repo` is honoured first.** It is matched against the registry as a path, then as a
-   basename. A name that matches no entry is `not_found`; a basename two entries share is
-   `ambiguous`, with the tie in the message and the registry in the hint. This holds *whatever the
-   process was pinned to*: an explicit request that silently fell back to `--repo-root` would be a
-   confident answer about the wrong tree. On the CLI the same argument is `--repo <path|name>`.
+1. **A supplied `repo` is honoured first, resolved by its form.** An exact canonical registry match
+   wins. A *bare name* (no slash, not `.` or `..`) that is not an exact match is matched against
+   registry basenames; a name that matches no entry is `not_found`, and a basename two entries share
+   is `ambiguous`, with the tie in the message and the registry in the hint. An *explicit path*
+   (absolute, containing a slash, or `.` / `..`) never falls back to a basename match. If it is not
+   registered, it can still resolve to a Git **linked worktree** whose Git metadata points back to
+   the requested checkout and whose common Git directory matches a registered checkout. Sangkar
+   uses only that worktree’s graph and returns `bootstrapping` if it is absent. This does not register
+   the worktree or start a watcher. Any other unregistered path is `not_found`. An explicit request
+   never falls back to `--repo-root`. The published schema is unchanged; on the CLI the selector is
+   `--repo <path|name>`.
 2. **Otherwise an explicit `--repo-root` supplies the default tree**, honoured without consulting
    the registry — which keeps the ad-hoc invocation on an unregistered tree working.
 3. **Otherwise the working directory.** The registry entry whose canonical root equals the

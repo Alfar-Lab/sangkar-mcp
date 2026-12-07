@@ -7,9 +7,9 @@
 A read-only MCP server over one repository's call graph, and the `sangkar` command that serves the
 same seven tools from a shell. It indexes the tree into a SQLite database and answers four things:
 what state the graph is in, what is connected to a symbol, what a change reaches, and what the index
-could not cover. Each call answers from one repository — `repo`, a registered path or basename,
-selects it; omitting the argument takes the working directory's repository, or the only registered
-one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph with
+could not cover. Each call answers from one repository. `repo` accepts a registered path, a unique
+registered basename, or a linked worktree path. Omitting it uses the working directory’s repository
+or the only registered one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph with
 per-node architecture health and blast radius, a tool console with JSON and TOON output, and live
 telemetry; `SANGKAR_PASSWORD` puts the same dashboard behind a password for a tunnel.
 
@@ -276,8 +276,8 @@ token starting with `--` is a flag, never a directory name. An unregistered tree
 command at a time by naming it with `--repo-root`, but its graph is only as fresh as the last
 `sangkar index`.
 
-A linked worktree is a second tree with a second database, so a client registers it as a second
-`mcpServers` entry with its own paths:
+A linked worktree has its own database. To pin an MCP session to one checkout, configure that
+checkout’s paths:
 
 ```json
 {
@@ -291,9 +291,14 @@ A linked worktree is a second tree with a second database, so a client registers
 }
 ```
 
-Add a second entry beside it (`sangkar-app-feature`) with `--repo-root /work/app.feature` and
-`--data-dir /work/app.feature/.sangkar`; sharing one data dir is not a merge, and the second server
-answers `wrong_project_db` naming the tree the graph belongs to.
+If `/work/app` is registered, pass `{"repo":"/work/app.feature"}` to query its linked worktree
+from the same MCP session. Sangkar uses that worktree’s own graph. If the graph is absent, it
+returns `bootstrapping`; it does not register the worktree, start a watcher, or fall back to a
+basename match.
+
+To pin a separate session to the worktree, use `--repo-root /work/app.feature` and
+`--data-dir /work/app.feature/.sangkar`. Sharing one data directory between checkouts causes
+`wrong_project_db`.
 
 `agent/SKILL.md` is a portable [Agent Skills](https://agentskills.io/specification) skill telling an
 agent which tool to call, in what order, and how to read the envelope it gets back. `agent/install.sh`

@@ -14,6 +14,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -380,10 +381,69 @@ fn against_cwd(root: &str, cwd: &Path) -> PathBuf {
     }
 }
 
+/// Read Git metadata at this exact checkout, ignoring inherited location overrides.
+fn git_dir(root: &Path, flag: &str) -> Option<PathBuf> {
+    let output = Command::new("git")
+        .arg("--no-pager")
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .args(["rev-parse", "--path-format=absolute", flag])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = std::str::from_utf8(output.stdout.strip_suffix(b"\n")?).ok()?;
+    fs::canonicalize(path).ok()
+}
+
+/// Git stores this checkout's metadata under `<common>/worktrees/<id>`. Check the backlink
+/// too: a copied gitfile is not a linked worktree.
+fn linked_common_dir(root: &Path) -> Option<PathBuf> {
+    let checkout = root.join(".git");
+    if !checkout.is_file() {
+        return None;
+    }
+    let admin = git_dir(root, "--absolute-git-dir")?;
+    let common = git_dir(root, "--git-common-dir")?;
+    let backlink = admin.join("gitdir");
+    if admin.parent() != Some(common.join("worktrees").as_path()) || !backlink.is_file() {
+        return None;
+    }
+    let path = fs::read_to_string(backlink).ok()?;
+    // Git can write relative backlinks, resolved against the administrative directory.
+    let path = admin.join(path.strip_suffix('\n').unwrap_or(&path));
+    (fs::canonicalize(path).ok()? == checkout).then_some(common)
+}
+
+fn is_registered_linked_worktree(root: &Path, registry: &Registry) -> bool {
+    if registry.repos.is_empty() {
+        return false;
+    }
+    let Some(common) = linked_common_dir(root) else {
+        return false;
+    };
+    registry.repos.iter().any(|registered| {
+        let dot_git = registered.join(".git");
+        if dot_git.is_dir() {
+            fs::canonicalize(dot_git).is_ok_and(|path| path == common)
+        } else {
+            // Another linked checkout or a main checkout using `--separate-git-dir`.
+            dot_git.is_file() && git_dir(registered, "--git-common-dir").as_ref() == Some(&common)
+        }
+    })
+}
+
 /// Resolves the repository a call is about. The order is the whole contract:
 ///
-/// 1. a supplied `requested` — matched as a path, then as a basename — always wins, because an
-///    explicit request that silently fell back to a pin is a wrong answer, not a default;
+/// 1. a supplied `requested` always wins: exact registered path, then a verified linked worktree
+///    for path-shaped requests, or a registered basename for a bare name. A path never falls back
+///    to a different checkout with the same basename;
 /// 2. otherwise a non-empty `pinned_root` wins without reading the registry, which keeps ad-hoc
 ///    invocations (`--repo-root <unregistered tree>`) working;
 /// 3. otherwise the working directory, then the only registered repo, then a refusal.
@@ -406,6 +466,20 @@ pub fn select_repo(input: &SelectRepoInput<'_>) -> Result<PathBuf, AppError> {
         if input.registry.repos.contains(&requested_root) {
             return Ok(requested_root);
         }
+        let not_registered = || {
+            AppError::new(
+                ErrorCode::NOT_FOUND,
+                format!("repo \"{requested}\" is not registered"),
+            )
+            .with_hint(hint.clone())
+        };
+        if matches!(requested, "." | "..") || requested.chars().any(std::path::is_separator) {
+            return if is_registered_linked_worktree(&requested_root, input.registry) {
+                Ok(requested_root)
+            } else {
+                Err(not_registered())
+            };
+        }
         let name = requested_root
             .file_name()
             .map(std::ffi::OsStr::to_os_string);
@@ -417,13 +491,7 @@ pub fn select_repo(input: &SelectRepoInput<'_>) -> Result<PathBuf, AppError> {
             .collect();
         match by_name.as_slice() {
             [single] => return Ok((*single).clone()),
-            [] => {
-                return Err(AppError::new(
-                    ErrorCode::NOT_FOUND,
-                    format!("repo \"{requested}\" is not registered"),
-                )
-                .with_hint(hint));
-            }
+            [] => return Err(not_registered()),
             several => {
                 let name = name.map_or_else(
                     || requested_root.to_string_lossy().into_owned(),
