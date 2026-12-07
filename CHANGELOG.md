@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.0-beta.1] — 2026-12-07
+
+- **Architecture health in the seven tools.** Every publish now measures each symbol's afferent and efferent coupling and the component it sits in, and the signal travels inside answers the tools already give: `summary` ends every scope with `health: { cycles, orphans }`, and `detail: "health"` lists the circular dependency chains with their member symbols and the orphan candidates; `search --detail ranking` adds `instability` and the hub, cycle and orphan `flags`; `trace` marks the neighbour whose edge closes a loop; `impact` weighs cycle participation and the widest dependant's instability into `risk`. No eighth tool, and tool names, arguments and the compact `search` answer are unchanged.
+- **Dashboard: blast radius and a health drawer.** Clicking a node gives its blast radius — the reverse closure no tool answers, because `expand` caps depth at 4 — beside the inspector's metrics, and the drawer lists cycles, orphans and coupling hubs under three tabs, each row selecting what it names.
+- **Dashboard: filters, navigation and camera.** Edge types filter the graph and the layout re-flows around what remains; disconnected components pack into columns; hovered labels stay readable; node circles scale with degree; the wheel zooms around the pointer; and the camera glides to a selection instead of cutting. The Explorer lists files and their symbols, the selected node's one-hop relationships sit on the right, and selecting a symbol in either focuses its node without refetching the projection.
+- **Dashboard: password for a tunnel.** With `SANGKAR_PASSWORD` set, the listener accepts whatever hostname a tunnel forwards and requires a signed session token on every API call; static assets and `/healthz` stay open so the login page loads. Tokens last seven days and cannot be revoked one at a time — changing the password signs every session out. Unset keeps the exact-`Host` loopback listener unchanged, and TLS still terminates at the tunnel.
+- **Dashboard identity.** The Sangkar mark heads the header and stands as the favicon, and the README shows both pages.
+- **Upgrade step:** the schema moves to v5, adding coupling and cycle columns to `node_metrics`. The next index run applies the migration — the daemon's watcher does, and `sangkar index` does by hand — and until it runs, `summary` and `search` answer `internal` because the columns are missing. The counts come from a publish, so run `sangkar index --mode full --force` once after upgrading: a migrated database that has not re-indexed reports `cycles: 0`.
+
 ## [0.10.0-beta.1] — 2026-12-03
 
 - Browse registered repositories in the daemon’s loopback dashboard. Explore files and symbols, navigate the project graph by mouse or keyboard, and inspect calls, containment, inheritance, and imports.
@@ -27,6 +36,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.11.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.11.0-beta.1
 [0.10.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.10.0-beta.1
 [0.9.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.9.0-beta.1
 [0.8.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.8.0-beta.1
