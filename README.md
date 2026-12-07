@@ -9,9 +9,9 @@ same seven tools from a shell. It indexes the tree into a SQLite database and an
 what state the graph is in, what is connected to a symbol, what a change reaches, and what the index
 could not cover. Each call answers from one repository — `repo`, a registered path or basename,
 selects it; omitting the argument takes the working directory's repository, or the only registered
-one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph, a
-tool console with JSON and TOON output, and live telemetry; `SANGKAR_PASSWORD` puts the same
-dashboard behind a password for a tunnel.
+one. The daemon serves a loopback dashboard with a project explorer, an interactive call graph with
+per-node architecture health and blast radius, a tool console with JSON and TOON output, and live
+telemetry; `SANGKAR_PASSWORD` puts the same dashboard behind a password for a tunnel.
 
 ![The Sangkar page of the dashboard: the call graph around one symbol of an indexed repository, with
 the file explorer, the symbol's incoming and outgoing relationships, and the tool console](assets/sangkar-symbol-graph.png)
@@ -51,7 +51,7 @@ skips pre-releases and every release so far is one.
 
 | Flag | Effect |
 |---|---|
-| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.10.0-beta.1` and `--version 0.10.0-beta.1` name the same release |
+| `--version V` | install that release instead of the newest; a leading `v` is stripped, so `--version v0.11.0-beta.1` and `--version 0.11.0-beta.1` name the same release |
 | `--bin-dir DIR` | install somewhere other than `$HOME/.local/bin` |
 | `--no-service` | install only the binary; leave any existing service unchanged |
 | `--dry-run` | print the version, URL, destination and service plan without changing anything |
@@ -75,7 +75,7 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.10.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.11.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's `--version` flag; the CLI has no flag that prints a version.
 
@@ -235,9 +235,9 @@ event. The text part of a `tools/call` result is the same envelope the CLI print
 | Tool | What it answers |
 |---|---|
 | `status` | The generation being served, how stale the tree is, and per-path coverage. Use `detail: "diagnostics"` for the language census and other diagnostics. Call it before saying something does not exist. |
-| `summary` | The situation in a few hundred tokens: the working-tree diff (default), the whole repo, or one area, with risk, blast radius and test gaps. |
-| `trace` | Callers, callees, implementers, importers and tests for one query, grouped by edge and tier; several matches come back as candidates, not a guess. |
-| `search` | Symbols by keyword (BM25) with file and line ranges. Use `detail: "ranking"` for scores and in/out degrees. |
+| `summary` | The situation in a few hundred tokens: the working-tree diff (default), the whole repo, or one area, with risk, blast radius and test gaps, then a `health` block of the graph's cycle and orphan counts; `detail: "health"` lists the circular dependency chains and orphan symbol candidates. |
+| `trace` | Callers, callees, implementers, importers and tests for one query, grouped by edge and tier; several matches come back as candidates, not a guess, and the neighbour whose edge closes a dependency cycle carries `cycle: true`. |
+| `search` | Symbols by keyword (BM25) with file and line ranges. Use `detail: "ranking"` for scores, in/out degrees, `instability`, and the hub, cycle and orphan `flags`. |
 | `impact` | What a change set reaches: dependents, affected entry points, the tests that cover them, and a risk score; defaults to the working-tree diff. |
 | `expand` | More detail for one item from an earlier answer — `members`, `edges`, short `source`, or `coverage`. |
 | `index` | Force a full or fast re-index, or repair a graph the daemon could not fix. Not for normal use. |
