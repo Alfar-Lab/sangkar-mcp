@@ -575,7 +575,7 @@ test('graph: the wheel zooms around the pointer without refetching the projectio
   expect(calls.projection).toHaveLength(1);
 });
 
-test('graph: dense node circles keep their screen radius when zooming', async ({ page, daemon }) => {
+test('graph: dense node circles scale with zoom above and below fit', async ({ page, daemon }) => {
   const { a } = daemon.repos;
   const nodes = Array.from({ length: 1000 }, (_, i) => ({
     ...FN_NODE, id: String(i + 3), x: 1000 + (i % 40) * 200, y: 1000 + Math.floor(i / 40) * 320,
@@ -607,14 +607,16 @@ test('graph: dense node circles keep their screen radius when zooming', async ({
   await expect(overview.getByText('Updating layout…', { exact: true })).toBeHidden();
   const sizes = () => canvas.evaluate(el => {
     const radii = el.nodeRadii ?? [];
-    return { count: radii.length, leaf: Math.min(...radii), hub: Math.max(...radii) };
+    const rounded = radius => Number(radius.toFixed(2));
+    return { leaf: rounded(Math.min(...radii)), hub: rounded(Math.max(...radii)) };
   });
-  await expect.poll(sizes).toEqual({ count: 1000, leaf: 2, hub: 6 });
+  await expect.poll(sizes).toEqual({ leaf: 2, hub: 6 });
   await overview.getByRole('button', { name: 'Zoom in' }).click();
-  await expect.poll(async () => (await sizes()).count).toBeLessThan(1000);
-  expect(await sizes()).toMatchObject({ leaf: 2, hub: 6 });
+  await expect.poll(sizes).toEqual({ leaf: 3.2, hub: 9.6 });
+  await overview.getByRole('button', { name: 'Fit graph' }).click();
+  await expect.poll(sizes).toEqual({ leaf: 2, hub: 6 });
   await overview.getByRole('button', { name: 'Zoom out' }).click();
-  await expect.poll(sizes).toEqual({ count: 1000, leaf: 2, hub: 6 });
+  await expect.poll(sizes).toEqual({ leaf: 1.25, hub: 3.75 });
 });
 
 test('graph: the pointer becomes a hand over a node', async ({ page, daemon }) => {

@@ -280,7 +280,7 @@ const NODE_RADIUS_MIN = 2;
 const NODE_RADIUS_FULL_COUNT = 400;
 const NODE_RADIUS_DENSE_COUNT = 1000;
 
-// Screen-pixel radius: smaller for dense graphs, fixed across camera zoom levels.
+// Screen-pixel base radius at fit zoom: smaller for dense graphs to preserve whitespace.
 export function nodeRadius(nodeCount) {
   const count = Number.isFinite(nodeCount) ? nodeCount : 0;
   const spread = NODE_RADIUS_DENSE_COUNT - NODE_RADIUS_FULL_COUNT;

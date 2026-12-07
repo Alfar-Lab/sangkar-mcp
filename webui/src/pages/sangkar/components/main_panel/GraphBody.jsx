@@ -42,8 +42,7 @@ const WHEEL_ZOOM_RATE = 0.0015; // Per pixel of wheel delta; a 100 px notch is a
 const DRAG_THRESHOLD = 4;
 // Long enough to read as a move, short enough not to lag behind a click.
 const FOCUS_GLIDE_MS = 320;
-// The canvas holds the whole projection, so the draw loop culls to its own bounds. The margin keeps a
-// circle or a label that straddles an edge from popping in a frame late.
+// Cull to canvas bounds with room for labels and rings, plus the zoomed radius for nodes.
 const CULL_MARGIN = 32;
 // Stand-in camera while no layout is on screen, so the handlers stay total without drawing anything.
 const NO_VIEW = { zoom: 1, cx: 0, cy: 0 };
@@ -276,7 +275,7 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
   const fit = useMemo(() => (rendered.bounds ? fitCamera(rendered.bounds, width, height) : null), [rendered.bounds, width, height]);
   const view = camera ?? fit ?? NO_VIEW;
   const { zoom, cx, cy } = view;
-  const baseRadius = nodeRadius(nodes.length);
+  const baseRadius = nodeRadius(nodes.length) * (fit ? zoom / fit.zoom : 1);
   const counts = useMemo(() => edgeCounts(rendered.edges), [rendered.edges]);
   const radiusFor = useCallback(node => baseRadius * edgeRadiusScale(counts.get(node.id) ?? 0), [baseRadius, counts]);
   const hitRadiusFor = node => Math.max(HIT_RADIUS, radiusFor(node));
@@ -378,8 +377,8 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     const color = token => vars.getPropertyValue('--color-' + token).trim();
     const palette = new Map(COLORS.map(kind => [kind, color('node-' + kind)]));
     const at = node => toScreen(view, width, height, node.x, node.y);
-    const near = point => point.x >= -CULL_MARGIN && point.x <= width + CULL_MARGIN
-      && point.y >= -CULL_MARGIN && point.y <= height + CULL_MARGIN;
+    const near = (point, margin = CULL_MARGIN) => point.x >= -margin && point.x <= width + margin
+      && point.y >= -margin && point.y <= height + margin;
 
     // The canvas holds the whole projection, so every screen point is computed once and the draw loop
     // culls to the canvas: an edge is drawn only when both of its ends are near it.
@@ -388,8 +387,9 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     for (const node of nodes) {
       const point = at(node);
       screen.set(node.id, point);
-      if (near(point)) {
-        point.radius = radiusFor(node);
+      const radius = radiusFor(node);
+      if (near(point, CULL_MARGIN + radius)) {
+        point.radius = radius;
         inView.push(node);
       }
     }
