@@ -25,7 +25,7 @@
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,6 +57,25 @@ const STALE_SIDECAR_HINT: &str = concat!(
     "the data directory is not writable; a stale sidecar must never be left beside ",
     "a published graph"
 );
+
+/// The hint a rename that was refused for a reason other than a held file is reported with: the one
+/// rule [`publish`] cannot enforce for its caller.
+const RENAME_DIRECTORY_HINT: &str =
+    "the stage and the live file must be in the same directory (same filesystem)";
+
+/// What a Windows publish spends waiting for a reader to let go of the live file: 5 000 ms.
+///
+/// The number encodes a measurement of the ordinary reader, not a tolerance: a session refreshes
+/// its handle on every call (`sangkar-cli`'s `store_lifecycle::refresh_store` builds the
+/// replacement and drops the previous one), so the handle a publish meets lasts one call, and any
+/// reader still there five seconds later is not that case. What the budget cannot cover is a handle
+/// held on purpose — an editor, a backup, a query that runs for minutes — and no budget would: the
+/// failure after the budget is an operator's signal, never a skipped publish. The limit is the
+/// product's, stated in `DATABASE.md` §5.
+pub const PUBLISH_RETRY_BUDGET_MS: u64 = 5_000;
+
+/// One wait inside [`PUBLISH_RETRY_BUDGET_MS`]: 200 ms, i.e. 25 steps across the whole budget.
+pub const PUBLISH_RETRY_STEP_MS: u64 = 200;
 
 /// What the stage was seeded from: the live graph, or nothing at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,9 +306,87 @@ pub fn stage_path(live_path: &Path) -> Result<PathBuf, AppError> {
     ))
 }
 
-/// Removes one file if it is there; a missing file is a no-op, nothing else is.
+/// Runs one filesystem attempt, retrying a sharing violation for at most
+/// [`PUBLISH_RETRY_BUDGET_MS`] in [`PUBLISH_RETRY_STEP_MS`] waits.
+///
+/// The failure it retries is Windows-only and structural: `MoveFileEx` — what `fs::rename` is —
+/// refuses to replace a file while a handle on it is open without `FILE_SHARE_DELETE`, and SQLite's
+/// win32 VFS opens a database with `FILE_SHARE_READ | FILE_SHARE_WRITE` only
+/// (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:53697-53701`). A publish that meets a reader therefore
+/// sees `ERROR_ACCESS_DENIED` (5) or `ERROR_SHARING_VIOLATION` (32) instead of the rename landing,
+/// and the budget is what turns a momentary reader into a delay rather than a failed index run.
+/// The sidecar removals take the same path: `DeleteFile` on a file another handle still maps fails
+/// the same way, and a sidecar that will not go is an error after the budget, as it always was.
+#[cfg(windows)]
+fn retry_on_sharing_violation<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut waited_ms = 0;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            // One more step must still fit in the budget: with 5 000 ms and 200 ms that is exactly
+            // 25 waits, so the refusal is reported when the budget is spent, not before.
+            Err(error)
+                if is_sharing_violation(&error)
+                    && waited_ms + PUBLISH_RETRY_STEP_MS <= PUBLISH_RETRY_BUDGET_MS =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(PUBLISH_RETRY_STEP_MS));
+                waited_ms += PUBLISH_RETRY_STEP_MS;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The one attempt Unix needs: `rename(2)` replaces the directory entry while a reader keeps the
+/// descriptor it opened, so there is no sharing rule to wait out and no retry to spend.
+#[cfg(not(windows))]
+fn retry_on_sharing_violation<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    attempt()
+}
+
+/// Whether `error` is Windows refusing a file operation because a handle is still open.
+///
+/// Keyed on the raw OS code, not on [`ErrorKind::PermissionDenied`], and the difference is measured:
+/// `ERROR_ACCESS_DENIED` (5) decodes to that kind, but `ERROR_SHARING_VIOLATION` (32) has no arm in
+/// the toolchain's own table (`rustc 1.100.0`'s `sys/io/error/windows.rs`,
+/// `decode_error_kind`) and arrives as `Uncategorized` — a kind check would silently drop the case
+/// this retry exists for, and the publish would fail on its first attempt instead of after the
+/// budget. Both codes mean one thing to a caller: the file is in use by another process.
+#[cfg(windows)]
+fn is_sharing_violation(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5) | Some(32))
+}
+
+/// The hint a failed rename carries. On Windows a sharing violation that outlived the budget is a
+/// file another process is still holding, and this crate can name neither that process nor its pid —
+/// that needs the Restart Manager, a dependency it does not have — so the hint names the file, the
+/// budget that was spent and the processes that hold it; anything else keeps the directory rule.
+#[cfg(windows)]
+fn rename_hint(error: &io::Error, live_path: &Path) -> String {
+    if !is_sharing_violation(error) {
+        return RENAME_DIRECTORY_HINT.to_owned();
+    }
+    format!(
+        "another process is holding {} open after {PUBLISH_RETRY_BUDGET_MS} ms of retries; Windows \
+         refuses to rename over a file a SQLite handle has open (no FILE_SHARE_DELETE), so close the \
+         session, daemon or SQLite tool that has it open and publish again — the previous generation \
+         is still serving",
+        live_path.display()
+    )
+}
+
+/// Unix keeps the directory rule alone: `rename(2)` has no sharing violation, and the attempt it
+/// makes is the only one it spends.
+#[cfg(not(windows))]
+fn rename_hint(_error: &io::Error, _live_path: &Path) -> String {
+    RENAME_DIRECTORY_HINT.to_owned()
+}
+
+/// Removes one file if it is there; a missing file is a no-op, nothing else is. A file another
+/// process still holds is an error after the Windows budget, never a skip: a sidecar left beside a
+/// published graph is a log the next reader would apply to the wrong database.
 fn remove_if_present(path: &Path) -> Result<(), AppError> {
-    match fs::remove_file(path) {
+    match retry_on_sharing_violation(|| fs::remove_file(path)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(
@@ -613,7 +710,14 @@ fn seal_on(conn: &Connection, stage_file: &Path) -> Result<SealReport, AppError>
 /// throw away committed data if the swap then failed. The sidecars are removed after it because
 /// they describe the file that is no longer there — the newly published file is in
 /// `journal_mode = DELETE`, so any `-wal`/`-shm`/`-journal` beside it is a leftover and must not be
-/// interpreted against it.
+/// interpreted against it. The live file is never deleted to get a reader out of the way: emptying
+/// the path first trades the "never publish a partial graph" rule for freshness, and the rename is
+/// the only path to the live file.
+///
+/// On Windows the rename can be refused by a reader's open handle, and that refusal is waited out
+/// inside [`PUBLISH_RETRY_BUDGET_MS`] before it is reported; see [`retry_on_sharing_violation`]. A
+/// publish that fails that way has changed nothing: the live file's bytes and its sidecars are the
+/// previous generation's, and the sealed stage is still there to publish once the reader is gone.
 pub fn publish(stage_file: &Path, live_path: &Path) -> Result<(), AppError> {
     assert_filesystem_path(live_path)?;
     assert_filesystem_path(stage_file)?;
@@ -635,13 +739,13 @@ pub fn publish(stage_file: &Path, live_path: &Path) -> Result<(), AppError> {
         .with_hint("stage, write and seal before publishing"));
     }
 
-    fs::rename(stage_file, live_path).map_err(|error| {
+    retry_on_sharing_violation(|| fs::rename(stage_file, live_path)).map_err(|error| {
         AppError::internal(format!(
             "cannot rename {} over {}: {error}",
             stage_file.display(),
             live_path.display()
         ))
-        .with_hint("the stage and the live file must be in the same directory (same filesystem)")
+        .with_hint(rename_hint(&error, live_path))
     })?;
 
     for suffix in SIDECARS {
@@ -775,5 +879,27 @@ mod tests {
     #[test]
     fn stage_infix_is_pinned() {
         assert_eq!(STAGE_INFIX, ".stage.");
+    }
+
+    /// The retry's predicate. It cannot be reached on this platform at all and needs no held file to
+    /// be wrong, so the two codes it exists for — and the two neighbouring errors it must not treat
+    /// as a sharing violation — are pinned here.
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_is_the_two_windows_codes() {
+        use std::io;
+
+        use super::is_sharing_violation;
+
+        assert!(is_sharing_violation(&io::Error::from_raw_os_error(5)));
+        assert!(is_sharing_violation(&io::Error::from_raw_os_error(32)));
+        assert!(
+            !is_sharing_violation(&io::Error::from_raw_os_error(2)),
+            "a missing file is not a held one"
+        );
+        assert!(
+            !is_sharing_violation(&io::Error::new(io::ErrorKind::PermissionDenied, "no code")),
+            "no OS code is no evidence of a holder"
+        );
     }
 }

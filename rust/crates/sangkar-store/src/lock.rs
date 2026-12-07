@@ -492,19 +492,14 @@ impl<'a> Scanner<'a> {
     }
 }
 
-/// `kill(pid, 0)` by the only route this crate has: whether `/proc/<pid>` exists.
+/// Whether the recorded pid still belongs to a running process, answered by
+/// [`sangkar_core::platform::process_alive`].
 ///
-/// `sangkar-store` depends on `sangkar-core` and `rusqlite` only, so it may not call libc's
-/// `kill`, and the migration ships the Linux x64 target (the plan's maintainer decision), where a
-/// pid has a `/proc` entry exactly while it is alive. The errno rule is preserved rather than
-/// reduced to existence: only a *missing* entry counts as dead, so any other error — the `EPERM`
-/// of another user's pid, for instance — stays alive, exactly as the TypeScript treats every errno
-/// except `ESRCH`.
+/// The answer is delegated because the daemon's pid lock asks the same question and a second copy
+/// is how the two locks would drift apart on a target where only one file has a probe. Staleness
+/// stays here: the mtime rule is this lock's own clock, refreshed by [`heartbeat`].
 fn is_alive(pid: u32) -> bool {
-    match fs::metadata(format!("/proc/{pid}")) {
-        Ok(_) => true,
-        Err(error) => error.kind() != ErrorKind::NotFound,
-    }
+    sangkar_core::platform::process_alive(pid)
 }
 
 fn age_ms(modified: SystemTime) -> u64 {

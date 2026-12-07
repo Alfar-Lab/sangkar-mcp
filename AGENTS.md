@@ -11,11 +11,14 @@ surfaces with identical behaviour: an MCP server (`sangkar mcp`, stdio) and a sh
 X*, *what is going on here*, *what can this change reach*.
 
 It is one native binary: the Cargo workspace under `rust/`, whose `sangkar-cli` crate is the `sangkar` command
-and whose `main.rs` is the entry point. It ships as a release tarball — one `sangkar` at the archive root —
-and `install.sh` at the repository root downloads that tarball, verifies its sha256 against the release's
-`SHA256SUMS`, and installs the binary. The server, the indexer, the daemon and the report are that binary,
-with no interpreter in the path. The `webui-assets` feature splits the build: the default is Rust-only and answers 503 on `/`, while the release build embeds `webui/dist` so the dashboard is served by the binary. One target exists: Linux x86_64 with glibc 2.35 or newer, and `install.sh`
-refuses every other one in a single line.
+and whose `main.rs` is the entry point. It ships as two release archives — one `sangkar` at the tarball
+root, one `sangkar.exe` at the zip root — and the installers at the repository root download their
+platform's archive, verify its sha256 against the release's `SHA256SUMS`, and install the binary. The
+server, the indexer, the daemon and the report are that binary, with no interpreter in the path. The
+`webui-assets` feature splits the build: the default is Rust-only and answers 503 on `/`, while the release
+build embeds `webui/dist` so the dashboard is served by the binary. Two targets exist: a Linux x86_64
+tarball for glibc 2.35 or newer, and a Windows x86_64 zip — `install.sh` refuses every non-Linux target in
+a single line, and `install.ps1` refuses every non-Windows one the same way.
 
 A call answers from one repository: `repo` selects among the registered ones by exact path or unique
 basename, and a path may also name a linked worktree of a registered checkout (same Git common

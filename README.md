@@ -31,9 +31,13 @@ same seven tools the shell and the MCP client call.
   `sangkar` is one native binary: no Node, no Bun, no JavaScript engine, no interpreter on `PATH`, and
   no dependency tree to install before indexing. The server, indexer, daemon and dashboard ship in
   that binary.
-- **macOS and Windows have no native build.** Both stay on the last TypeScript release,
-  `sangkar-mcp@0.6.0-beta.1` — still on the registry, unmaintained. The installer refuses every other
-  target — macOS, Windows, arm64, 32-bit and musl — with one line naming the platform it supports.
+- **Windows 10/11 x86_64** — a native MSVC build, installed by `install.ps1` into
+  `%LOCALAPPDATA%\Programs\sangkar\bin`, with the daemon as a logon task. The same one binary: no
+  Node, no Bun, no WSL, no interpreter on `PATH`.
+- **macOS has no native build.** It stays on the last TypeScript release,
+  `sangkar-mcp@0.6.0-beta.1` — still on the registry, unmaintained. Each installer refuses every
+  other target — `install.sh` macOS, Windows, arm64, 32-bit, musl and a glibc older than 2.35;
+  `install.ps1` anything but a Windows x86_64 host — with one line naming the platform it supports.
 - Reading an existing graph needs no network, daemon or index step: the daemon keeps it fresh,
   the server only reads.
 
@@ -58,8 +62,9 @@ skips pre-releases and every release so far is one.
 | `--uninstall` | stop and remove the installer-managed service for that binary, then remove the binary; keep settings, graphs and user lingering |
 | `-h`, `--help` | usage |
 
-The script supports Linux x86_64 with glibc 2.35 or newer and refuses every other target with one
-line naming what is supported. It prints the `export PATH=` line when `~/.local/bin` is not on `PATH`.
+`install.sh` supports Linux x86_64 with glibc 2.35 or newer and still refuses a non-Linux host — any
+other target — with one line naming what is supported. It prints the `export PATH=` line when
+`~/.local/bin` is not on `PATH`.
 
 Run the installer as your normal user, not with `sudo`. With a systemd user manager, the
 installer enables `sangkar.service` and starts the daemon in the background. It also tries to
@@ -75,12 +80,46 @@ journalctl --user -u sangkar.service
 sangkar daemon status
 ```
 
-`0.11.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
-`[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
-installer's `--version` flag; the CLI has no flag that prints a version.
+**Windows** — x86_64, in Windows PowerShell 5.1 or PowerShell 7; nothing is escalated:
 
-**macOS and Windows** install `sangkar-mcp@0.6.0-beta.1` from the registry: the last TypeScript build,
-unmaintained, kept because those platforms have no native one. It needs Bun.
+```powershell
+irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex
+```
+
+It reads the newest release from the releases list, for the reason above, downloads
+`sangkar-<version>-x86_64-pc-windows-msvc.zip`, checks that archive's sha256 against the
+`SHA256SUMS` published beside it, and only then unpacks the single `sangkar.exe` into
+`%LOCALAPPDATA%\Programs\sangkar\bin`. A mismatch stops it before anything is written. It refuses a
+host that is not Windows, or an architecture that is not AMD64, in one line.
+
+| Flag | Effect |
+|---|---|
+| `-Version V` | install that release instead of the newest; a leading `v` is stripped, so `-Version v0.12.0-beta.1` and `-Version 0.12.0-beta.1` name the same release |
+| `-BinDir DIR` | install somewhere other than `%LOCALAPPDATA%\Programs\sangkar\bin` |
+| `-NoService` | install only the binary; leave any existing logon task unchanged |
+| `-DryRun` | print the version, archive, URL, destination and task plan without changing anything |
+| `-Uninstall` | delete the logon task this installer registered, then the binary and the user `PATH` entry; keep settings, graphs and the data home |
+| `-Help` | usage |
+
+A running daemon holds `sangkar.exe` open, so the installer stops it before it replaces the binary
+and waits as long as `daemon stop` does. Unless `-NoService` is passed, it then registers the
+`Sangkar` Task Scheduler entry — `schtasks /Create /TN Sangkar /SC ONLOGON /TR "<dest>" daemon run
+/F`, then `schtasks /Run /TN Sangkar` — so the daemon starts at your logon, as you, with no
+elevation. Last, it adds the bin directory to the user `PATH`, the one registry write it makes. Two
+commands prove the install:
+
+```powershell
+schtasks /Query /TN Sangkar
+sangkar daemon status
+```
+
+`0.12.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
+installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
+version.
+
+**macOS has no native build.** It installs `sangkar-mcp@0.6.0-beta.1` from the registry: the last
+TypeScript build, unmaintained, kept because that platform has no native one. It needs Bun.
 
 ### From a checkout
 
@@ -97,6 +136,16 @@ cargo build --release --locked -p sangkar-cli --features webui-assets --target x
 The workspace pins Rust in `rust/rust-toolchain.toml`. Omit `--features webui-assets` for a Rust-only
 build without the dashboard. The release workflow builds on Ubuntu 22.04 to enforce the glibc 2.35
 floor; a binary built on a newer system may require a newer glibc.
+
+On Windows, the same dashboard build and the same crate for the Windows target:
+
+```powershell
+npm --prefix webui ci
+npm --prefix webui run build
+cd rust
+cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-pc-windows-msvc
+.\target\x86_64-pc-windows-msvc\release\sangkar.exe status --repo-root C:\path\to\repo
+```
 
 ### First index
 
@@ -139,6 +188,11 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/sangkar/
   daemon.pid     the daemon's singleton lock
   daemon.log     detached daemon log (`sangkar daemon start`); systemd service logs go to the journal
 ```
+
+On Windows the machine home is `%LOCALAPPDATA%\sangkar`, holding the same `config.json`,
+`sangkar.json`, `daemon.pid` and `daemon.log`; `SANGKAR_HOME` moves it on either platform. That is a
+different root from the program directory `install.ps1` writes,
+`%LOCALAPPDATA%\Programs\sangkar\bin`.
 
 And, per tree:
 ```
@@ -203,7 +257,7 @@ Four settings the process environment decides, so they outrank the file:
 | Variable | Default | Meaning |
 |---|---|---|
 | `SANGKAR_CURSOR_KEY` | empty | HMAC key for pagination cursors, 32 bytes or more; when unset the process generates its own key, so cursors do not survive across invocations — set it to share cursors between processes |
-| `SANGKAR_HOME` | `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar` | the machine-level home, holding `config.json` (the defaults above), `sangkar.json` (the registry), `daemon.pid` and `daemon.log`; an empty value counts as unset |
+| `SANGKAR_HOME` | `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar` on Linux, `%LOCALAPPDATA%\sangkar` on Windows | the machine-level home, holding `config.json` (the defaults above), `sangkar.json` (the registry), `daemon.pid` and `daemon.log`; an empty value counts as unset |
 | `SANGKAR_PASSWORD` | unset | WebUI password, and the switch that opens the dashboard to a tunnel: unset (or empty) keeps the loopback-only listener and asks for no authentication; set makes the listener accept any `Host` value and requires a session token on every API call, with tokens lasting 7 days. TLS must terminate at the tunnel, because the listener speaks plain HTTP on loopback — use a long random value, and changing it signs every session out |
 | `SANGKAR_TELEMETRY` | the selected repo's `telemetry`, then the global default | exact value `off` disables recording for all repos; any other set value enables the fallback for repos without their own setting |
 

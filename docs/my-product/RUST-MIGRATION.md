@@ -2,7 +2,11 @@
 
 **Status:** Complete. Phase 5 closed the cutover: one implementation, the Rust workspace under `rust/`,
 released as one tarball on a GitHub Release — the Linux x64 binary and nothing else — and installed by
-the root `install.sh` (§7).
+the root `install.sh` (§7). **Amended after the cutover (2026-12-07):** Windows x86_64
+(`x86_64-pc-windows-msvc`, built on `windows-2022`) is a second published target, installed by
+`install.ps1` as a logon task, so the Release now carries the Linux tarball, the Windows zip and one
+`SHA256SUMS` with a line for each. The Phase 5 account in §7 is unchanged; item 7 of §6 carries the
+mechanisms that made the second target possible.
 **Decision date:** 2026-11-24 · **Base commit:** `3592da3` · **Version migrated:** `0.6.0-beta.1`.
 **What moved:** 76 TypeScript files / 25 773 lines in `src/` and `bin/`, 60 test files / 31 338 lines in
 `tests/`, 11 SQLite tables, 12 languages, 7 tools, 2 surfaces.
@@ -224,7 +228,16 @@ that true; the first six were Phase 0 tasks, because every later phase depended 
    TypeScript build. Adding a platform meant one `optionalDependencies` entry, one
    `npm/linux-x64-gnu`-shaped directory and one row in the release matrix, never a rewrite of the
    launcher. That mechanism retired with npm packaging: the refusal is `install.sh`'s platform gate now,
-   and adding a platform is the deferred work `TECH-SPEC.md` §15 lists.
+   and `install.ps1`'s on Windows. **Amended after the cutover:** Windows x86_64 is published, and the
+   two blockers this item left open were cleared rather than carried — `sangkar_core::platform::process_alive`
+   (a `/proc` probe on Linux, `OpenProcess`/`GetExitCodeProcess` on Windows, ambiguous answers alive),
+   `platform::file_identity` with `paths::{strip_verbatim, same_path, strip_repo_prefix}` for the
+   reader's stale-payload check, four console streams (ctrl-c, ctrl-break, `CTRL_CLOSE`, `CTRL_SHUTDOWN`)
+   in place of `tokio::signal::unix`, `DETACHED_PROCESS` for the detached spawn, the `daemon.stop`
+   request file
+   (250 ms poll) where a unix daemon takes a signal, and the bounded publish retry
+   (`PUBLISH_RETRY_BUDGET_MS` 5 000 / `PUBLISH_RETRY_STEP_MS` 200, keyed on the raw OS codes 5 and 32).
+   `TECH-SPEC.md` §15 now carries the platform table in place of that deferred list.
 
 The transition knob that did *not* exist: no `--engine=bun|rust` flag on the shipped binary. The two
 binaries were separate artifacts (`bun run bin/sangkar.ts` versus `cargo run -p sangkar-cli`), and no

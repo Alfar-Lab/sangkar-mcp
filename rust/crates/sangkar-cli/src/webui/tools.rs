@@ -161,6 +161,10 @@ mod tests {
         }
     }
 
+    /// The worker this case drives is `/bin/sh -c "exit 2"`, and a Windows host has no `/bin/sh`.
+    /// The property it asserts — a failed index run registers nothing — is also carried by
+    /// `sangkar-tools`' `graphless_exit_1_reports_worker_code_and_reason_without_registering`.
+    #[cfg(unix)]
     #[test]
     fn index_never_registers_the_project() {
         let fixture = Fixture::new();

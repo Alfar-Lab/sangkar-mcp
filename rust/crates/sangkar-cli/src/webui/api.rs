@@ -1,9 +1,12 @@
 //! Pure routing and JSON responses. The HTTP adapter must check same-origin before reading a
 //! body, and stop reading once the body limit is exceeded. No registry, graph, or log I/O here.
 
+use std::path::Path;
+
 use sangkar_core::cursor::{Cursor, CursorExpectation, CursorPayload, CursorResult};
 use sangkar_core::envelope::Envelope;
 use sangkar_core::errors::{AppError, ErrorCode};
+use sangkar_core::paths::strip_verbatim;
 use sangkar_domain::diff::sha256_hex;
 use sangkar_store::read::graph::{Bounds, MAX_NODES};
 use sangkar_telemetry::report::is_since_literal;
@@ -75,9 +78,13 @@ pub struct ProjectId(String);
 
 impl ProjectId {
     /// Hash the registry's exact UTF-8 spelling, without canonicalizing again or using lossy text.
+    ///
+    /// The spelling is scrubbed first (see [`id_input`]): one producer hands out `\\?\C:\repo`
+    /// and another `C:\repo`, and a project id that depended on which one a route happened to see
+    /// would name one directory twice — or refuse the id the dashboard holds.
     #[must_use]
     pub fn from_canonical_root(root: &str) -> Self {
-        Self(sha256_hex(root.as_bytes()))
+        Self(sha256_hex(id_input(root).as_bytes()))
     }
 
     #[must_use]
@@ -92,6 +99,27 @@ impl ProjectId {
             Err(ApiError::InvalidArgument)
         }
     }
+}
+
+/// The project-id input: the root without the `\\?\` verbatim marker, in the case-folded,
+/// `/`-separated form NTFS itself compares.
+///
+/// The registry hands out [`sangkar_core::registry::canonical_root`]'s spelling, so only the marker
+/// and the caller's case can differ between two spellings of one directory — `fs::canonicalize`
+/// reports the on-disk case, a temp dir handed to a test does not. Off Windows there is no verbatim
+/// form and a name's case is part of it, so every step is the identity and a stored id is unchanged.
+fn id_input(root: &str) -> String {
+    fold_for_id(&strip_verbatim(Path::new(root)))
+}
+
+#[cfg(windows)]
+fn fold_for_id(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+#[cfg(not(windows))]
+fn fold_for_id(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 pub struct Request<'a> {

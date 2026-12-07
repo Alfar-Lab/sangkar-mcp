@@ -536,6 +536,34 @@ Rules carried over from CBM because they are the ones that survived concurrency:
   a branch name behind that belongs to no publish. Opening the store *reads* them (§3.1, and the
   guard below); it never writes.
 
+**The rename is the one step with a platform limit, and it is waited out rather than hidden.** POSIX
+`rename(2)` replaces the directory entry while a reader keeps the descriptor it already has, which is
+what makes the swap atomic for it. Windows has no such rule: `MoveFileEx` refuses to replace a file
+while a handle on it is open without `FILE_SHARE_DELETE`, and SQLite's win32 VFS opens a database
+with `FILE_SHARE_READ | FILE_SHARE_WRITE` only (`libsqlite3-sys-0.40.0/sqlite3/sqlite3.c:53697-53701`;
+there is no `FILE_SHARE_DELETE` anywhere in that file). A publish that meets a reader there fails
+with `ERROR_ACCESS_DENIED` (5) or `ERROR_SHARING_VIOLATION` (32) — and the second has no
+`PermissionDenied` arm in Rust's error table, which is why the retry keys on the raw OS code and not
+on `io::ErrorKind` — so `publish()` retries that failure for `PUBLISH_RETRY_BUDGET_MS` (5 000 ms) in
+`PUBLISH_RETRY_STEP_MS` (200 ms) steps, then reports the rename's own message with a hint naming the
+file that is still held. The sidecar removal takes the same bounded retry: a `-wal`/`-shm`/`-journal`
+another handle still maps is an error after the budget, never a silent skip. Unix spends a single
+attempt, because there is nothing there to wait for.
+
+What the budget is worth is exactly the ordinary reader: a session refreshes its handle on every call
+(`store_lifecycle::refresh_store` builds the replacement and then drops the previous one), so the
+handle a publish meets lasts one call, and a handle still there after five seconds is not that case.
+**A file held for longer than the budget blocks the publish** — a long query, an editor, a backup
+tool — because Windows offers no way to take the file from its holder, and nothing here outwaits a
+genuinely held file. Deleting the live file to make room is refused on principle: that would trade
+the "never publish a partial graph" rule for freshness, so the rename stays the only path to the live
+file, and a publish that hit the limit has changed nothing — the previous generation's bytes and
+sidecars are still there, and the sealed stage publishes once the holder is gone.
+
+`rust/crates/sangkar-store/tests/publish.rs` holds a reader across a publish: on Windows it asserts
+the failure after the budget, the untouched bytes and the success once the reader is dropped; on
+Linux it asserts that both publishes succeed, because nothing blocks there and no retry is spent.
+
 On open, before anything else:
 
 ```

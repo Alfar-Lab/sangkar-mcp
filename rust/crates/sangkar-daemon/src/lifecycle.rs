@@ -18,6 +18,22 @@
 //! public API stays synchronous by owning a current-thread runtime, because every caller of the four
 //! verbs is a synchronous CLI branch.
 //!
+//! # One daemon, two platforms
+//!
+//! The loop, the pid lock and the shutdown order are shared; the three places a platform changes the
+//! lifecycle are split by `cfg` where each is used.
+//!
+//! - **Signals.** Unix gets `tokio::signal::unix` streams for `SIGINT` and `SIGTERM`. A Windows
+//!   console delivers one signal, ctrl-c, so that is the stream there — `SIGTERM` has no Windows
+//!   analogue to install.
+//! - **Detach.** `start` puts the child in its own process group on unix (`Command::process_group`)
+//!   and creates it with `DETACHED_PROCESS` on Windows. Both mean a Ctrl-C in the operator's terminal
+//!   does not reach the daemon.
+//! - **Stop.** Unix keeps `kill -TERM`. A detached Windows process has no console for a Ctrl-C and no
+//!   `kill` utility at all (`taskkill` would be a kill, not a shutdown), so `stop` leaves a request
+//!   file, `daemon.stop`, that the loop polls and answers by shutting down in the same order a signal
+//!   makes it.
+//!
 //! # `<home>/daemon.pid`, `<home>/daemon.log`, `<home>/daemon.state.json`
 //!
 //! The pid file is `sangkar_core::pidlock`'s, byte for byte the TypeScript's `{"pid","startedAt"}`
@@ -26,12 +42,16 @@
 //! this port's own addition: `status` runs in another process and cannot read the reconciler's
 //! memory, so the loop persists the per-repository record `status` reports and the report address it
 //! was given. It is a record, not a claim — `status` prints the address only while the pid lock is
-//! live.
+//! live. `<home>/daemon.stop` is Windows' stop request: written by `stop`, observed and removed by
+//! the loop. Nothing on unix creates, reads or deletes it.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -47,7 +67,10 @@ use sangkar_core::pidlock::{
 use sangkar_core::registry::read_registry;
 use sangkar_core::repo_config::read_repo_config;
 use serde_json::Value;
+#[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{CtrlC, ctrl_c};
 use tokio::sync::Notify;
 use tokio::time::{Instant as TokioInstant, interval_at};
 
@@ -70,12 +93,33 @@ const STATE_FILE: &str = "daemon.state.json";
 /// The registry beside the pid file, spelled once so this module cannot drift from `sangkar_core`.
 const REGISTRY_FILE: &str = "sangkar.json";
 
+/// Windows' stop request, beside the pid file: `stop` writes it and the loop removes it on the way
+/// out. A detached Windows process has no console to receive a Ctrl-C and no `kill` to receive a
+/// signal, so the request both sides can see is a file. Never created, polled or deleted on unix.
+#[cfg(windows)]
+const PID_STOP_FILE: &str = "daemon.stop";
+
 /// How long `start` waits for the child to prove it bound the singleton, and `stop` for it to go.
 const START_TIMEOUT_MS: u64 = 5_000;
 const STOP_TIMEOUT_MS: u64 = 5_000;
 
 /// Fast enough that a healthy daemon answers in one poll, cheap enough to run for five seconds.
 const POLL_MS: u64 = 50;
+
+/// How often the loop looks for the stop request: prompt enough that an operator who just typed
+/// `stop` is not left wondering, cheap enough to run for the days a daemon serves.
+#[cfg(windows)]
+const STOP_POLL_MS: u64 = 250;
+
+/// `DETACHED_PROCESS` from the Windows process-creation flags: the child is created with no console
+/// at all, which is the Windows form of the unix arm's `process_group(0)` — a Ctrl-C typed in the
+/// operator's terminal cannot reach it, and neither can that console's close.
+///
+/// `CREATE_NEW_PROCESS_GROUP` is deliberately not set beside it: nothing here sends a Ctrl-Break
+/// (the stop is the request file above), and the flag's interaction with `DETACHED_PROCESS` is not
+/// documented well enough to rely on.
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 /// One unit of work: the loop calls it once immediately and then once per interval. The answer is
 /// what the loop persists for `status` — one record per repository the pass covered — so a
@@ -214,8 +258,14 @@ async fn run_loop(
 
     // Installed before the first pass: a SIGTERM that arrives while the first reconcile runs would
     // otherwise take the default action and leave the pid file behind for the stale window.
+    #[cfg(unix)]
     let mut interrupt = install(SignalKind::interrupt(), "SIGINT");
+    #[cfg(unix)]
     let mut terminate = install(SignalKind::terminate(), "SIGTERM");
+    // The same rule on Windows, where `install` registers the console handler as it is called:
+    // ctrl-c is the one signal a console delivers, and a stop is the request file, not a stream.
+    #[cfg(windows)]
+    let mut interrupt = install("SIGINT");
     let mut stop = opts.stop.clone();
 
     // The report address first and the previous rows kept: a daemon that fails its first pass must
@@ -240,28 +290,13 @@ async fn run_loop(
     // `interval_at`, not `interval`: the first pass already ran, so the next one is one period away.
     let mut ticker = interval_at(TokioInstant::now() + period, period);
     loop {
+        // A `select!` branch cannot carry `#[cfg]`, so each platform names its own: the tick and the
+        // stop seam are the same in both, and the signal branches are what the platform has. Windows
+        // adds the request file and unix must not — a marker `stop` never writes there is not a
+        // branch to poll every 250 ms.
+        #[cfg(unix)]
         tokio::select! {
-            _ = ticker.tick() => {
-                // The heartbeat is what keeps this lock from looking abandoned after
-                // `PID_STALE_AFTER_MS`; a heartbeat that fails skips the pass and says so, exactly as
-                // the TypeScript's single try-block does.
-                if let Err(error) = heartbeat_pid_lock(handle) {
-                    log::error(
-                        "daemon tick failed",
-                        &[("message", Value::String(error.message))],
-                    );
-                    continue;
-                }
-                match tick() {
-                    Ok(records) => record_state(&opts.home, opts.report.as_ref(), &records),
-                    Err(error) => {
-                        log::error(
-                            "daemon tick failed",
-                            &[("message", Value::String(error.message))],
-                        );
-                    }
-                }
-            }
+            _ = ticker.tick() => run_pass(opts, tick, handle),
             name = next_signal(&mut interrupt, "SIGINT") => {
                 log::info("daemon.signal", &[("signal", Value::String(name))]);
                 break;
@@ -275,7 +310,32 @@ async fn run_loop(
                 break;
             }
         }
+        #[cfg(windows)]
+        tokio::select! {
+            _ = ticker.tick() => run_pass(opts, tick, handle),
+            name = next_signal(&mut interrupt, "SIGINT") => {
+                log::info("daemon.signal", &[("signal", Value::String(name))]);
+                break;
+            }
+            () = requested_stop(&mut stop) => {
+                log::info("daemon.stopped", &[("reason", Value::String("stop seam".to_owned()))]);
+                break;
+            }
+            () = stop_request(&opts.home) => {
+                log::info(
+                    "daemon.stopped",
+                    &[("reason", Value::String("stop request".to_owned()))],
+                );
+                break;
+            }
+        }
     }
+
+    // Windows' stop is a request file, so the daemon that honoured one removes it before it lets go
+    // of the lock: `stop` waits on the pid file, and a marker that outlived it would end the next
+    // daemon for a stop nobody made any more.
+    #[cfg(windows)]
+    let _ = fs::remove_file(opts.home.join(PID_STOP_FILE));
 
     // One shutdown, in the order a stop has to happen: stop advertising, then drop the lock, so
     // nobody reads an address this process no longer serves. A release that fails is logged and
@@ -301,9 +361,38 @@ fn release(handle: &PidLockHandle, owns: bool) {
     }
 }
 
+/// One pass: the heartbeat that keeps this lock from looking abandoned after `PID_STALE_AFTER_MS`,
+/// then the tick. A heartbeat that fails skips the pass and says so, exactly as the TypeScript's
+/// single try-block does, and a failing tick is logged and forgotten: a pass that hit one unreadable
+/// repository must not take down the daemon that serves the other four. Both platforms' `select!`
+/// arms call this, so the two loops cannot drift apart.
+fn run_pass(
+    opts: &DaemonOptions,
+    tick: &dyn Fn() -> Result<Vec<RepoRecord>, AppError>,
+    handle: &PidLockHandle,
+) {
+    if let Err(error) = heartbeat_pid_lock(handle) {
+        log::error(
+            "daemon tick failed",
+            &[("message", Value::String(error.message))],
+        );
+        return;
+    }
+    match tick() {
+        Ok(records) => record_state(&opts.home, opts.report.as_ref(), &records),
+        Err(error) => {
+            log::error(
+                "daemon tick failed",
+                &[("message", Value::String(error.message))],
+            );
+        }
+    }
+}
+
 /// The two termination signals, streamed by `tokio`'s process-global driver. The shape — install once,
 /// warn and carry on when a stream cannot be installed — is `sangkar_cli::mcp`'s, so a daemon that
 /// cannot trap one signal is still a daemon that serves.
+#[cfg(unix)]
 fn install(kind: SignalKind, name: &str) -> Option<Signal> {
     match signal(kind) {
         Ok(stream) => Some(stream),
@@ -320,8 +409,34 @@ fn install(kind: SignalKind, name: &str) -> Option<Signal> {
     }
 }
 
+/// Windows has one console signal to install: ctrl-c, the answer to a Ctrl-C typed in the terminal a
+/// foreground daemon was started from. There is no `SIGTERM` to trap — a stop is the request file —
+/// so this one stream replaces both unix streams, and it fails the way the unix arm fails.
+///
+/// The stream form of `tokio`'s ctrl-c listener is used rather than the portable
+/// `tokio::signal::ctrl_c()` future: this one registers `SetConsoleCtrlHandler` as it is called, so
+/// the handler exists before the first pass, while the future registers on its first poll — which is
+/// after it.
+#[cfg(windows)]
+fn install(name: &str) -> Option<CtrlC> {
+    match ctrl_c() {
+        Ok(stream) => Some(stream),
+        Err(error) => {
+            log::warn(
+                "daemon.signal_failed",
+                &[
+                    ("signal", Value::String(name.to_owned())),
+                    ("message", Value::String(error.to_string())),
+                ],
+            );
+            None
+        }
+    }
+}
+
 /// Waits for the next arrival on a stream, or forever when it could not be installed: an absent
 /// signal is a branch that never wins the `select!`, not a busy loop.
+#[cfg(unix)]
 async fn next_signal(stream: &mut Option<Signal>, name: &str) -> String {
     match stream {
         Some(stream) => {
@@ -329,6 +444,32 @@ async fn next_signal(stream: &mut Option<Signal>, name: &str) -> String {
             name.to_owned()
         }
         None => std::future::pending().await,
+    }
+}
+
+/// [`next_signal`] for the one console signal Windows installs.
+#[cfg(windows)]
+async fn next_signal(stream: &mut Option<CtrlC>, name: &str) -> String {
+    match stream {
+        Some(stream) => {
+            stream.recv().await;
+            name.to_owned()
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Waits for Windows' stop request: the marker [`stop`] writes, checked once and then once per
+/// [`STOP_POLL_MS`]. The marker is observed, never consumed — the loop that breaks on it removes it
+/// on the way out — so a request written while a pass was running still ends the daemon.
+#[cfg(windows)]
+async fn stop_request(home: &Path) {
+    let request = home.join(PID_STOP_FILE);
+    loop {
+        if request.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(STOP_POLL_MS)).await;
     }
 }
 
@@ -412,9 +553,10 @@ pub fn status(home: &Path) -> DaemonStatus {
 ///
 /// The child's stdin is `/dev/null` and its stdout *and* stderr append to `<home>/daemon.log`: the
 /// daemon is detached, so nobody is left to read a pipe, and stdout stays free for the MCP protocol
-/// discipline the rest of the workspace follows. It is put in a process group of its own
-/// (`Command::process_group`, the one part of `detached: true` std can express without `libc`), so a
-/// Ctrl-C in the operator's terminal does not reach it.
+/// discipline the rest of the workspace follows. On unix it is put in a process group of its own
+/// (`Command::process_group`, the one part of `detached: true` std can express without `libc`); on
+/// Windows it is created with `DETACHED_PROCESS`. Either way a Ctrl-C in the operator's terminal does
+/// not reach it.
 #[must_use]
 pub fn start(opts: &DaemonOptions) -> StartOutcome {
     let pid_path = opts.home.join(PID_FILE);
@@ -515,13 +657,23 @@ pub fn start(opts: &DaemonOptions) -> StartOutcome {
             };
         }
     };
+    // A request that outlived the daemon it was meant for must not end the one about to start:
+    // `stop` and the daemon's own shutdown each remove what they can, but a request written for a
+    // daemon that died mid-shutdown would otherwise be answered by its successor.
+    #[cfg(windows)]
+    let _ = fs::remove_file(opts.home.join(PID_STOP_FILE));
+
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .process_group(0);
+        .stderr(stderr);
+    // Detach: a process group of its own on unix, no console at all on Windows.
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(DETACHED_PROCESS);
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -582,10 +734,12 @@ pub fn start(opts: &DaemonOptions) -> StartOutcome {
 /// Stops the daemon by the pid it recorded, and waits for the pid file to go — a "stopped" printed
 /// before the process has exited is the message an operator acts on too early.
 ///
-/// `SIGTERM` is sent with the `kill` utility rather than a `libc` call: no dependency may be added
-/// for one signal, and `/bin/kill -TERM <pid>` is exactly what `tests/mcp_surface.rs` already does.
-/// A pid that is already gone is reported as such and answers `1`, the same answer `status` gives
-/// for the same home; nothing is ever refused.
+/// On unix `SIGTERM` is sent with the `kill` utility rather than a `libc` call: no dependency may be
+/// added for one signal, and `/bin/kill -TERM <pid>` is exactly what `tests/mcp_surface.rs` already
+/// does. Windows has nothing to send — no `kill`, and `taskkill` would not let the daemon shut down —
+/// so there `stop` writes the request file the loop polls and waits on the same pid file. A pid that
+/// is already gone is reported as such and answers `1`, the same answer `status` gives for the same
+/// home; nothing is ever refused.
 #[must_use]
 pub fn stop(home: &Path) -> StopOutcome {
     let pid_path = home.join(PID_FILE);
@@ -610,6 +764,11 @@ pub fn stop(home: &Path) -> StopOutcome {
         return StopOutcome { code: 1, pid: None };
     };
 
+    // Unix asks with `SIGTERM`; Windows can only leave a request where the loop will find it.
+    #[cfg(windows)]
+    let request = home.join(PID_STOP_FILE);
+
+    #[cfg(unix)]
     match Command::new("kill")
         .arg("-TERM")
         .arg(pid.to_string())
@@ -654,10 +813,50 @@ pub fn stop(home: &Path) -> StopOutcome {
         }
     }
 
+    #[cfg(windows)]
+    match fs::write(&request, b"") {
+        Ok(()) => {}
+        Err(error) => {
+            log::error(
+                "daemon stop failed: the request cannot be written",
+                &[
+                    ("path", Value::String(request.display().to_string())),
+                    ("message", Value::String(error.to_string())),
+                ],
+            );
+            return StopOutcome {
+                code: 1,
+                pid: Some(pid),
+            };
+        }
+    }
+
     if !wait_until(
         &|| read_pid_lock(&pid_path).is_ok_and(|state| !state.held),
         STOP_TIMEOUT_MS,
     ) {
+        // A request the daemon never answered must not outlive this command: `start` clears one
+        // before it spawns, but a marker nobody removes would end the next daemon for a stop nobody
+        // made any more. The operator gets the hint here, where they are waiting.
+        #[cfg(windows)]
+        {
+            let log_path = home.join(LOG_FILE);
+            let _ = fs::remove_file(&request);
+            log::warn(
+                "daemon stop: the request was not answered",
+                &[
+                    ("path", Value::String(request.display().to_string())),
+                    ("log", Value::String(log_path.display().to_string())),
+                    (
+                        "hint",
+                        Value::String(format!(
+                            "the daemon is still running: run `sangkar daemon stop` again, and read {} for why it stayed",
+                            log_path.display()
+                        )),
+                    ),
+                ],
+            );
+        }
         log::warn(
             "daemon did not remove its pid file in time",
             &[

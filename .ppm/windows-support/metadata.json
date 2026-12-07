@@ -1,0 +1,23 @@
+{
+  "title": "Windows x86_64 support: full parity, installer, release",
+  "created-at": "07-12-2026 04:20",
+  "updated-at": "07-12-2026 08:01",
+  "base-commit": "aab51db9391f13df41d03e76ac5cded06b80b3ee",
+  "files": {
+    "plan.objective.md": "plan.objective.md",
+    "plan.constraint_invariant.md": "plan.constraint_invariant.md",
+    "plan.approach.md": "plan.approach.md",
+    "plan.risk.md": "plan.risk.md",
+    "phase_0.json": "tasks/phase_0.json",
+    "phase_1.json": "tasks/phase_1.json",
+    "phase_2.json": "tasks/phase_2.json",
+    "phase_3.json": "tasks/phase_3.json",
+    "phase_4.json": "tasks/phase_4.json"
+  },
+  "change-log": {
+    "07-12-2026 04:20": "created",
+    "07-12-2026 04:37": "topic files written from three read-only explorations (src portability, test portability, single-platform claims) and the decisions recorded with the maintainer: full parity, %LOCALAPPDATA% home, Task Scheduler autostart, install.ps1, windows-sys target-only, POSIX tests gated, target version 0.12.0-beta.1",
+    "07-12-2026 04:57": "independent plan audit returned BLOCKING with 5 findings and 17 notes; all five fixed and fourteen notes applied: the Windows publish test now asserts the honest outcome (fails while a reader holds the file, lands after release) and the limit is documented in DATABASE.md; the file-identity probe moved into sangkar-core::platform with a stated 64-bit fold and an inode_of(&Path) signature change; the phase-0 closing check is scoped to sangkar-core and the workspace-wide check starts at TASK-029; the closing grep became a failing statement instead of a || chain; project-layout.md's module tree joined TASK-024; plus install.sh:35, README:82-84, agent/SKILL.md, db_lock's dead_pid, the LOCALAPPDATA fallback, the cfg(windows) stop branch, DETACHED_PROCESS alone, dashboard tests on the Windows job, one named installer seam, and the corrected counts",
+    "07-12-2026 05:07": "second audit pass: B1, B4, B5 closed; the B2/B3 residue and seven edit-induced issues fixed — TASK-028's contract, steps and stray top-level key cleaned, TASK-009/010/011 gated behind TASK-006 with crate-scoped cross-target checks, TASK-009's steps moved the API call into core and inode_of now takes (path, metadata) so Linux keeps one stat, the release.yml header comment added to TASK-020, the stale-claim pattern widened to the wrapped sentences and the release body, TASK-013's db_lock nuance and the dashboard steps in TASK-016/024 fixed, the dashboard runner corrected to node --test, and TASK-026 now also rewrites the skill's legacy-release pointer. Measured: cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-msvc fails with exactly 3 errors, all in core/tests/settings_pidlock.rs:20,278 — recorded in plan.approach.md and TASK-013."
+  }
+}

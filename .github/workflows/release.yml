@@ -1,16 +1,20 @@
-# One tag, one target, two assets, and no publish. The runner image decides the glibc floor:
-# `ubuntu-22.04` links against glibc 2.35, so the binary runs on 2.35 and newer and nowhere older.
-# That floor is a property of this line and is restated in the release notes, because moving the
-# runner is a change every user's libc has to survive.
+# One tag, two targets, three assets, one checksum file. `ubuntu-22.04` decides the Linux glibc floor:
+# it links against glibc 2.35, so that binary runs on 2.35 and newer and nowhere older, and moving the
+# runner is a change every user's libc has to survive. `windows-2022` builds the Windows target with
+# the MSVC toolchain it already carries, so neither platform borrows the other's runner.
 #
-# The build happens here rather than in a packaging script: `install.sh` downloads the tarball and
-# verifies it against `SHA256SUMS`, so this file produces both assets itself. The version in their
-# names comes from `rust/Cargo.toml`'s `[workspace.package]`, and a tag that disagrees with it fails
-# before a single crate is compiled.
+# Four jobs, one phase each rather than a matrix of Rust versions. `meta` reads the version from
+# `rust/Cargo.toml`'s `[workspace.package]` and refuses a tag that disagrees with it; `linux-x64` and
+# `windows-x64` each build one archive on their own runner and upload it; `publish` writes the single
+# `SHA256SUMS` and attaches all three assets to the Release.
 #
-# `workflow_dispatch` builds and uploads the same assets without a tag, so a release can be
-# rehearsed without creating a GitHub Release. It skips the tag/version gate, which only a tag has
-# anything to check.
+# The archives are assembled here rather than by a packaging script: `install.sh`'s `checksum_for` and
+# `install.ps1`'s `Get-ChecksumFor` match a line by exact file name, so `SHA256SUMS` carries one bare
+# `sangkar-<version>-<target>.<ext>` per line, in the order the body below lists them.
+#
+# `workflow_dispatch` builds and uploads both archives without a tag, so a release can be rehearsed
+# without creating a GitHub Release: it skips the tag/version gate, which only a tag has anything to
+# check, and `publish` is tag-only, so a dispatch run stops at the artifacts.
 name: release
 
 on:
@@ -22,20 +26,57 @@ on:
 permissions:
   contents: read
 
-env:
-  TARGET: x86_64-unknown-linux-gnu
-  GLIBC_FLOOR: "2.35"
-
+# `TARGET` sits in each build job's own `env` rather than here: two platforms build in this file now,
+# and one workflow-wide value would name the wrong triple in one of them.
 jobs:
+  # The one job that reads the version, and the only place a wrong tag is refused. Everything below
+  # names its assets from its output, so no job can publish a number the others did not see.
+  meta:
+    name: version and tag gate
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Shallow on purpose: the notes are written in `publish` with `generate_release_notes: false`
+      # and nothing here walks history — the version comes from `rust/Cargo.toml`, not `git describe`.
+      - uses: actions/checkout@v4
+
+      - name: Read the version from Cargo.toml
+        id: version
+        run: |
+          set -euo pipefail
+          # `[workspace.package]` is the one place the version lives; every member inherits it and
+          # `rust/Cargo.lock` mirrors it. Read with awk so learning it costs no Node runtime.
+          version="$(awk '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0} f && /^version *=/{gsub(/"/,"",$3); print $3; exit}' rust/Cargo.toml)"
+          [ -n "$version" ] || { echo "no version in [workspace.package] of rust/Cargo.toml" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # A tag is a promise about which version it carries. The assets below are named from
+      # `rust/Cargo.toml`, so a tag that disagrees would publish a Release advertising one version
+      # and shipping another. Only a tag is checked: a dispatch run has no version to agree with.
+      - name: Check the tag against the Cargo version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          expected="v$VERSION"
+          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo version $VERSION (expected $expected)" >&2
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME matches $VERSION"
+
+  # The Linux target, on the one runner image whose libc is the floor the release notes promise.
   linux-x64:
     name: linux x64 (glibc 2.35)
     runs-on: ubuntu-22.04
-    permissions:
-      # Creating the Release is the only privileged thing this workflow does.
-      contents: write
+    needs: meta
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      GLIBC_FLOOR: "2.35"
     steps:
-      # Shallow on purpose: the notes are written below with `generate_release_notes: false` and
-      # nothing here walks history — the version comes from `rust/Cargo.toml`, not `git describe`.
+      # Shallow on purpose, for the reason `meta` gives: the version arrived as an output.
       - uses: actions/checkout@v4
 
       - name: Toolchain 1.100.0 with the release target
@@ -65,32 +106,6 @@ jobs:
       - name: Build dashboard
         working-directory: .
         run: npm --prefix webui run build
-
-      - name: Read the version from Cargo.toml
-        id: version
-        run: |
-          set -euo pipefail
-          # `[workspace.package]` is the one place the version lives; every member inherits it and
-          # `rust/Cargo.lock` mirrors it. Read with awk so learning it costs no Node runtime.
-          version="$(awk '/^\[workspace\.package\]/{f=1; next} /^\[/{f=0} f && /^version *=/{gsub(/"/,"",$3); print $3; exit}' rust/Cargo.toml)"
-          [ -n "$version" ] || { echo "no version in [workspace.package] of rust/Cargo.toml" >&2; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      # A tag is a promise about which version it carries. The assets below are named from
-      # `rust/Cargo.toml`, so a tag that disagrees would publish a Release advertising one version
-      # and shipping another. Only a tag is checked: a dispatch run has no version to agree with.
-      - name: Check the tag against the Cargo version
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          expected="v$VERSION"
-          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match Cargo version $VERSION (expected $expected)" >&2
-            exit 1
-          fi
-          echo "tag $GITHUB_REF_NAME matches $VERSION"
 
       - name: Build the release binary
         # `--locked`: a stale `rust/Cargo.lock` fails here instead of being rewritten behind the
@@ -129,12 +144,12 @@ jobs:
           echo "size:        $(stat -c %s "$binary") bytes ($(du -h "$binary" | cut -f1))"
           sha256sum "$binary"
 
-      - name: Assemble the release assets
+      - name: Assemble the release asset
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          # A re-run in a dirty workspace must not fold an old tarball into the checksums.
+          # A re-run in a dirty workspace must not upload an archive it did not just build.
           rm -rf dist
           mkdir -p dist
 
@@ -142,58 +157,232 @@ jobs:
           # file `install.sh` expects without walking a directory tree.
           tar -czf "dist/sangkar-$VERSION-$TARGET.tar.gz" -C "rust/target/$TARGET/release" sangkar
 
-          # The name here is the file as it sits on disk, with no `dist/` prefix: `install.sh` reads
-          # this file and matches the tarball name byte for byte, and a prefixed line matches nothing.
-          ( cd dist && sha256sum "sangkar-$VERSION-$TARGET.tar.gz" > SHA256SUMS )
-
           echo "--- sangkar-$VERSION-$TARGET.tar.gz ---"
           tar -tzvf "dist/sangkar-$VERSION-$TARGET.tar.gz"
-          echo "--- SHA256SUMS ---"
-          cat dist/SHA256SUMS
 
-      - name: Upload the artifacts
+      # The checksum line is written in `publish`, not here: both archives are hashed into one file,
+      # once, by the job that attaches it. A per-job `SHA256SUMS` would mean one asset overwriting
+      # the other.
+      - name: Upload the artifact
         uses: actions/upload-artifact@v4
         with:
           name: sangkar-linux-x64
-          path: |
-            dist/sangkar-${{ steps.version.outputs.version }}-${{ env.TARGET }}.tar.gz
-            dist/SHA256SUMS
+          path: dist/sangkar-${{ needs.meta.outputs.version }}-${{ env.TARGET }}.tar.gz
           if-no-files-found: error
 
-      # Only a tag creates a Release. A `workflow_dispatch` run on a branch stops at the artifacts.
+  # The Windows target, on the runner that carries the MSVC linker `x86_64-pc-windows-msvc` needs.
+  # Every `run:` below is that runner's default shell, `pwsh`.
+  windows-x64:
+    name: windows x64 (msvc)
+    runs-on: windows-2022
+    needs: meta
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      # Shallow on purpose, for the reason `meta` gives: the version arrived as an output.
+      - uses: actions/checkout@v4
+
+      - name: Toolchain 1.100.0 with the release target
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: ${{ env.TARGET }}
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      # The dashboard build the Linux job runs, for the same reason: `build.rs` panics when
+      # `webui/dist` is missing under `webui-assets`, whatever the target is.
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install dashboard dependencies
+        working-directory: .
+        run: npm --prefix webui ci
+
+      - name: Build dashboard
+        working-directory: .
+        run: npm --prefix webui run build
+
+      - name: Build the release binary
+        # `--locked` for the reason the Linux job gives. No `strip`: the MSVC linker already leaves a
+        # release binary without the symbols a transport needs.
+        working-directory: rust
+        run: cargo build --release --locked -p sangkar-cli --features webui-assets --target "$env:TARGET"
+
+      # The Windows analogue of the ELF check above, over the same header fields a loader reads before
+      # it executes the file: `MZ` at offset 0, `e_lfanew` pointing at `PE\0\0`, and a runnable machine.
+      - name: Check the binary is a PE x86-64 image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = "rust/target/$($env:TARGET)/release/sangkar.exe"
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "$binary is missing" }
+          $bytes = [System.IO.File]::ReadAllBytes($binary)
+
+          # `MZ` at offset 0 is the DOS stub, and `e_lfanew` at 0x3C names the PE header that follows.
+          if ($bytes.Length -lt 64) { throw "$binary is shorter than a DOS header" }
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "$binary does not start with MZ" }
+          $lfanew = [System.BitConverter]::ToInt32($bytes, 0x3C)
+          if ($lfanew -lt 0 -or ($lfanew + 6) -gt $bytes.Length) {
+            throw "e_lfanew $lfanew points outside $binary"
+          }
+
+          # The signature and machine bytes as hex, the way `od` above prints them: `50450000` is
+          # `PE\0\0`, and `6486` is IMAGE_FILE_MACHINE_AMD64 (0x8664) little-endian, the machine this
+          # release names.
+          $signature = ($bytes[$lfanew..($lfanew + 3)] | ForEach-Object { '{0:x2}' -f $_ }) -join ''
+          if ($signature -ne '50450000') {
+            throw "e_lfanew $lfanew points at $signature, not the PE signature 50450000"
+          }
+          $machine = ($bytes[($lfanew + 4)..($lfanew + 5)] | ForEach-Object { '{0:x2}' -f $_ }) -join ''
+          if ($machine -ne '6486') {
+            $decoded = [System.BitConverter]::ToUInt16($bytes, $lfanew + 4)
+            throw ("$binary is not x86-64 (machine 0x{0:x4}, expected 0x8664)" -f $decoded)
+          }
+
+          # The three lines the Linux job prints, so a failed release reads the same either way.
+          Write-Output "pe:          MZ at 0, PE signature at $lfanew, machine 0x8664"
+          Write-Output "size:        $($bytes.Length) bytes"
+          Write-Output "sha256:      $((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant())"
+
+      - name: Assemble the release asset
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A re-run in a dirty workspace must not upload an archive it did not just build.
+          if (Test-Path -LiteralPath dist) { Remove-Item -LiteralPath dist -Recurse -Force }
+          New-Item -ItemType Directory -Path dist | Out-Null
+
+          $binary = "rust/target/$($env:TARGET)/release/sangkar.exe"
+          $name = "sangkar-$($env:VERSION)-$($env:TARGET).zip"
+          # One entry at the archive root, `sangkar.exe`: `install.ps1` reads the index and refuses an
+          # archive holding anything but that one name, so a directory entry here fails every install.
+          Compress-Archive -Path $binary -DestinationPath "dist/$name" -CompressionLevel Optimal
+
+          Write-Output "--- $name ---"
+          if (-not ('System.IO.Compression.ZipFile' -as [type])) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+          }
+          $archive = [System.IO.Compression.ZipFile]::OpenRead([System.IO.Path]::GetFullPath("dist/$name"))
+          try {
+            foreach ($entry in $archive.Entries) {
+              Write-Output ("  {0} ({1} bytes)" -f $entry.FullName, $entry.Length)
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sangkar-windows-x64
+          path: dist/sangkar-${{ needs.meta.outputs.version }}-${{ env.TARGET }}.zip
+          if-no-files-found: error
+
+  # The only job that publishes, and the only one that needs write access. It runs on a tag alone:
+  # a `workflow_dispatch` rehearsal stops at the two uploaded artifacts.
+  publish:
+    name: publish the release
+    runs-on: ubuntu-22.04
+    needs: [meta, linux-x64, windows-x64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      # Creating the Release is the only privileged thing this workflow does.
+      contents: write
+    steps:
+      # No checkout: the Release is assembled from the two artifacts alone, so nothing in this job can
+      # attach a file the build jobs above did not produce.
+      - name: Download both artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          # One directory, so the two archives and the checksum file sit side by side and `sha256sum`
+          # records the bare names `install.sh` and `install.ps1` look up.
+          merge-multiple: true
+
+      - name: Write the checksums
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          tarball="sangkar-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          archive="sangkar-$VERSION-x86_64-pc-windows-msvc.zip"
+
+          # One file, two lines, tarball then zip, each `<sha256>  <bare name>`. Written from inside
+          # the directory holding both archives because both installers match a line by exact file
+          # name: a `dist/` prefix would match nothing on either platform.
+          ( cd dist && sha256sum "$tarball" "$archive" > SHA256SUMS )
+          [ "$(wc -l < dist/SHA256SUMS)" -eq 2 ] || {
+            echo "SHA256SUMS must hold exactly two lines, one per archive" >&2
+            exit 1
+          }
+
+          echo "--- $tarball ---"
+          tar -tzvf "dist/$tarball"
+          echo "--- $archive ---"
+          unzip -l "dist/$archive"
+          echo "--- SHA256SUMS ---"
+          cat dist/SHA256SUMS
+
       - name: Create the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           # `v0.7.0-beta.1` carries the `-` a pre-release takes; `v0.7.0` does not.
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: false
           files: |
-            dist/sangkar-${{ steps.version.outputs.version }}-${{ env.TARGET }}.tar.gz
+            dist/sangkar-${{ needs.meta.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz
+            dist/sangkar-${{ needs.meta.outputs.version }}-x86_64-pc-windows-msvc.zip
             dist/SHA256SUMS
           body: |
-            One binary, one target: `${{ env.TARGET }}`, built on `ubuntu-22.04`.
-
-            ## The glibc floor
-
-            This build needs **glibc 2.35 or newer** — Debian 12, Ubuntu 22.04+, Fedora 36+ — because
-            the runner image decides which libc symbols the linker may use. Older distributions fail
-            at load time on a `GLIBC_2.35` symbol version, and no build of this release targets them.
+            Two binaries, two targets: `x86_64-unknown-linux-gnu` built on `ubuntu-22.04` and
+            `x86_64-pc-windows-msvc` built on `windows-2022`. One `SHA256SUMS` covers both archives,
+            and each installer reads only the line for its own.
 
             ## Assets
 
             | File | What it is |
             |---|---|
-            | `sangkar-${{ steps.version.outputs.version }}-${{ env.TARGET }}.tar.gz` | the stripped binary, as one `sangkar` at the archive root |
-            | `SHA256SUMS` | the checksum `install.sh` verifies that tarball against |
+            | `sangkar-${{ needs.meta.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz` | one stripped `sangkar` at the archive root, for Linux x86_64 with glibc 2.35 or newer |
+            | `sangkar-${{ needs.meta.outputs.version }}-x86_64-pc-windows-msvc.zip` | one `sangkar.exe` at the archive root, for Windows 10 and 11 on x86_64; `install.ps1` adds the `Sangkar` logon task |
+            | `SHA256SUMS` | one line per archive — the sha256 and the bare file name — for the installers to verify against |
+
+            ## Linux: the glibc floor
+
+            The Linux build needs **glibc 2.35 or newer** — Debian 12, Ubuntu 22.04+, Fedora 36+ — because
+            the runner image decides which libc symbols the linker may use. Older distributions fail at
+            load time on a `GLIBC_2.35` symbol version, and no build of this release targets them. The
+            floor belongs to the tarball; the Windows build below has no such constraint.
+
+            ## Windows
+
+            `install.ps1` installs the zip to `%LOCALAPPDATA%\Programs\sangkar\bin` and registers the
+            `Sangkar` logon task, which runs `sangkar daemon run` as you when you log on: no elevation,
+            no Windows service, and nothing installed for every user on the machine.
 
             ## Install
+
+            Linux:
 
             ```
             curl -fsSL https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh | sh
             ```
 
-            `install.sh` installs to `~/.local/bin`. It refuses every platform but Linux x86_64 with
-            glibc 2.35 or newer, and says what it found instead of installing a binary that cannot
-            start. macOS and Windows are not published: this Release is the only platform the
-            project ships.
+            Windows, in PowerShell:
+
+            ```
+            irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex
+            ```
+
+            `install.sh` installs to `~/.local/bin` and configures a systemd user unit; it refuses every
+            platform but Linux x86_64 with glibc 2.35 or newer. `install.ps1` refuses every platform but
+            Windows x86_64. macOS is not published: this project has no build to download for it.

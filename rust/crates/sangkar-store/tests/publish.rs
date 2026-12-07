@@ -23,6 +23,11 @@ use sangkar_store::publish::{
     STAGE_INFIX, SeededFrom, begin_write, discard, publish, seal, stage, stage_path, with_stage,
 };
 
+// Only the Windows arm asserts against the budget, and an import that only compiles is not an
+// unused import everywhere else.
+#[cfg(windows)]
+use sangkar_store::publish::PUBLISH_RETRY_BUDGET_MS;
+
 /// A temporary directory that removes itself, so the suite leaves no database behind.
 struct TempDir(PathBuf);
 
@@ -113,6 +118,16 @@ fn populated_live(dir: &TempDir) -> PathBuf {
         .expect("checkpoint the previous generation");
     conn.close().expect("close the live writer");
     live
+}
+
+/// A migrated, sealed, empty stage beside `live`: the next generation, ready to publish.
+fn sealed_empty_stage(live: &Path) -> PathBuf {
+    let staged = stage(live, false).expect("stage an empty file");
+    let mut scope = begin_write(&staged.path).expect("open the stage writer");
+    migrate(scope.conn_mut().connection_mut()).expect("migrate the empty stage");
+    scope.close().expect("release the stage writer");
+    seal(&staged.path).expect("seal the stage");
+    staged.path
 }
 
 /// Zeroes a whole page deep enough into the file that the 100-byte header survives: the file still
@@ -738,5 +753,131 @@ fn with_stage_publishes_when_the_callback_succeeds() {
         "what was published is a sealed file"
     );
     assert_eq!(stage_leftovers(&dir.0), Vec::<String>::new());
+    assert!(sidecars_beside(&live).is_empty());
+}
+
+/// The Windows publish limit, as the case this suite runs on every platform: a reader holding the
+/// live file is a sharing violation there and nothing at all on unix, so only the first publish's
+/// expected answer is the platform's — everything the case leaves behind is the same.
+///
+/// Windows: the rename is refused for the whole budget, `publish` reports the rename's own message
+/// plus a hint naming the held file, the live bytes are untouched and still readable, and the same
+/// sealed stage lands once the reader is gone. Unix: the rename replaces the directory entry while
+/// the reader keeps the inode it opened, so both publishes succeed and no retry is spent.
+#[test]
+fn publish_meets_a_reader_holding_the_live_file() {
+    let dir = TempDir::new("publish-held-reader");
+    let live = populated_live(&dir);
+    let previous = fs::read(&live).expect("read the previous generation");
+    let staged = sealed_empty_stage(&live);
+
+    // The live handle Windows will not rename over, and the one unix leaves pointing at the
+    // generation it opened.
+    let reader = open_reader(&live).expect("open a reader on the live file");
+    assert_eq!(
+        one_i64(reader.connection(), "SELECT count(*) FROM generation"),
+        1,
+        "the reader is serving the previous generation"
+    );
+
+    #[cfg(windows)]
+    {
+        let started = std::time::Instant::now();
+        let refused = publish(&staged, &live).expect_err("a held live file is refused on Windows");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(PUBLISH_RETRY_BUDGET_MS),
+            "the refusal comes after the budget, not before it: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(refused.code, ErrorCode::INTERNAL);
+        assert!(
+            refused.message.starts_with(&format!(
+                "cannot rename {} over {}: ",
+                staged.display(),
+                live.display()
+            )),
+            "the existing rename message is kept: {}",
+            refused.message
+        );
+        let hint = refused.hint.expect("the failure carries a hint");
+        assert!(
+            hint.contains(&live.display().to_string()),
+            "the hint names the file that is held: {hint}"
+        );
+        assert!(
+            hint.contains(&PUBLISH_RETRY_BUDGET_MS.to_string()),
+            "the hint names the budget that was spent: {hint}"
+        );
+
+        assert_eq!(
+            fs::read(&live).expect("re-read the held live file"),
+            previous,
+            "a refused rename leaves the previous generation's bytes"
+        );
+        let still_serving = open_reader(&live).expect("the held live file still opens");
+        assert_eq!(
+            one_i64(
+                still_serving.connection(),
+                "SELECT count(*) FROM generation"
+            ),
+            1,
+            "the previous generation is still readable while the publish is refused"
+        );
+        assert!(
+            staged.exists(),
+            "the sealed stage survives a refused publish, so the next attempt can land it"
+        );
+
+        drop(still_serving);
+        drop(reader);
+        publish(&staged, &live).expect("the same stage lands once the reader is gone");
+    }
+
+    #[cfg(not(windows))]
+    {
+        publish(&staged, &live).expect("unix renames over the reader's file: no retry is spent");
+        assert_eq!(
+            one_i64(reader.connection(), "SELECT count(*) FROM generation"),
+            1,
+            "the held reader keeps the generation it opened, which is what makes the swap safe"
+        );
+        assert_ne!(
+            fs::read(&live).expect("read the published file"),
+            previous,
+            "the live file is the new generation"
+        );
+
+        drop(reader);
+        let next = sealed_empty_stage(&live);
+        publish(&next, &live).expect("a publish with no reader at all succeeds too");
+    }
+
+    // The state a publish leaves behind, identical on both platforms.
+    let published = open_reader(&live).expect("read the published graph");
+    assert_eq!(
+        read_schema_version(published.connection()),
+        schema_version()
+    );
+    assert_eq!(
+        one_i64(published.connection(), "SELECT count(*) FROM generation"),
+        0
+    );
+    assert_eq!(
+        one_i64(
+            published.connection(),
+            "SELECT count(*) FROM meta WHERE key = 'marker'"
+        ),
+        0,
+        "the previous generation's rows are gone"
+    );
+    assert_eq!(
+        pragma_text(published.connection(), "journal_mode"),
+        "delete"
+    );
+    assert_eq!(
+        stage_leftovers(&dir.0),
+        Vec::<String>::new(),
+        "neither a refused nor a successful publish leaves a stage behind"
+    );
     assert!(sidecars_beside(&live).is_empty());
 }

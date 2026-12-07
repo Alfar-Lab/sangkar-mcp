@@ -5,9 +5,17 @@
 //! Ported from `tests/daemon-lifecycle.test.ts`, with one structural difference: the TypeScript
 //! drove `runDaemon` in-process through an `AbortSignal`, while the Rust contract asks for a child
 //! process, so most of these cases spawn one. The child is *this test binary* re-executed with
-//! `--exact child_runs_the_daemon_until_a_signal`, reached through a one-line `sh` wrapper that puts
-//! the temp home in the environment — `start` inherits its environment on purpose, and a flag the
-//! daemon does not read would be a second way to spell a home.
+//! `--exact child_runs_the_daemon_until_a_signal`, and the temp home travels as the argv behind
+//! libtest's `--` marker, where the child reads it — no `sh` wrapper, so the same command line runs
+//! on a Windows host that has no `/bin/sh`.
+//!
+//! # One file, two platforms
+//!
+//! Every case runs on unix and on Windows, with one exception: the `SIGTERM` case needs `kill -TERM`
+//! and asserts the unix `daemon.signal: signal=SIGTERM` line, so it is `#[cfg(unix)]` and its
+//! assertions stay asserted there. Windows stops a daemon through the request file `stop` writes, so
+//! the stop cases assert that request is gone when `stop` returns — meaningful where the loop removes
+//! it, and a no-op assertion where nothing ever creates it.
 //!
 //! Safety: every signal sent here goes to a process this test spawned — the pid `start` returned, or
 //! the pid of a child this test created and waited on. The one lock written by hand names a pid that
@@ -33,10 +41,8 @@ use sangkar_daemon::lifecycle::{DaemonOptions, run_daemon, start, status, stop};
 use sangkar_daemon::types::{DaemonStatus, RepoRecord, RepoRuntime, ReportAddress};
 use tokio::sync::Notify;
 
-/// The marker the wrapper puts in the child's environment; absent means "not the child".
-const CHILD_HOME_ENV: &str = "SANGKAR_DAEMON_TEST_HOME";
-
-/// The one test the child runs: `--exact` makes libtest skip the rest of this file.
+/// The one test the child runs: `--exact` makes libtest skip the rest of this file, and the home it
+/// serves arrives after the `--` marker libtest stops parsing at.
 const CHILD_TEST: &str = "child_runs_the_daemon_until_a_signal";
 
 /// How long a case waits for something a child does: spawn, tick, shutdown. Far above the observed
@@ -47,14 +53,25 @@ const PATIENCE: Duration = Duration::from_secs(10);
 // -------------------------------------------------------------------------------------------
 // The child: the daemon `start` spawns, which is this binary with one test selected.
 // -------------------------------------------------------------------------------------------
-/// Runs the real loop until a signal. In the parent run the marker is absent and this returns, which
-/// is why it is a test at all: it is the entry point the detached start needs, and no binary target
-/// may be added to this crate (`autobins = false`).
+/// Runs the real loop until a signal. The home is the one argument behind the `--` marker the parent
+/// put on the command line; in the parent's own run there is no marker and this returns, which is why
+/// it is a test at all: it is the entry point the detached start needs, and no binary target may be
+/// added to this crate (`autobins = false`).
 #[test]
 fn child_runs_the_daemon_until_a_signal() {
-    let Some(home) = std::env::var_os(CHILD_HOME_ENV).map(PathBuf::from) else {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let Some(marker) = args.iter().position(|arg| arg.to_str() == Some("--")) else {
         return;
     };
+    let [home] = &args[marker + 1..] else {
+        return;
+    };
+    let home = PathBuf::from(home);
+    // A path that is not a home this test made is not a daemon's to serve: an argument behind a `--`
+    // that happens to reach the parent's own run must not turn that run into a daemon.
+    if !home.is_dir() {
+        return;
+    }
     let ticks = home.join("test-ticks");
     let options = DaemonOptions {
         interval_ms: Some(20),
@@ -145,6 +162,15 @@ fn start_binds_the_lock_status_reports_it_and_stop_leaves_no_pid_file() {
         wait_until(|| ticks(home.path()) >= 2, PATIENCE),
         "the child never reached a second pass"
     );
+    assert_ne!(
+        pid,
+        std::process::id(),
+        "the lock names the child, not the process that spawned it"
+    );
+    assert!(
+        !home.join("daemon.stop").exists(),
+        "nothing asked a serving daemon to stop"
+    );
     let running = status(home.path());
     assert_eq!(running.pid, Some(pid));
     assert!(
@@ -169,12 +195,136 @@ fn start_binds_the_lock_status_reports_it_and_stop_leaves_no_pid_file() {
         !home.join("daemon.pid").exists(),
         "a clean stop removes the pid file"
     );
+    assert!(
+        !home.join("daemon.stop").exists(),
+        "the request is removed with the daemon it ended"
+    );
 
     let after = status(home.path());
     assert_eq!(after.pid, None);
     assert_eq!(after.started_at, None);
     assert_eq!(after.uptime_ms, None);
     assert_eq!(after.report, None);
+}
+
+/// `status` answers from the lock, not from a memory the daemon left behind: the pid and the start time
+/// it prints are the two values `daemon.pid` records, and both are gone once the lock is.
+#[test]
+fn status_reports_the_live_pid_and_the_start_time_the_lock_records() {
+    let home = TempHome::new("status-live");
+    let options = lifecycle_options(home.path());
+    let started = start(&options);
+    assert_eq!(started.code, 0, "start refused: {:?}", started.reason);
+    let pid = started.pid.expect("the child wrote its pid");
+    let guard = DaemonGuard::new(home.path());
+    assert!(
+        wait_until(|| ticks(home.path()) >= 1, PATIENCE),
+        "the child never reached a pass"
+    );
+
+    let lock = read_pid_lock(&home.join("daemon.pid")).expect("the live pid file");
+    let answer = status(home.path());
+
+    assert!(lock.held && !lock.stale, "the child's lock is live");
+    assert_eq!(answer.pid, Some(pid), "status prints the recorded pid");
+    assert_eq!(answer.pid, lock.pid, "one pid, read twice");
+    assert_eq!(
+        answer.started_at, lock.started_at,
+        "status prints the lock's own startedAt"
+    );
+    assert!(
+        answer.uptime_ms.is_some(),
+        "a live daemon has an uptime: {:?}",
+        answer.uptime_ms
+    );
+
+    assert_eq!(stop(home.path()).code, 0);
+    let after = status(home.path());
+    assert_eq!(after.pid, None, "a released lock names no process");
+    assert_eq!(after.started_at, None);
+    assert_eq!(after.uptime_ms, None);
+    drop(guard);
+}
+
+/// The stop path both platforms share: `stop` names the daemon it ended, the pid file and the stop
+/// request are gone when it returns, and the loop logged the line its platform closes with — `SIGTERM`
+/// on unix, the answered request on Windows. A request left behind would end the next daemon for a stop
+/// nobody made any more, which is why the file is asserted gone rather than merely unused.
+#[test]
+fn stop_ends_a_started_daemon_and_removes_the_stop_request() {
+    let home = TempHome::new("stop-request");
+    let options = lifecycle_options(home.path());
+    let started = start(&options);
+    assert_eq!(started.code, 0, "start refused: {:?}", started.reason);
+    let pid = started.pid.expect("the child wrote its pid");
+    let guard = DaemonGuard::new(home.path());
+    assert!(
+        wait_until(|| ticks(home.path()) >= 2, PATIENCE),
+        "the child never reached a second pass"
+    );
+
+    let stopped = stop(home.path());
+
+    assert_eq!(stopped.code, 0, "stop reported {stopped:?}");
+    assert_eq!(stopped.pid, Some(pid), "stop names the daemon it ended");
+    assert!(
+        !home.join("daemon.pid").exists(),
+        "a clean stop removes the pid file"
+    );
+    assert!(
+        !home.join("daemon.stop").exists(),
+        "the request is removed with the daemon it ended"
+    );
+    assert_eq!(status(home.path()).pid, None);
+    // The loop logs before it releases the lock, so the lock being gone proves the line is on disk.
+    let log = fs::read_to_string(home.join("daemon.log")).expect("the daemon's own log");
+    #[cfg(unix)]
+    assert!(
+        log.contains("SIGTERM"),
+        "unix closes on the signal it was sent: {log}"
+    );
+    #[cfg(windows)]
+    assert!(
+        log.contains("daemon.stopped") && log.contains("stop request"),
+        "Windows closes on the request it answered: {log}"
+    );
+    drop(guard);
+}
+
+/// Windows' stop is a request file, so one can outlive the daemon it was written for — a daemon killed
+/// mid-shutdown, or a `stop` that timed out. `start` clears it before it spawns, or the successor would
+/// answer a request nobody made any more. The unix loop never reads, writes or deletes that file, so
+/// the marker this test wrote stays exactly where it was: the asymmetry is asserted, not assumed.
+#[test]
+fn a_start_clears_a_stop_request_left_by_a_daemon_that_died() {
+    let home = TempHome::new("stale-request");
+    let request = home.join("daemon.stop");
+    fs::write(&request, b"").expect("a request nobody answered");
+
+    let options = lifecycle_options(home.path());
+    let started = start(&options);
+
+    assert_eq!(started.code, 0, "start refused: {:?}", started.reason);
+    let pid = started.pid.expect("the child wrote its pid");
+    let guard = DaemonGuard::new(home.path());
+    assert!(
+        wait_until(|| ticks(home.path()) >= 2, PATIENCE),
+        "a leftover request ended the daemon that just started: {:?}",
+        fs::read_to_string(home.join("daemon.log"))
+    );
+    assert_eq!(status(home.path()).pid, Some(pid));
+    #[cfg(windows)]
+    assert!(
+        !request.exists(),
+        "start removed the stale request before it spawned"
+    );
+    #[cfg(unix)]
+    assert!(
+        request.exists(),
+        "unix never reads, writes or deletes a stop request"
+    );
+    assert_eq!(stop(home.path()).code, 0);
+    drop(guard);
 }
 
 #[test]
@@ -201,6 +351,36 @@ fn a_second_start_refuses_and_names_the_holder_pid() {
         "the first daemon still holds the lock"
     );
     assert_eq!(stop(home.path()).code, 0);
+}
+
+/// A refused `start` is a read, not a claim: the file the live holder wrote is byte for byte what it
+/// was, so a refusal cannot expire the singleton it declined to displace.
+#[test]
+fn a_refused_start_leaves_the_holders_pid_file_byte_for_byte() {
+    let home = TempHome::new("refusal-untouched");
+    let pid_path = home.join("daemon.pid");
+    let options = lifecycle_options(home.path());
+    let started = start(&options);
+    assert_eq!(started.code, 0, "start refused: {:?}", started.reason);
+    let pid = started.pid.expect("the child wrote its pid");
+    let guard = DaemonGuard::new(home.path());
+    assert!(
+        wait_until(|| ticks(home.path()) >= 1, PATIENCE),
+        "the child never reached a pass"
+    );
+    let before = fs::read(&pid_path).expect("the holder's pid file");
+
+    let refused = start(&options);
+
+    assert_eq!(refused.code, 1, "a live daemon is not displaced");
+    assert_eq!(
+        fs::read(&pid_path).expect("the holder's pid file"),
+        before,
+        "the refusal rewrote nothing the holder owns"
+    );
+    assert_eq!(status(home.path()).pid, Some(pid));
+    assert_eq!(stop(home.path()).code, 0);
+    drop(guard);
 }
 
 #[test]
@@ -252,6 +432,10 @@ fn a_lock_naming_a_dead_pid_is_reported_stale_and_reclaimed_by_a_start() {
     assert_eq!(stop(home.path()).code, 0);
 }
 
+/// `kill -TERM` is a unix utility and `daemon.signal: signal=SIGTERM` a unix line, so this is the one
+/// case that cannot run on a Windows host — where the same shutdown is the request file, covered by
+/// the stop cases above.
+#[cfg(unix)]
 #[test]
 fn a_signal_shutdown_releases_the_lock_and_logs_it() {
     let home = TempHome::new("signal");
@@ -317,11 +501,7 @@ fn stop_ends_a_daemon_this_test_spawned_directly_and_it_exits_zero() {
     assert_eq!(stopped.code, 0, "stop reported {stopped:?}");
     assert_eq!(stopped.pid, Some(pid));
     let exited = child.wait().expect("wait for the daemon");
-    assert_eq!(
-        exited.code(),
-        Some(0),
-        "a signal is a clean exit, not a kill"
-    );
+    assert_eq!(exited.code(), Some(0), "a stop is a clean exit, not a kill");
     assert!(!home.join("daemon.pid").exists());
 }
 
@@ -340,14 +520,9 @@ fn the_loop_heartbeats_its_lock() {
 
     // Age the mtime the way a machine that slept for two hours would. The staleness rule is
     // `mtime > PID_STALE_AFTER_MS` (60s), so a loop that never heartbeats leaves a lock that reads as
-    // abandoned; a renewed mtime is the only evidence the heartbeat ran.
-    let aged = Command::new("touch")
-        .arg("-d")
-        .arg("2 hours ago")
-        .arg(&pid_path)
-        .status()
-        .expect("run touch");
-    assert!(aged.success(), "touch aged the pid file");
+    // abandoned; a renewed mtime is the only evidence the heartbeat ran. std's own file times set it,
+    // so the case needs no `touch` and runs on both platforms.
+    age_file(&pid_path, Duration::from_secs(2 * 60 * 60)).expect("age the pid file");
 
     assert!(
         wait_until(
@@ -561,19 +736,18 @@ fn write_registry_file(home: &Path, roots: &[String]) {
     write_registry(&home.join("sangkar.json"), &registry).expect("a registry");
 }
 
-/// The command line `start` spawns: this binary, one test selected, with the temp home handed over by
-/// a one-line shell wrapper. `exec` keeps the pid the lock records equal to the daemon's own.
+/// The command line `start` spawns: this binary, one test selected, and the temp home as the argv
+/// behind libtest's `--` marker. No shell sits between the two, so the pid the lock records is the
+/// daemon's own on every platform, and the command runs where `/bin/sh` does not exist.
 fn child_command(home: &Path) -> Vec<OsString> {
     let exe = std::env::current_exe().expect("the test binary's own path");
-    let script =
-        format!("SANGKAR_DAEMON_TEST_HOME=\"$1\" exec \"$2\" --exact {CHILD_TEST} --nocapture");
     vec![
-        OsString::from("/bin/sh"),
-        OsString::from("-c"),
-        OsString::from(script),
-        OsString::from("sangkar-daemon-test"),
-        home.as_os_str().to_owned(),
         exe.into_os_string(),
+        OsString::from("--exact"),
+        OsString::from(CHILD_TEST),
+        OsString::from("--nocapture"),
+        OsString::from("--"),
+        home.as_os_str().to_owned(),
     ]
 }
 
@@ -596,14 +770,33 @@ fn file_age(path: &Path) -> Option<Duration> {
     SystemTime::now().duration_since(modified).ok()
 }
 
-/// A pid that belonged to a process this test spawned and waited on, so it is reaped and free.
+/// A pid that belonged to a process this test spawned and waited on, so it is reaped and free on both
+/// platforms. The child is this test binary asked to list its tests and exit: `true` is a unix utility
+/// a Windows host does not have, and the stale-lock case has to prove its pid dead wherever it runs.
 fn dead_pid() -> u32 {
-    let mut child = Command::new("true")
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let mut child = Command::new(exe)
+        .arg("--list")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("spawn a short-lived process");
     let pid = child.id();
     child.wait().expect("reap the short-lived process");
     pid
+}
+
+/// Backdates `path`'s mtime, the way a machine that slept through the staleness window would have. std
+/// sets file times on both platforms, so the heartbeat case needs no `touch`.
+fn age_file(path: &Path, by: Duration) -> std::io::Result<()> {
+    let when = SystemTime::now()
+        .checked_sub(by)
+        .ok_or_else(|| std::io::Error::other("the clock is older than the age"))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .set_times(fs::FileTimes::new().set_modified(when))
 }
 
 /// Polls `probe` until it answers `true` or the deadline passes; the answer is the return value.

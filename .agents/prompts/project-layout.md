@@ -6,9 +6,10 @@ make this shape mandatory are in [`rules.md`](rules.md).
 ## Layout
 
 One implementation: the Cargo workspace under `rust/`. `sangkar` is one native binary — the crate
-`rust/crates/sangkar-cli/`, entry point `rust/crates/sangkar-cli/src/main.rs` — and what ships it is the
-release tarball `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which `install.sh` at the repository
-root downloads and verifies against the release's `SHA256SUMS`.
+`rust/crates/sangkar-cli/`, entry point `rust/crates/sangkar-cli/src/main.rs` — and what ships it is two
+release archives: the tarball `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` and the zip
+`sangkar-<version>-x86_64-pc-windows-msvc.zip`, which `install.sh` and `install.ps1` at the repository root
+download and verify against the release's `SHA256SUMS`.
 
 The crate DAG, exactly as the gate asserts it: `core ← store ← domain ← tools`; `index` over
 `core`+`store`+`domain`; `telemetry` over `core` only; `daemon` over `core`+`store`+`index`,
@@ -29,13 +30,19 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/src/cursor.rs         signed stateless cursors, generation-bound
   rust/crates/sangkar-core/src/session.rs        the WebUI's stateless session tokens, keyed by the password
   rust/crates/sangkar-core/src/errors.rs         the closed error-code union and the one error type
-  rust/crates/sangkar-core/src/paths.rs          repo-relative paths, qn, half-open prefix bounds
+  rust/crates/sangkar-core/src/paths.rs          repo-relative paths, qn, half-open prefix bounds, and the
+                                                 filesystem-path helpers `strip_verbatim`, `same_path`,
+                                                 `strip_repo_prefix` beside them
   rust/crates/sangkar-core/src/instructions.rs   the one-screen guide and the `next_tools` table
   rust/crates/sangkar-core/src/config.rs         repo root, data dir, machine home; the environment, read once
   rust/crates/sangkar-core/src/global_config.rs  the installation's settings file and its defaults
   rust/crates/sangkar-core/src/repo_config.rs    one tree's settings: watch, watch_interval, telemetry
   rust/crates/sangkar-core/src/registry.rs       the machine registry and which tree a call selects
   rust/crates/sangkar-core/src/pidlock.rs        the daemon's pid file: acquire, heartbeat, release, reclaim
+  rust/crates/sangkar-core/src/platform.rs       liveness and file identity, the probes no crate below this one
+                                                 may own: `/proc/<pid>` and `OpenProcess`, `ino()` and the
+                                                 volume-serial/file-index fold; the one crate allowed to carry
+                                                 `windows-sys`
   rust/crates/sangkar-core/src/runtime.rs        the process facts telemetry records
   rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 5858 bytes
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
@@ -134,8 +141,10 @@ rust/tests/parity/fixtures/         three checked-in repositories to index: poly
 rust/tests/golden/                  the oracle: 20 envelopes per fixture (60), plus census/ and reader/ dumps
 rust/tests/vectors/                 the cursor vectors the kernel is pinned to and the recorded MCP session
                                     the binary replays end to end
-install.sh                          verified release install plus systemd user service by default
-scripts/test-install.sh             installer checks with a local release and simulated user manager
+install.sh                          verified Linux release install plus systemd user service by default
+install.ps1                         verified Windows release install plus a `Sangkar` logon task by default
+scripts/test-install.sh             the POSIX installer's 59 checks, with a local release and simulated user manager
+scripts/test-install.ps1            the Windows installer's 57 checks, with a local release and a `schtasks` shim
 scripts/parity/                     the TypeScript harness that captured the goldens — it cannot run now
 webui/                              Preact/Vite frontend: project picker, telemetry, index tree,
                                     whole-project graph, one-hop details, and tool console; uses relative `/webui/api` paths.
@@ -171,7 +180,9 @@ webui/e2e/                          Playwright suite (`dashboard.spec.js`, `pass
 agent/                              the distributable Agent Skills skill + install.sh; restates the manifests,
                                     so a tool's arguments, defaults or budget ceilings move here in the same commit
 .github/workflows/ci.yml            fmt, clippy and the whole workspace on 1.100.0, working-directory rust; then the
-                                    dashboard chain (npm ci/test/build, Playwright, `webui-assets` build) from the repo root
+                                    dashboard chain (npm ci/test/build, Playwright, `webui-assets` build) from the repo root;
+                                    and a `windows` job with the same clippy and `cargo test --workspace`, the dashboard
+                                    unit suite, and the `install.ps1` parse check plus `scripts/test-install.ps1`
 docs/                               the record — read before changing behaviour
   docs/my-product/                  DESIGN.md (objectives, absence semantics, acceptance), TOOLS-SPEC.md,
                                     DATABASE.md, TECH-SPEC.md, TELEMETRY.md, INDEXING-PIPELINE.md, and

@@ -16,6 +16,15 @@
 //! a sixth proves the backstop kills a child that never exits. The mapping cases that a shell script
 //! cannot produce (a signal, an exit `3`, a malformed `0` report) go through [`handle_with`]'s spawn
 //! seam, which is the Rust equivalent of the TypeScript `handle`'s `run` parameter.
+//!
+//! **Gated whole on unix.** 14 of the 23 cases below write a `#!/bin/sh` worker into a temp dir and
+//! chmod it `0o755` through `std::os::unix::fs::PermissionsExt`, and the backstop case ends in
+//! `exec sleep 30`; neither has a Windows equivalent without rewriting the fixtures, which are a
+//! here-document on purpose (see [`worker_script`]). Gating per case would fence four shell helpers
+//! and every case built on them, so the gate is the file's. The index tool's Windows coverage is
+//! the six ungated sibling suites: `status`, `search`, `trace`, `summary`, `impact`, `expand`.
+
+#![cfg(unix)]
 
 use std::cell::RefCell;
 use std::fs;

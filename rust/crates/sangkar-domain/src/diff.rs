@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use sangkar_core::errors::AppError;
 use sangkar_core::log;
-use sangkar_core::paths::normalize_rel;
+use sangkar_core::paths::{normalize_rel, strip_repo_prefix};
 use sangkar_store::read::reader::GraphReader;
 
 /// The hard bound on one `git` invocation: a hung git must never hang a tool call.
@@ -811,6 +811,11 @@ fn by_path(left: &str, right: &str) -> std::cmp::Ordering {
 /// The repo-relative form of a reported path, or `None` when it is outside `repo_root` — those are
 /// dropped. Containment is lexical: `..` is collapsed, so `../x` and an absolute sibling both fail
 /// the prefix test instead of being normalised into something that looks contained.
+///
+/// The strip is [`strip_repo_prefix`], not `Path::strip_prefix`: a Windows root reaches this
+/// function as `\\?\C:\repo` from a canonical path and as `C:\repo` from an argv, and a change
+/// set that dropped every path when those two disagreed would report an empty diff for a dirty
+/// tree.
 fn repo_relative(root: &Path, reported: &str) -> Option<String> {
     let reported = Path::new(reported);
     let absolute = if reported.is_absolute() {
@@ -821,8 +826,8 @@ fn repo_relative(root: &Path, reported: &str) -> Option<String> {
     if absolute == root {
         return None;
     }
-    let relative = absolute.strip_prefix(root).ok()?.to_string_lossy();
-    let relative = normalize_rel(&relative);
+    let relative = strip_repo_prefix(root, &absolute)?;
+    let relative = normalize_rel(&relative.to_string_lossy());
     if relative.is_empty() || relative == "." {
         None
     } else {

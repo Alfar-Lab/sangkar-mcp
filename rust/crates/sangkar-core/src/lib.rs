@@ -9,6 +9,7 @@ pub mod instructions;
 pub mod log;
 pub mod paths;
 pub mod pidlock;
+pub mod platform;
 pub mod registry;
 pub mod repo_config;
 pub mod runtime;

@@ -14,5 +14,8 @@ sha2 = "0.11"
 base64 = "0.23"
 constant_time_eq = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
 [lints]
 workspace = true

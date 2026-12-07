@@ -1,0 +1,32 @@
+# Risks and open questions
+
+## Risks
+
+| # | Risk | Impact | Mitigation |
+|---|---|---|---|
+| R1 | A publish cannot land while any SQLite reader holds `graph.db`: the win32 VFS opens without `FILE_SHARE_DELETE` (`sqlite3.c:53699-53703`), so the rename fails for the handle's whole lifetime. | A long tool call delays a generation swap by up to the retry budget; a publish that keeps meeting a reader fails loudly and the previous generation keeps serving. | The retry budget covers the ordinary case (readers are per call). The limit is documented as a product fact in `docs/my-product/DATABASE.md`, `.agents/prompts/gaps-n-future-works.md` and this file, and the Windows test asserts the honest outcome — fails after the budget while held, succeeds once released — rather than the impossible one. |
+| R2 | `cargo check --target x86_64-pc-windows-msvc` cannot link here (`cc-rs` needs `lib.exe`), so local proof of Windows compilation is a proxy (`x86_64-pc-windows-gnu` via mingw). | A `cfg(windows)` error that only MSVC std exposes reaches CI. | The `windows-latest` job runs `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` before any release step; the release workflow's Windows job is the second gate. The mingw install is a developer tool under `~/.local`, never a repo change. |
+| R3 | Gating six test binaries hides ~150 test functions from Windows. | A Windows-only regression in the CLI/MCP surface lands unobserved. | The gated set is exactly the POSIX-shell set; Windows keeps `binary_smoke`, `args_render`, `repo_cmd`, `store_refresh`, `index_gate`, `webui_api`, all of core except `settings_pidlock`'s inode case, all of store/domain/telemetry/index/boundary. New Windows tests cover the invariants that only matter there. |
+| R4 | `install.ps1` cannot be executed on this machine (no `pwsh`). | A quoting or parameter bug ships. | Syntax is checked with the PowerShell parser in CI, and `scripts/test-install.ps1` runs the real script against a fake release on the `windows-latest` job, mirroring `scripts/test-install.sh` case for case. The limitation is stated in the final report. |
+| R5 | Task Scheduler semantics differ per user/profile (logon-only, no session-0, task not started if the user is already logged in). | A user installs and the dashboard does not come up until the next logon. | The installer registers the task **and** starts it immediately; `-NoService` is documented for a binary-only install; the README shows `sangkar daemon status` and the exact `schtasks` query. |
+| R6 | Replacing a running `sangkar.exe` fails while the daemon holds it. | A rerun of the installer leaves the old binary and reports a confusing error. | `install.ps1` stops the daemon (stop request) and waits for the pid file before copying, then restarts the task — the analogue of `install.sh`'s systemd takeover. |
+| R7 | Verbatim-path scrubbing changes the project id on Windows if canonicalization still differs by case between runs. | Two ids for one repository; a duplicated registry entry. | `core/tests/config_registry.rs` gains cases for `\\?\` stripping and case-insensitive comparison; the WebUI id input is the scrubbed, case-folded form on Windows. |
+| R8 | `release.yml` restructures into three jobs; a matrix mistake publishes a Release missing an asset. | A Release that advertises a platform it does not carry. | `publish` `needs:` both build jobs and assembles `SHA256SUMS` from the downloaded artifacts; the rehearsal (`workflow_dispatch`) is run before any tag, and the release-body text is generated from the same variables the asset names use. |
+| R9 | The docs fan-out (phase 4) leaves a stale single-platform claim behind. | The exact defect this plan exists to remove. | Objective criterion 5 is a grep; the closing task runs it and reports the output. |
+| R10 | A dependency change slips into a task (e.g. a new crate for zip/PE handling). | Lockfile churn, boundary rules, release risk. | `windows-sys` is the only addition and it is already in the lock; PowerShell's `System.IO.Compression` and manual PE header reads cover the packaging needs. |
+| R11 | Cargo test count and golden count in prose are already inconsistent in the repo (978/1035/1054, 57/60). | Docs tasks might copy a stale number. | Phase 4 tasks re-measure with the command they quote; a number that cannot be measured is stated as a command instead. |
+| R12 | The dashboard ships on Windows with no browser test there: the Playwright e2e suite stays a Linux gate. | A Windows-only rendering or transport bug reaches users of the Windows build. | The `windows` job runs the dashboard unit suite (`npm --prefix webui test`, the Node test runner `node --test`, no browser) and the release build embeds the same `webui/dist` the Linux job builds; the e2e suite remains a Linux gate and that is stated in `gaps-n-future-works.md` rather than implied. |
+| R13 | The Task Scheduler entry and the publish-under-reader behaviour are only observable on a Windows host. | A user installs and the daemon never starts, or the first auto-index silently stops publishing. | Both are named as runner-only proofs in `TASK-027` and the installer harness starts the task after registering it; the README shows the `schtasks /Query` and `sangkar daemon status` commands that prove it on a real machine. |
+
+## Open questions
+
+1. **Does the publish retry budget cover the real cases?** Non-blocking. The ordinary case — readers open per call — is what the budget buys; a handle held for the whole budget never yields, and that is documented as a limit, not fixed by a longer constant. The exact budget is confirmed or corrected by the `windows` CI run in phase 2.
+2. **Should `install.ps1` write a user-level `SANGKAR_HOME`?** Decided no: the default
+   (`%LOCALAPPDATA%\sangkar`) is correct without it, and an installer that mutates the environment block
+   is harder to uninstall cleanly. A user who wants a custom home sets it themselves; the README says so.
+3. **Does the 260-character `MAX_PATH` limit bite real repositories on Windows?** Non-blocking, and not
+   fixed by this plan: discovery does not build `\\?\` prefixes today. Recorded as a known limitation in
+   `gaps-n-future-works.md` rather than silently assumed away.
+4. **Who approves the tag?** The maintainer, after the rehearsal. This plan stops at a green preflight and
+   a `workflow_dispatch` run; `build-n-deploy` steps 7–9 (tag, push, Release, outside verification) are a
+   separate, explicitly approved session.

@@ -19,7 +19,8 @@ use crate::errors::{AppError, ErrorCode};
 use crate::global_config;
 use crate::repo_config;
 
-/// The directory name under the config root, so `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar`.
+/// The directory name under the config root, so `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar` on unix
+/// and `%LOCALAPPDATA%\sangkar` on Windows.
 pub const HOME_DIR_NAME: &str = "sangkar";
 
 /// The data dir's name inside a repository, per DATABASE.md §3.0.
@@ -328,21 +329,165 @@ pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Which platform's environment block and root rule a resolution applies.
+///
+/// A value rather than only a `#[cfg]`, because the Windows arm has to be *run* and not merely
+/// compiled: this suite runs on a Linux host, so a cfg-gated case would never execute the rule it
+/// claims, and a wrong Windows branch would ship green. [`HOST_PLATFORM`] is what a caller reading
+/// a real environment wants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathPlatform {
+    Unix,
+    Windows,
+}
+
+/// The compiled target's own platform.
+pub const HOST_PLATFORM: PathPlatform = if cfg!(windows) {
+    PathPlatform::Windows
+} else {
+    PathPlatform::Unix
+};
+
+impl PathPlatform {
+    /// [`HOME_DIR_NAME`] under this platform's config root.
+    ///
+    /// `SANGKAR_HOME` wins on both platforms, unchanged except for a leading `~`: it is how a machine
+    /// states that it keeps its state somewhere else. The root is `%LOCALAPPDATA%` on Windows —
+    /// machine state belongs beside the profile's other local data, not in a drive-relative
+    /// `\sangkar` — and `${XDG_CONFIG_HOME:-$HOME/.config}` on unix.
+    #[must_use]
+    pub fn resolve_home(self, env: Env<'_>) -> PathBuf {
+        if let Some(explicit) = env_value(env, "SANGKAR_HOME") {
+            let home = self.home_dir(env);
+            return expand_home(&explicit, &home).unwrap_or_else(|| PathBuf::from(&explicit));
+        }
+        // An absent `%LOCALAPPDATA%` — a scheduled task that starts without a user profile block —
+        // falls back to `<home>/.config` and never to an empty root: an empty root joined with the
+        // product name is the relative `sangkar`, which scatters the registry and the daemon files
+        // through whichever tree the process happened to start in.
+        let root = match self {
+            Self::Unix => env_value(env, "XDG_CONFIG_HOME"),
+            Self::Windows => env_value(env, "LOCALAPPDATA"),
+        };
+        root.map_or_else(|| self.home_dir(env).join(".config"), PathBuf::from)
+            .join(HOME_DIR_NAME)
+    }
+
+    /// The base a leading `~` expands against, by the order [`process_home_dir`] applies.
+    ///
+    /// Pure over the injected environment, so a case that states `%USERPROFILE%` alone gets the
+    /// answer a Windows machine gives even when the suite runs on unix.
+    #[must_use]
+    pub fn home_dir(self, env: Env<'_>) -> PathBuf {
+        match self {
+            // `/` is a container state rather than a repository one; `SANGKAR_HOME` is how such a
+            // machine states its home.
+            Self::Unix => env_value(env, "HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from),
+            Self::Windows => windows_home(env),
+        }
+    }
+}
+
 /// The process working directory. It is process state rather than a setting, but it is read here so
 /// `registry` never has to spell `std::env` itself. A deleted working directory yields the
 /// filesystem root, which is wrong and visible rather than a panic in a helper that cannot report.
 #[must_use]
 pub fn current_dir() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    std::env::current_dir().unwrap_or_else(|_| root_dir())
+}
+
+#[cfg(not(windows))]
+fn root_dir() -> PathBuf {
+    PathBuf::from("/")
+}
+
+/// A bare `\` would resolve against whichever drive the process started on, so the fallback names
+/// the system drive instead.
+#[cfg(windows)]
+fn root_dir() -> PathBuf {
+    windows_root(&|name| std::env::var(name).ok())
 }
 
 /// `$HOME` as the process sees it: the default for a caller that injects no environment.
 ///
-/// An account without `HOME` gets `/` as the base, which is a container state rather than a
-/// repository one; `SANGKAR_HOME` is how a machine states its home in that case.
+/// `HOME` is first on both platforms, because a POSIX shell under Windows exports it too. An account
+/// without it gets `/` on unix, which is a container state rather than a repository one, and
+/// `SANGKAR_HOME` is how such a machine states its home.
+#[cfg(not(windows))]
 #[must_use]
 pub fn process_home_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+}
+
+/// [`process_home_dir`] for Windows: `%USERPROFILE%`, then `%HOMEDRIVE%%HOMEPATH%`, then the system
+/// drive's root, so an account without `HOME` never lands on the drive-relative `\sangkar`.
+///
+/// The values are read as `String` here where the unix arm keeps `var_os`: a Windows environment
+/// block is UTF-16, so what this drops is a lone surrogate rather than an encoding.
+#[cfg(windows)]
+#[must_use]
+pub fn process_home_dir() -> PathBuf {
+    windows_home(&|name| std::env::var(name).ok())
+}
+
+/// `%USERPROFILE%` before `%HOMEDRIVE%%HOMEPATH%`, with the drive root as the last resort.
+///
+/// `%HOMEPATH%` on its own is `\Users\tester` — rooted with no drive — and Windows resolves that
+/// against whichever drive the process started on, which is exactly the `\sangkar` this module
+/// exists to stop answering, so such a candidate is skipped. The drive root is a poor home but an
+/// absolute one: wrong and visible instead of a directory invented on a random drive.
+fn windows_home(env: Env<'_>) -> PathBuf {
+    if let Some(home) = ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|name| usable_home(env, name))
+    {
+        return home;
+    }
+    let (Some(drive), Some(path)) = (env_value(env, "HOMEDRIVE"), env_value(env, "HOMEPATH"))
+    else {
+        return windows_root(env);
+    };
+    // Concatenated rather than joined: `Path::join` with the rooted `\Users\tester` would drop
+    // the drive on a host that has no drive prefixes, and `%HOMEDRIVE%` arrives with and without a
+    // trailing separator depending on who set it.
+    let candidate = PathBuf::from(format!("{}{path}", drive.trim_end_matches(['\\', '/'])));
+    if is_drive_relative(&candidate) {
+        return windows_root(env);
+    }
+    candidate
+}
+
+/// The home a named variable states, or `None` when it is absent, empty, or drive-relative.
+fn usable_home(env: Env<'_>, name: &str) -> Option<PathBuf> {
+    let candidate = PathBuf::from(env_value(env, name)?);
+    (!is_drive_relative(&candidate)).then_some(candidate)
+}
+
+/// Whether `path` is rooted without naming a drive — `\Users\tester`, or the `/` a unix fallback
+/// would hand a Windows process.
+///
+/// Textual on purpose: the answer must match on a Linux test host and on Windows, where
+/// `Path::has_root`/`is_absolute` answer by the *host's* rules and read `\Users` as one relative
+/// component. A leading pair of separators is a UNC share (`\\server\share`), absolute for every
+/// API that matters, so only a single leading separator is drive-relative.
+fn is_drive_relative(path: &Path) -> bool {
+    let shown = path.to_string_lossy();
+    let mut chars = shown.chars();
+    // Both separators are spelled out because `std::path::is_separator` answers for the host, and a
+    // Windows path keeps its backslashes inside a `PathBuf` built on unix.
+    let rooted = matches!(chars.next(), Some('/' | '\\'));
+    let share = matches!(chars.next(), Some('/' | '\\'));
+    rooted && !share
+}
+
+/// The system drive's root, `C:\`, because `\` alone is drive-relative on Windows.
+///
+/// `%SystemDrive%` is set in every Windows environment block this could meet; `C:` is a last resort
+/// rather than a guess that changes an answer. A trailing separator on the value is trimmed so the
+/// result cannot be `C:\\`.
+fn windows_root(env: Env<'_>) -> PathBuf {
+    let drive = env_value(env, "SystemDrive").unwrap_or_else(|| String::from("C:"));
+    PathBuf::from(format!("{}\\", drive.trim_end_matches(['\\', '/'])))
 }
 
 /// An empty variable is an absent one: `SANGKAR_HOME=` or `XDG_CONFIG_HOME=` in a shell profile must
@@ -352,16 +497,20 @@ fn env_value(env: Env<'_>, name: &str) -> Option<String> {
     env(name).filter(|value| !value.is_empty())
 }
 
-/// Expands a leading `~/` against `home`, because the value comes from an environment block or a
-/// config file rather than a shell, so nothing else would have expanded it.
+/// Expands a leading `~/` or `~\` against `home`, because the value comes from an environment block
+/// or a config file rather than a shell, so nothing else would have expanded it.
 ///
 /// Segment by segment, so `~//b` is `home/b` rather than the root: a naive join with the `"/b"` tail
-/// would replace the home outright. `None` when the path does not start with `~/`.
+/// would replace the home outright. The tail splits on `std::path::is_separator`, so a Windows value
+/// expands under a Windows host and a unix one under a unix host. `None` when the path does not
+/// start with a tilde and a separator — `~repo` is a user name, not a home.
 #[must_use]
 pub fn expand_home(path: &str, home: &Path) -> Option<PathBuf> {
-    let rest = path.strip_prefix("~/")?;
+    let rest = path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("~\\"))?;
     let mut expanded = home.to_path_buf();
-    for segment in rest.split('/') {
+    for segment in rest.split(std::path::is_separator) {
         if segment.is_empty() || segment == "." {
             continue;
         }
@@ -370,22 +519,19 @@ pub fn expand_home(path: &str, home: &Path) -> Option<PathBuf> {
     Some(collapse(&expanded))
 }
 
-/// The machine-level home: `SANGKAR_HOME` when set and non-empty, else the XDG config root with
-/// [`HOME_DIR_NAME`] appended and `$HOME/.config` as the root's own fallback.
+/// The machine-level home: `SANGKAR_HOME` when set and non-empty, else the platform's config root
+/// with [`HOME_DIR_NAME`] appended and `<home>/.config` as that root's own fallback.
 #[must_use]
 pub fn resolve_home(env: Env<'_>) -> PathBuf {
-    if let Some(explicit) = env_value(env, "SANGKAR_HOME") {
-        let home = home_dir(env);
-        return expand_home(&explicit, &home).unwrap_or_else(|| PathBuf::from(&explicit));
-    }
-    let config_root = env_value(env, "XDG_CONFIG_HOME")
-        .map_or_else(|| home_dir(env).join(".config"), PathBuf::from);
-    config_root.join(HOME_DIR_NAME)
+    HOST_PLATFORM.resolve_home(env)
 }
 
-/// `$HOME` from the injected environment, else the process's own.
-fn home_dir(env: Env<'_>) -> PathBuf {
-    env_value(env, "HOME").map_or_else(process_home_dir, PathBuf::from)
+/// `$HOME` from the injected environment by the host's order, which is the base a leading `~`
+/// expands against. Public because `sangkar-cli`'s `repo` verb expands a `~/` argument against it:
+/// one home rule for the machine rather than a second copy of the precedence.
+#[must_use]
+pub fn home_dir(env: Env<'_>) -> PathBuf {
+    HOST_PLATFORM.home_dir(env)
 }
 
 /// Resolves the config from the command line, the environment and the working directory:

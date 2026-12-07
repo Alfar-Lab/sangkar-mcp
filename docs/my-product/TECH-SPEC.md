@@ -603,8 +603,8 @@ protect, and the only ones with an external ground truth to compare against.
 strip rust/target/x86_64-unknown-linux-gnu/release/sangkar   # the workflow strips this output in place
 (cd rust && cargo fmt --all --check)
 (cd rust && cargo clippy --workspace --all-targets -- -D warnings)
-(cd rust && cargo test --workspace)   # 978 passed, 0 failed, 1 ignored
-(cd rust && cargo test -p sangkar-cli --test goldens)   # 57 compared (57 identical)
+(cd rust && cargo test --workspace)   # 1218 passed, 0 failed, 1 ignored, 77 suites
+(cd rust && cargo test -p sangkar-cli --test goldens -- --nocapture)   # 60 compared (60 identical)
 # the release asset, assembled the way the workflow does it
 mkdir -p dist && tar -czf dist/sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz \
   -C rust/target/x86_64-unknown-linux-gnu/release sangkar
@@ -622,10 +622,13 @@ sh -n install.sh                      # the installer parses, flags and all
 - CI: `.github/workflows/ci.yml` runs `cargo fmt --check --all`, `cargo clippy --workspace --all-targets --
   -D warnings` and `cargo test --workspace` — the last includes the golden replay.
   `.github/workflows/release.yml` runs that release build on `ubuntu-22.04`, strips the output in place,
-  asserts ELF, x86-64 and a highest `GLIBC_*` version at or below 2.35, then attaches exactly two
-  assets to the Release: the tarball holding the one binary, and `SHA256SUMS`. A tag build also asserts
-  that `v<Cargo.toml version>` equals `$GITHUB_REF_NAME`; `workflow_dispatch` builds and uploads the
-  same pair as workflow artifacts without creating a Release. Nothing goes to a package registry.
+  asserts ELF, x86-64 and a highest `GLIBC_*` version at or below 2.35, and runs the same build for
+  `x86_64-pc-windows-msvc` on `windows-2022` with a PE assertion in place of the ELF and glibc ones;
+  `publish` then attaches exactly three assets to the Release: the Linux tarball holding the one binary,
+  the Windows zip holding `sangkar.exe`, and one `SHA256SUMS` with a line for each archive. A tag build
+  also asserts that `v<Cargo.toml version>` equals `$GITHUB_REF_NAME`; `workflow_dispatch` builds and
+  uploads both archives as workflow artifacts without creating a Release. Nothing goes to a package
+  registry.
 
 ## 14. Performance budgets
 
@@ -642,8 +645,9 @@ From `DATABASE.md` §9, restated as CI gates:
 
 ## 15. Distribution
 
-One native binary, one release asset, one installer. Every size below was measured on
-`x86_64-unknown-linux-gnu` with toolchain 1.100.0, by the command quoted beside it.
+Two native binaries, three release assets, two installers. Every size below was measured on
+`x86_64-unknown-linux-gnu` with toolchain 1.100.0, by the command quoted beside it; no Windows size is
+quoted because none was measured on a machine that builds the MSVC target.
 
 | Piece | Path | Size, measured | Command |
 |---|---|---|---|
@@ -661,69 +665,97 @@ machine's against 2.39, so their symbol tables differ. Gzip adds little over the
 its own — no `libsqlite3`, no tree-sitter library: the SQLite engine and the eleven grammar crates are
 inside the file.
 
-**The release carries two assets, and nothing else.** A tag `v<version>` produces
+**The release carries three assets, and nothing else.** A tag `v<version>` produces
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, whose only member is the binary `sangkar` at the
-archive root, and `SHA256SUMS`, whose lines are `<sha256>  <tarball name>` with the bare filename.
+archive root; `sangkar-<version>-x86_64-pc-windows-msvc.zip`, whose only member is `sangkar.exe` at the
+archive root; and `SHA256SUMS`, two lines — the tarball first, the zip second — each
+`<sha256>  <bare file name>` written from inside the directory holding both archives. The `publish`
+job writes that file once and refuses a release whose file is not exactly two lines, because each build
+job uploads an archive rather than a checksum and each installer matches the line whose name is its own.
 The version in those names is `rust/Cargo.toml`'s `[workspace.package] version`, mirrored by
 `rust/Cargo.lock` in its nine member entries — a lock that disagrees fails the `--locked` build — and
-the binary reports the same value at runtime through `env!("CARGO_PKG_VERSION")`. There is no
+each binary reports the same value at runtime through `env!("CARGO_PKG_VERSION")`. There is no
 `--version` flag: the version is in the asset name and in what the binary says about itself. A tag
 build also asserts that `v<Cargo.toml version>` equals `$GITHUB_REF_NAME`; `workflow_dispatch` builds
-and uploads the same pair without creating a Release. Nothing is published to any package registry.
+both platform jobs and uploads their artifacts without creating a Release. Nothing is published to any
+package registry.
 
-**The installer is `install.sh`, and it is the only install path.** Canonical URL
-`https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh`. With no argument it reads
+**The installers are `install.sh` and `install.ps1`, and each is the only install path for its
+binary.** Canonical URLs `https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh` and
+`https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1`. With no argument each reads
 the newest release from `https://api.github.com/repos/Alfar-Lab/sangkar-mcp/releases?per_page=1`,
-pre-releases included, because the newest release is the channel; then it downloads that release's
-tarball and `SHA256SUMS` and verifies the tarball against the sum before it writes anything.
-`--version V` pins another release and strips a leading `v`, `--bin-dir DIR` chooses where the binary
-lands (default `$HOME/.local/bin`), `--dry-run` prints the plan without writing, `--uninstall` removes
-the binary, `-h|--help` prints the usage. It refuses any host that is not Linux x86_64 with glibc 2.35
-or newer.
+pre-releases included, because the newest release is the channel; then it downloads its own archive and
+`SHA256SUMS` and verifies the archive against the matching line before it writes anything. `--version
+V` and `-Version V` pin another release and strip a leading `v`. `install.sh` puts the binary in
+`--bin-dir DIR` (default `$HOME/.local/bin`) and configures a systemd user unit unless `--no-service`;
+`install.ps1` puts `sangkar.exe` in `-BinDir DIR` (default `%LOCALAPPDATA%\Programs\sangkar\bin`) and
+registers a Task Scheduler task named `Sangkar` unless `-NoService`. The remaining switches are the
+same on both: `--dry-run`/`-DryRun`, `--uninstall`/`-Uninstall`, and `-h|--help` for `install.sh`,
+`-Help` for `install.ps1`. `install.sh` refuses any host that is not Linux x86_64 with glibc 2.35 or
+newer; `install.ps1` refuses any host that is not Windows x86_64. Both refusals happen before the first
+network call.
 
 **npm distribution is retired as of this change.** There is no parent package, no per-platform package
-and no launcher in the tree; the tarball on the Release, installed by `install.sh`, is the whole
-distribution story. The last TypeScript build stays on the npm registry at `sangkar-mcp@0.6.0-beta.1`
-and is unmaintained — readable, installable, and no longer the way anything gets a binary.
+and no launcher in the tree; the two archives on the Release, installed by `install.sh` and
+`install.ps1`, are the whole distribution story. The last TypeScript build stays on the npm registry at
+`sangkar-mcp@0.6.0-beta.1` and is unmaintained — readable, installable, and no longer the way anything
+gets a binary.
 
-**The glibc floor is 2.35, and the release image decides it.** `.github/workflows/release.yml` builds
-on `ubuntu-22.04`, so the linker may not use a symbol version newer than that image's glibc — 2.35,
-which is Debian 12, Ubuntu 22.04+ and Fedora 36+. The workflow enforces the promise instead of assuming
-it: it reads the highest `GLIBC_x.y` symbol version out of the shipped binary and fails the release
-when that is above 2.35. A build on a newer machine inherits that machine's libc: this checkout builds
-`GLIBC_2.39`, and the workflow's own idiom is what says so:
+**The glibc floor is 2.35, and the release image decides it.** The `linux-x64` job in
+`.github/workflows/release.yml` builds on `ubuntu-22.04`, so the linker may not use a symbol version
+newer than that image's glibc — 2.35, which is Debian 12, Ubuntu 22.04+ and Fedora 36+. The workflow
+enforces the promise instead of assuming it: it reads the highest `GLIBC_x.y` symbol version out of the
+shipped binary and fails the release when that is above 2.35. A build on a newer machine inherits that
+machine's libc: this checkout builds `GLIBC_2.39`, and the workflow's own idiom is what says so:
 
 ```sh
 objdump -T rust/target/x86_64-unknown-linux-gnu/release/sangkar | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
 ```
 
 That developer build runs here and on nothing older; only the workflow's build carries the 2.35
-promise.
+promise, and the promise belongs to the tarball alone. The Windows zip has no libc floor to declare:
+what the `windows-x64` job asserts about its file is the PE image, not a symbol version.
 
-**Linux x86_64 with glibc 2.35 or newer is the whole platform list.** macOS and Windows have no native
-build: nothing is released for them and `install.sh` refuses them by name. The two blockers are known
-and stated as facts rather than as intentions. Liveness is decided by reading `/proc/<pid>` —
-`rust/crates/sangkar-core/src/pidlock.rs` for `daemon.pid`, `rust/crates/sangkar-store/src/lock.rs` for
-`write.lock` — so on macOS a running owner reads as stale and its lock is reclaimed underneath it.
-And `rust/crates/sangkar-daemon/src/lifecycle.rs` and `rust/crates/sangkar-cli/src/mcp.rs`
-use `tokio::signal::unix` and `std::os::unix::process::CommandExt` unconditionally, so the workspace
-does not compile for a Windows target at all.
+**Two targets are published, and this table is the list.**
+
+| Target | Built on | Asset | Installer | What runs after the install |
+|---|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | `ubuntu-22.04`, `GLIBC_FLOOR: 2.35` | `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, one stripped `sangkar` at the archive root | `install.sh` | a systemd user unit, with `loginctl` lingering when the account allows it |
+| `x86_64-pc-windows-msvc` | `windows-2022`, with the MSVC toolchain that image carries | `sangkar-<version>-x86_64-pc-windows-msvc.zip`, one `sangkar.exe` at the archive root | `install.ps1` | a Task Scheduler task named `Sangkar` (`schtasks /SC ONLOGON`) that runs `sangkar daemon run` as the user |
+
+Each build job asserts the format it produced before it uploads anything: the Linux job reads the ELF
+header and the highest glibc symbol version, the Windows job reads `MZ` at offset 0, `e_lfanew` at
+`0x3C` pointing at `PE\0\0`, and machine `0x8664`. A file of the wrong format fails that job rather
+than reaching a user.
+
+macOS, arm64, 32-bit and musl stay unpublished: no archive exists for them and both installers refuse
+them by name. The Windows build has limits, stated as facts rather than as intentions. It carries no
+long-path manifest, so `MAX_PATH` applies. And `MoveFileEx` cannot replace a file another handle has
+open without `FILE_SHARE_DELETE`, which SQLite's Windows VFS does not take, so a publish that meets a
+reader waits out a bounded budget (`PUBLISH_RETRY_BUDGET_MS`, 5 000 ms, in `PUBLISH_RETRY_STEP_MS`,
+200 ms, keyed on the raw OS codes 5 and 32) and then fails loudly with the previous generation still
+serving — the protocol is `DATABASE.md` §5's, and what Windows adds is the wait before the refusal.
+The end-to-end dashboard suite stays a Linux gate.
+
+**The two former blockers are resolved, and the mechanisms are the record.** Liveness was `/proc/<pid>`
+alone — `pidlock.rs` for `daemon.pid`, `lock.rs` for `write.lock` — so an owner on another kernel would
+have read as stale. It is one probe now, `sangkar_core::platform::process_alive`: `/proc` on Linux,
+`OpenProcess`/`GetExitCodeProcess` on Windows, and every ambiguous answer stays alive because a wrong
+*dead* is the one that hands a lock to a second holder. The reader's stale-payload check needed the same
+treatment: `sangkar_core::platform::file_identity` is `st_ino` on Unix and a handle query on Windows, and
+`paths::{strip_verbatim, same_path, strip_repo_prefix}` exist because a Windows path may come back
+verbatim (`\\?\C:\...`) and compare unequal to the plain path it names. The second blocker was the
+unconditional unix API. `rust/crates/sangkar-cli/src/mcp.rs` installs the platform's termination
+streams — `SIGINT` and `SIGTERM` on unix; ctrl-c, ctrl-break, `CTRL_CLOSE` and `CTRL_SHUTDOWN` on
+Windows, four streams because a console hands the process events rather than signals, and a console
+close with no listener used to be a kill. `rust/crates/sangkar-daemon/src/lifecycle.rs` creates the
+detached child with `DETACHED_PROCESS` (`0x0000_0008`) on Windows instead of `CommandExt`, and where a
+unix daemon is stopped with a signal, a Windows one is asked through the `daemon.stop` request file the
+loop polls every 250 ms.
 
 **Exit code 70 belongs to nothing.** It is `EX_SOFTWARE`, it was reserved for the launcher that is
-now deleted, and no path in this binary emits it. The refusal it used to carry moved into
-`install.sh`, which fails before a binary is written rather than after one fails to start.
-
-**Adding a platform is deferred work, not a table entry.** Three additions, then the two code
-blockers above:
-
-1. an entry in `install.sh`'s platform gate, which accepts exactly one `os`/`arch`/glibc tuple today;
-2. a release asset for the new target, built by a job carrying that platform's `runs-on` image and
-   `--target`, keeping the asset-name shape `sangkar-<version>-<target>.tar.gz`, with the same ELF and
-   symbol-version assertion that image's floor needs;
-3. that job in `.github/workflows/release.yml`, plus a `SHA256SUMS` line for the new tarball;
-4. the two blockers above, cleared in code: `/proc/<pid>` liveness in `pidlock.rs` and `lock.rs`, and
-   the unconditional `tokio::signal::unix` / `CommandExt` use in `lifecycle.rs` and
-   `mcp.rs` (`telemetry_cmd.rs` is deleted).
+now deleted, and no path in this binary emits it. The refusal it used to carry moved into the two
+installers, which fail before a binary is written rather than after one fails to start.
 
 ## 16. Spikes, in order
 

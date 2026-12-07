@@ -49,10 +49,15 @@
 //!
 //! # Shutdown
 //!
-//! The session ends when the client closes stdin, or when SIGINT/SIGTERM arrives. The TypeScript
-//! waits for the calls already accepted before it stops, and so does this: a signal stops new calls
-//! from starting, waits for every one in flight to be answered, and only then cancels the service.
-//! Closing the transport first would drop exactly the answers a scripted client is waiting for.
+//! The session ends when the client closes stdin, or when a signal asks the process to stop: SIGINT
+//! or SIGTERM on unix, and on Windows the console events that carry the same request — ctrl-c,
+//! ctrl-break, the console being closed, and the system shutting down. The TypeScript waits for the
+//! calls already accepted before it stops, and so does this: a signal stops new calls from starting,
+//! waits for every one in flight to be answered, and only then cancels the service. Closing the
+//! transport first would drop exactly the answers a scripted client is waiting for. A console close
+//! is the one case the drain cannot own outright: Windows grants a grace period of a few seconds and
+//! then ends the process whatever it is doing, so the drain is the same and the deadline is the
+//! console's.
 //!
 //! # stdout discipline
 //!
@@ -722,9 +727,10 @@ impl ServerHandler for Server {
 /// Serve one stdio session and answer the process's exit code.
 ///
 /// The session ends on stdin EOF (the client hanging up, which is how a stdio client ends a session)
-/// or on SIGINT/SIGTERM, and both are a success: a client that closed the pipe asked for the server
-/// to stop, and a supervisor's signal is how a service is stopped. Requests already accepted are
-/// answered before the service is cancelled.
+/// or on a termination signal — SIGINT/SIGTERM, or on Windows a console close or shutdown — and
+/// both are a success: a client that closed the pipe asked for the server to stop, and a
+/// supervisor's signal is how a service is stopped. Requests already accepted are answered before
+/// the service is cancelled.
 pub fn serve(surface: Surface) -> i32 {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -800,12 +806,26 @@ async fn serve_session(surface: Surface) -> i32 {
     0
 }
 
-/// The two termination signals, installed once per session.
+/// The termination signals, installed once per session.
+///
+/// Unix has two, `SIGINT` and `SIGTERM`. Windows has no signals: the console hands the process an
+/// event instead, and each of the four that asks it to stop — ctrl-c, ctrl-break, the console being
+/// closed, and the system shutting down — is its own stream, so all four are installed rather than
+/// the one ctrl-c alone. A console close is the case a Windows session could not end cleanly before:
+/// without a listener it is a kill, and with one it drains and exits 0 the way a signal does.
 struct Signals {
     #[cfg(unix)]
     interrupt: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
     terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(not(unix))]
+    interrupt: Option<tokio::signal::windows::CtrlC>,
+    #[cfg(not(unix))]
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
+    #[cfg(not(unix))]
+    close: Option<tokio::signal::windows::CtrlClose>,
+    #[cfg(not(unix))]
+    shutdown: Option<tokio::signal::windows::CtrlShutdown>,
 }
 
 impl Signals {
@@ -833,12 +853,21 @@ impl Signals {
         }
         #[cfg(not(unix))]
         {
-            Self {}
+            use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+            // Each call registers the console handler as it runs, not on first poll, so every one of
+            // the four events is already trapped when the handshake starts.
+            Self {
+                interrupt: install_console(ctrl_c, "SIGINT"),
+                // A ctrl-break is the same stop request typed at the console as ctrl-c.
+                ctrl_break: install_console(ctrl_break, "SIGINT"),
+                close: install_console(ctrl_close, "CTRL_CLOSE"),
+                shutdown: install_console(ctrl_shutdown, "CTRL_SHUTDOWN"),
+            }
         }
     }
 
     /// The name of the signal that arrived. A stream that could not be installed parks instead of
-    /// firing, so the other one — or stdin EOF — is what ends the session.
+    /// firing, so another one — or stdin EOF — is what ends the session.
     async fn recv(&mut self) -> &'static str {
         #[cfg(unix)]
         {
@@ -849,15 +878,32 @@ impl Signals {
         }
         #[cfg(not(unix))]
         {
-            // The only signal a non-unix build can observe is ctrl-c.
-            match tokio::signal::ctrl_c().await {
-                Ok(()) => "SIGINT",
-                Err(error) => {
-                    log::warn(&format!("mcp.signal_failed: error={error}"), &[]);
-                    std::future::pending::<()>().await;
-                    "SIGINT"
-                }
+            tokio::select! {
+                name = next_console_signal(&mut self.interrupt, "SIGINT") => name,
+                name = next_console_signal(&mut self.ctrl_break, "SIGINT") => name,
+                name = next_console_signal(&mut self.close, "CTRL_CLOSE") => name,
+                name = next_console_signal(&mut self.shutdown, "CTRL_SHUTDOWN") => name,
             }
+        }
+    }
+}
+
+/// One console stream, or `None` and a warning.
+///
+/// A stream that cannot be installed leaves the event with its default disposition, and for a
+/// console close that is the process being ended mid-frame. The session is not refused for it — a
+/// client can still be served — but the reason is on stderr rather than silently assumed away, which
+/// is the rule the unix arm applies to a signal it could not trap.
+#[cfg(not(unix))]
+fn install_console<T>(open: fn() -> std::io::Result<T>, name: &str) -> Option<T> {
+    match open() {
+        Ok(stream) => Some(stream),
+        Err(error) => {
+            log::warn(
+                &format!("mcp.signal_failed: signal={name} error={error}"),
+                &[],
+            );
+            None
         }
     }
 }
@@ -872,6 +918,53 @@ async fn next_signal(
     match stream {
         Some(stream) => {
             stream.recv().await;
+            name
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The console event a Windows stream carries.
+///
+/// `tokio` gives each console event its own type and no trait to share, so this is the seam
+/// [`next_console_signal`] waits on; [`console_streams!`] forwards its one method once per type.
+#[cfg(not(unix))]
+trait ConsoleStream {
+    fn poll_console(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<()>>;
+}
+
+#[cfg(not(unix))]
+macro_rules! console_streams {
+    ($($stream:ty),+ $(,)?) => {$(
+        impl ConsoleStream for $stream {
+            fn poll_console(
+                &mut self,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<()>> {
+                self.poll_recv(cx)
+            }
+        }
+    )+};
+}
+
+#[cfg(not(unix))]
+console_streams!(
+    tokio::signal::windows::CtrlC,
+    tokio::signal::windows::CtrlBreak,
+    tokio::signal::windows::CtrlClose,
+    tokio::signal::windows::CtrlShutdown,
+);
+
+/// [`next_signal`] for the console events, with the same rule: a stream that could not be installed
+/// is a branch that never wins the `select!`, not a session that refuses to serve.
+#[cfg(not(unix))]
+async fn next_console_signal<S: ConsoleStream>(
+    stream: &mut Option<S>,
+    name: &'static str,
+) -> &'static str {
+    match stream {
+        Some(stream) => {
+            std::future::poll_fn(|cx| stream.poll_console(cx)).await;
             name
         }
         None => std::future::pending().await,

@@ -20,7 +20,10 @@
 //! handler returned this string" but "the process put exactly these bytes on stdout".
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
+// The signal case is the one that reads a drained `stderr` in this process.
+#[cfg(unix)]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -747,6 +750,8 @@ fn index_publishes_with_coverage_null_on_the_wire() {
 #[test]
 fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
     let machine = Machine::new("linked-worktree");
+    // Git and the public registry use plain paths even when canonicalize adds a Windows prefix.
+    let main_root = sangkar_core::paths::strip_verbatim(&machine.tree);
     let git = |root: &Path, args: &[&str]| {
         let output = Command::new("git")
             .args([
@@ -768,19 +773,19 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    git(&machine.tree, &["init", "-b", "main"]);
-    fs::create_dir_all(machine.tree.join("src")).unwrap();
-    fs::write(machine.tree.join("src/lib.rs"), "pub fn main_only() {}\n").unwrap();
-    git(&machine.tree, &["add", "src/lib.rs"]);
-    git(&machine.tree, &["commit", "-m", "main"]);
-    let main_commit = git(&machine.tree, &["rev-parse", "HEAD"]);
+    git(&main_root, &["init", "-b", "main"]);
+    fs::create_dir_all(main_root.join("src")).unwrap();
+    fs::write(main_root.join("src/lib.rs"), "pub fn main_only() {}\n").unwrap();
+    git(&main_root, &["add", "src/lib.rs"]);
+    git(&main_root, &["commit", "-m", "main"]);
+    let main_commit = git(&main_root, &["rev-parse", "HEAD"]);
 
     // Same basename makes an accidental basename fallback return the main checkout.
-    let worktree = machine.home().join("linked checkout/tree");
+    let worktree = main_root.with_file_name("linked checkout").join("tree");
     fs::create_dir_all(worktree.parent().unwrap()).unwrap();
     let worktree_path = worktree.to_str().unwrap();
     git(
-        &machine.tree,
+        &main_root,
         &["worktree", "add", "-b", "feature", worktree_path],
     );
     fs::write(worktree.join("src/lib.rs"), "pub fn worktree_only() {}\n").unwrap();
@@ -790,7 +795,7 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
     let index = |root: &Path| {
         let mut command = Command::new(SANGGAR);
         command.args(["index", "--json", "--repo-root"]).arg(root);
-        if root == machine.tree {
+        if root == main_root {
             command.arg("--data-dir").arg(&machine.data_dir);
         } else {
             command.arg("--no-register");
@@ -803,8 +808,8 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
             .expect("run sangkar index");
         assert!(result.status.success(), "index failed: {result:?}");
     };
-    index(&machine.tree);
-    let unrelated = machine.home().join("unrelated/tree");
+    index(&main_root);
+    let unrelated = main_root.with_file_name("unrelated").join("tree");
     fs::create_dir_all(&unrelated).unwrap();
     // An actual gitfile does not make another directory a member of the worktree family.
     fs::copy(worktree.join(".git"), unrelated.join(".git")).unwrap();
@@ -837,7 +842,7 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
     assert_eq!(main["status"], "ok", "{main}");
     assert_eq!(
         main["payload"]["project"]["root"],
-        machine.tree.to_str().unwrap()
+        main_root.to_str().unwrap()
     );
     assert_eq!(main["payload"]["project"]["branch"], "main");
     assert_eq!(main["payload"]["project"]["commit"], main_commit);
@@ -864,7 +869,7 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
     assert_eq!(absent["payload"]["results"], serde_json::json!([]));
     let registry: Value =
         serde_json::from_slice(&fs::read(machine.home().join("sangkar.json")).unwrap()).unwrap();
-    assert_eq!(registry["repos"], serde_json::json!([machine.tree]));
+    assert_eq!(registry["repos"], serde_json::json!([main_root]));
 }
 
 /// One graph answered on both surfaces: every envelope decodes to the same shape, key sets, key order,
@@ -1349,6 +1354,8 @@ fn read_frame(lines: &mut Frames) -> Value {
 // -------------------------------------------------------------------------------------------
 // Shutdown: SIGTERM drains the calls in flight and exits 0.
 // -------------------------------------------------------------------------------------------
+/// POSIX-only: `kill -TERM` is a unix utility and the drain asserts the unix `signal=SIGTERM` line.
+#[cfg(unix)]
 #[test]
 fn a_signal_drains_the_session_and_exits_zero() {
     let machine = Machine::new("signal");
@@ -1576,6 +1583,9 @@ fn query(text: &str) -> Map<String, Value> {
 
 /// A worker wrapper: a shell script that runs this build's `sangkar` with the machine's home and
 /// telemetry off, so a spawned `worker` never touches the developer's home or telemetry.
+///
+/// POSIX-only: the wrapper is a `#!/bin/sh` script, so there is nothing to spawn on Windows.
+#[cfg(unix)]
 fn worker_wrapper(machine: &Machine) -> PathBuf {
     let path = machine.home().join("worker-wrapper.sh");
     let body = format!(
@@ -1588,6 +1598,9 @@ fn worker_wrapper(machine: &Machine) -> PathBuf {
 }
 
 /// A worker stand-in that drops a marker file when spawned, so a test can prove it never ran.
+///
+/// POSIX-only: the stand-in is a `#!/bin/sh` script, so there is nothing to spawn on Windows.
+#[cfg(unix)]
 fn marker_worker(machine: &Machine, marker: &Path) -> PathBuf {
     let path = machine.home().join("marker-worker.sh");
     write_executable(
@@ -1597,6 +1610,8 @@ fn marker_worker(machine: &Machine, marker: &Path) -> PathBuf {
     path
 }
 
+/// POSIX-only: executability is `PermissionsExt::from_mode(0o755)`, which unix alone has.
+#[cfg(unix)]
 fn write_executable(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, body).expect("write the script");
@@ -1604,6 +1619,9 @@ fn write_executable(path: &Path, body: &str) {
 }
 
 /// The in-process surface with `worker` as the worker command and telemetry off.
+///
+/// POSIX-only: every `worker` it is handed is a script only `write_executable` can make runnable.
+#[cfg(unix)]
 fn worker_surface(machine: &Machine, worker: &Path) -> Surface {
     let mut argv = vec!["mcp".to_owned()];
     argv.extend(machine.globals());
@@ -1626,10 +1644,15 @@ fn worker_surface(machine: &Machine, worker: &Path) -> Surface {
 }
 
 /// The first `CallToolResult` shape for a tool call with no arguments.
+///
+/// POSIX-only: its callers are the index cases, which all spawn a shell script.
+#[cfg(unix)]
 fn call(surface: &Surface, name: &str) -> rmcp::model::CallToolResult {
     surface.call(name, None)
 }
 
+/// POSIX-only: it indexes through `worker_wrapper`, a `#!/bin/sh` script.
+#[cfg(unix)]
 #[test]
 fn index_bootstraps_a_selected_repo_then_status_succeeds() {
     let machine = Machine::new("bootstrap");
@@ -1670,6 +1693,8 @@ fn index_bootstraps_a_selected_repo_then_status_succeeds() {
     assert_ne!(envelope_of(&after)["status"], "bootstrapping");
 }
 
+/// POSIX-only: it holds the lock through `worker_wrapper`, a `#!/bin/sh` script.
+#[cfg(unix)]
 #[test]
 fn index_reports_a_held_lock_as_structured_index_locked() {
     let machine = Machine::new("busy");
@@ -1686,6 +1711,8 @@ fn index_reports_a_held_lock_as_structured_index_locked() {
     sangkar_store::lock::release(&lock).expect("release the lock");
 }
 
+/// POSIX-only: the worker it fails with is `/bin/false`, which no Windows host has.
+#[cfg(unix)]
 #[test]
 fn index_failure_is_a_structured_in_band_error() {
     let machine = Machine::new("failing");
@@ -1701,6 +1728,8 @@ fn index_failure_is_a_structured_in_band_error() {
     );
 }
 
+/// POSIX-only: the never-spawned worker it hands over is a `#!/bin/sh` marker script.
+#[cfg(unix)]
 #[test]
 fn a_refused_or_corrupt_database_never_spawns_the_worker() {
     let wrong = Machine::new("refused-wrong");

@@ -43,6 +43,9 @@ impl TempDir {
         &self.0
     }
 
+    /// The unix-only fixtures (symlink loops, a locked tree) build paths without writing them yet,
+    /// so the helper is gated with its callers rather than dead code on a Windows target.
+    #[cfg(unix)]
     fn join(&self, rel: &str) -> PathBuf {
         self.0.join(rel)
     }
@@ -52,6 +55,8 @@ impl TempDir {
         write_file(&self.0, rel, contents)
     }
 
+    /// Same gate as [`TempDir::join`]: only the unix-only fixtures need an empty directory.
+    #[cfg(unix)]
     fn mkdir(&self, rel: &str) -> PathBuf {
         mkdir_all(&self.0, rel)
     }
@@ -72,6 +77,8 @@ fn write_file(root: &Path, rel: &str, contents: impl AsRef<[u8]>) -> PathBuf {
     path
 }
 
+/// Same gate as [`TempDir::mkdir`]: the unix-only fixtures are the only caller.
+#[cfg(unix)]
 fn mkdir_all(root: &Path, rel: &str) -> PathBuf {
     let path = root.join(rel);
     fs::create_dir_all(&path).expect("create the fixture directory");

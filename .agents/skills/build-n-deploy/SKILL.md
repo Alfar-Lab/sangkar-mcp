@@ -1,8 +1,8 @@
 ---
 name: build-n-deploy
-description: "Cut a sangkar-mcp release from version choice to deployment: pick the SemVer bump under the house standard, set the version in rust/Cargo.toml, refresh rust/Cargo.lock with cargo, sync README.md and write the release entry in CHANGELOG.md, run the preflight, commit, tag v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION], push, and let the release workflow attach the tarball and SHA256SUMS to the GitHub Release. Use when asked to release, deploy, bump a version, cut a tag, sync or refresh the README before a release, write release notes, deploy to GitHub, or verify an installed sangkar-mcp release."
+description: "Cut a sangkar-mcp release from version choice to deployment: pick the SemVer bump under the house standard, set the version in rust/Cargo.toml, refresh rust/Cargo.lock with cargo, sync README.md and write the release entry in CHANGELOG.md, run the preflight, commit, tag v[MAJOR].[MINOR].[PATCH]-[TAG].[ITERATION], push, and let the release workflow attach both platform archives and one SHA256SUMS to the GitHub Release. Use when asked to release, deploy, bump a version, cut a tag, sync or refresh the README before a release, write release notes, deploy to GitHub, or verify an installed sangkar-mcp release."
 license: MIT
-compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml), Node 22 with npm (`webui/package.json` engines `>=22.12.0`) to build the dashboard the binary embeds, git, a `gh` CLI logged in to Alfar-Lab/sangkar-mcp, and the tools the release image carries — strip, objdump, tar, sha256sum. No registry login and no OTP: nothing here publishes.
+compatibility: cargo 1.100.0 (the workspace pins it in rust/rust-toolchain.toml), Node 22 with npm (`webui/package.json` engines `>=22.12.0`) to build the dashboard both binaries embed, git, a `gh` CLI logged in to Alfar-Lab/sangkar-mcp, and the tools each release image carries — strip, objdump, tar, sha256sum on `ubuntu-22.04`, and `Compress-Archive` with `Get-FileHash` under PowerShell 7 on `windows-2022`. `pwsh` is also what parses `install.ps1` and runs `scripts/test-install.ps1` on any machine, in the preflight and in `ci.yml`'s `windows` job. No registry login and no OTP: nothing here publishes.
 ---
 
 # build-n-deploy
@@ -12,7 +12,8 @@ refresh `rust/Cargo.lock`, sync `README.md` and write the release entry in `CHAN
 with the preflight, commit, tag and push, then watch the workflow build and publish the GitHub Release. Every one of them runs here.
 The build that ships is `.github/workflows/release.yml`'s; a `workflow_dispatch` run of that same workflow
 is the rehearsal. Nothing is published to a package registry any more: a release is a Git tag, a GitHub
-Release, and two assets — the tarball and `SHA256SUMS` — that `install.sh` downloads and verifies.
+Release, and three assets — a Linux tarball, a Windows zip and one `SHA256SUMS` covering both — that
+`install.sh` and `install.ps1` download and verify, each reading only the line for its own archive.
 
 This skill restates the Definition of done in `.agents/prompts/run-build.md` and the distribution facts in
 `docs/maintainers.md` §Distribution and §The installer. When either moves, this file moves in the same
@@ -109,7 +110,7 @@ Release, reads the README first.
 ```sh
 LAST=$(git describe --tags --abbrev=0)
 git log --oneline "$LAST"..HEAD
-git diff --stat "$LAST"..HEAD -- rust install.sh .github/workflows/release.yml
+git diff --stat "$LAST"..HEAD -- rust install.sh install.ps1 .github/workflows/release.yml
 ```
 
 | If this moved | Re-read this README section |
@@ -119,7 +120,7 @@ git diff --stat "$LAST"..HEAD -- rust install.sh .github/workflows/release.yml
 | config resolution in `rust/crates/sangkar-core/**`, a `SANGKAR_*` variable, `--data-dir` | `README.md` §Environment, §Where the data lives |
 | `rust/crates/sangkar-store/**`, its `migrations/`, a table or an index | `README.md` §Where the data lives; `docs/maintainers.md` §Distribution |
 | `rust/crates/sangkar-telemetry/**` | `README.md` §Environment (`SANGKAR_TELEMETRY`, the dashboard's Telemetry page) |
-| `rust/Cargo.toml`'s version, `install.sh`, `.github/workflows/release.yml` | `README.md` §Install — the number it names, the flags, the refusal line; `docs/maintainers.md` §Distribution, §The installer |
+| `rust/Cargo.toml`'s version, `install.sh`, `install.ps1`, `.github/workflows/release.yml` | `README.md` §Install — the number it names, the flags, the refusal line each installer prints, the Windows row; `docs/maintainers.md` §Distribution, §The installer |
 | anything in this release at all | `README.md` §Install — the version it names |
 
 **Re-check the pinned facts by running them, not by reading them:**
@@ -138,9 +139,11 @@ npm --prefix webui ci && npm --prefix webui run build
 What those checks enforce:
 
 - A version string in the README must be one a reader can install today: this release's number, one an
-  earlier Release still carries, or the `sangkar-mcp@0.6.0-beta.1` pointer that macOS and Windows install.
-  The previous release's number left behind in prose is the defect this step exists for; so is a number
-  that only exists in a checkout.
+  earlier Release still carries, or — for macOS, the one target this project does not build — the
+  `sangkar-mcp@0.6.0-beta.1` pointer. Windows is not in that list any more: `install.ps1` and this
+  release's zip are what it installs, so a README that still sends Windows to the registry names a
+  release the installer no longer offers. The previous release's number left behind in prose is the
+  defect this step exists for; so is a number that only exists in a checkout.
 - A verb, tool name, payload key or default in prose is wrong the moment the code disagrees with it.
   Fix the text; do not soften it with "currently" or "approximately".
 - The README's shape is a contract too: `## sangkar-mcp`, `## Installation & Requirements` (its `###`
@@ -173,43 +176,80 @@ The workspace pins its toolchain in `rust/rust-toolchain.toml`, so `cargo` on `P
 export PATH="$HOME/.cargo/bin:$PATH"
 (cd rust && cargo fmt --all --check)
 (cd rust && cargo clippy --workspace --all-targets -- -D warnings)
-(cd rust && cargo test --workspace)                    # 978 passed, 0 failed, 1 ignored
-(cd rust && cargo test -p sangkar-cli --test goldens)  # 57 compared (57 identical)
+(cd rust && cargo test --workspace)                    # 1218 passed, 0 failed, 1 ignored
+(cd rust && cargo test -p sangkar-cli --test goldens)  # 60 compared (60 identical)
 npm --prefix webui ci
 npm --prefix webui test                                # dashboard tests, as ci.yml
 npm --prefix webui run build                           # writes webui/dist, embedded by webui-assets
 npm --prefix webui exec -- playwright install --with-deps chromium   # once per machine
 (cd rust && cargo build --locked -p sangkar-cli --features webui-assets)   # the debug binary the e2e boots
-npm --prefix webui run test:e2e                        # 11 Playwright specs; ci.yml runs them, release.yml does not
+npm --prefix webui run test:e2e                        # 51 specs in 2 files; ci.yml runs them, release.yml does not
+```
+
+The installers and the Windows target, which `ci.yml` splits between its `linux` and `windows` jobs:
+`install.sh` is a file users pipe into `sh` and `install.ps1` one they pipe into `iex`, so a parse error
+in either is a release defect rather than a maintainer inconvenience, and each installer's own harness
+is the only place its code path runs end to end without downloading anything.
+
+```sh
+sh -n install.sh                                       # the POSIX parse gate, ci.yml's `linux` job
+sh scripts/test-install.sh                             # 0 of 59 checks failed
+pwsh -NoProfile -Command '
+  $tokens = $null; $errors = $null
+  [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./install.ps1), [ref] $tokens, [ref] $errors) | Out-Null
+  if ($errors.Count -gt 0) { $errors | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }
+  "install.ps1 parses"
+'
+pwsh -NoProfile -File scripts/test-install.ps1         # 0 of 57 checks failed
+```
+
+With no Windows runner at hand, the target `windows-x64` builds is proved by compiling and linting the
+workspace for it. `cc` needs a cross linker for that target, and that is the one thing this pair cannot
+bring itself: this machine provisions one in `~/.local/mingw-cross`, while `windows-2022` brings MSVC
+instead — so treat the pair as a convenience on a Linux box, never as a runner step. `ci.yml`'s
+`windows` job is the real gate.
+
+```sh
+export PATH="$HOME/.local/mingw-cross/usr/bin:$PATH"   # this machine's provisioned cross toolchain
+(cd rust && cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --keep-going)
+(cd rust && cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings)
 ```
 
 The golden suite is the release's real gate: `rust/tests/golden/**` and `rust/tests/vectors/**` hold the
 answers captured while the TypeScript implementation still answered them, and the test replays every one
-against the binary cargo just built. A count below 57, or one difference, is a red preflight.
+against the binary cargo just built. A count below 60, or one difference, is a red preflight.
 
-Add when the change touches packaging — this is the asset shape step 8 attaches, proved on this machine:
+Add when the change touches packaging — this is the asset shape step 8 attaches, and the half of it a
+Linux box can prove:
 
 ```sh
 npm --prefix webui ci && npm --prefix webui run build
 (cd rust && cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu)
-V=0.7.0-beta.2            # the version under test
+V=0.12.0-beta.1           # the version under test, read from rust/Cargo.toml
 dist="$(mktemp -d)"
 tar -czf "$dist/sangkar-$V-x86_64-unknown-linux-gnu.tar.gz" \
   -C rust/target/x86_64-unknown-linux-gnu/release sangkar
-( cd "$dist" && sha256sum "sangkar-$V-x86_64-unknown-linux-gnu.tar.gz" > SHA256SUMS )
 tar -tzf "$dist/sangkar-$V-x86_64-unknown-linux-gnu.tar.gz"   # one line, exactly: sangkar
+( cd "$dist" && sha256sum "sangkar-$V-x86_64-unknown-linux-gnu.tar.gz" > SHA256SUMS )
 cat "$dist/SHA256SUMS"                                        # <sha256>  sangkar-$V-…tar.gz
-sh -n install.sh                                              # the installer parses
 ```
+
+The zip is that shape one target over: `Compress-Archive` of the single `sangkar.exe` at the archive
+root, built on `windows-2022` by step 8, with its line appended to the same `SHA256SUMS`. A Linux box
+cannot link the MSVC target, so the zip itself is proved by step 8's `workflow_dispatch` rehearsal or on
+a Windows host; what can be proved here is the shape `publish` relies on — one bare filename per line,
+the tarball's first and the zip's second.
 
 The dashboard is built first and embedded under `webui-assets`: `build.rs` panics when `webui/dist` is
 missing, and a binary built without the feature answers `/` with 503.
 
 The tarball carries one member, `sangkar`, at the archive root: no directory entry, no `README.md`, no
 `agent/`. `SHA256SUMS` holds the bare filename and is written from inside the directory that holds the
-tarball, so the name it records is the name the Release publishes and `install.sh` looks up. `sh -n` is
-the syntax gate CI runs, and it carries more weight than it looks: `install.sh` is a file users pipe into
-`sh`, so a parse error is a release defect rather than a maintainer inconvenience.
+archives, so the name it records is the name the Release publishes and each installer looks up; the
+Release's copy carries both lines, the tarball's first and the zip's second. `sh -n` above is the POSIX
+syntax gate and the `pwsh` parse is the Windows one, and both carry more weight than they look: each
+installer is a file users pipe into an interpreter, so a parse error is a release defect rather than a
+maintainer inconvenience.
 
 A red preflight is not a release. Report the failure and stop; do not lower an assertion, skip a
 file or tag anyway.
@@ -246,16 +286,38 @@ Non-empty output means the number is taken — stop and go back to step 2. Never
 
 ## 8. Publish the GitHub Release
 
-Pushing the tag is the release: `.github/workflows/release.yml` sets up Node 22, runs
-`npm --prefix webui ci` and `npm --prefix webui run build`, then builds
-`cargo build --release --locked -p sangkar-cli --features webui-assets --target x86_64-unknown-linux-gnu`
-inside `rust/` on `ubuntu-22.04`, strips the output, asserts it is an ELF x86-64 file whose highest
-`GLIBC_*` symbol version is at most the 2.35 in its `GLIBC_FLOOR`, and attaches exactly two assets. The
-job runs no tests; `ci.yml` runs the dashboard suites:
+Pushing the tag is the release: `.github/workflows/release.yml` runs four jobs, and only the last one
+publishes. `meta` reads the version from `rust/Cargo.toml` and refuses a tag that disagrees with it;
+`linux-x64` and `windows-x64` each build one archive on their own runner and upload it as an artifact;
+`publish` downloads both artifacts, writes the one `SHA256SUMS` and creates the Release. That is what
+`needs: [meta, linux-x64, windows-x64]` buys: a tag whose second archive failed produces no Release at
+all, instead of one advertising a zip it does not carry.
 
-- `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` — one `sangkar` at the archive root, nothing else;
-- `SHA256SUMS` — one line, `<sha256>  sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, written from
-  inside the directory holding the tarball so the bare filename is the asset name.
+Both build jobs run the same sequence, one target apart: set up Node 22, `npm --prefix webui ci`,
+`npm --prefix webui run build` (`build.rs` panics when `webui/dist` is missing under `webui-assets`,
+whatever the target is), then `cargo build --release --locked -p sangkar-cli --features webui-assets
+--target <its own target>` inside `rust/`. Neither runs a test; `ci.yml` runs the suites.
+
+- `linux-x64` — `ubuntu-22.04`, `x86_64-unknown-linux-gnu`, `GLIBC_FLOOR: 2.35`. Strips the output,
+  then asserts it is an ELF file (`7f454c46` at offset 0), x86-64 (`e_machine` `3e00`) and links no
+  `GLIBC_*` symbol version above the floor. `strip` rewrites cargo's own output in place, which is why
+  this job runs no tests.
+- `windows-x64` — `windows-2022`, `x86_64-pc-windows-msvc`. No `strip`: the MSVC linker already leaves
+  a release binary without the symbols a transport needs. The assertion reads the header a loader
+  reads — `MZ` at offset 0, `e_lfanew` at `0x3C` pointing at the `PE\0\0` signature, and machine
+  `0x8664` (`IMAGE_FILE_MACHINE_AMD64`) — and `Compress-Archive` then writes the zip.
+
+The three assets, all named from `rust/Cargo.toml`'s version rather than from the ref:
+
+- `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` — one stripped `sangkar` at the archive root,
+  nothing else;
+- `sangkar-<version>-x86_64-pc-windows-msvc.zip` — one `sangkar.exe` at the archive root, nothing else:
+  `install.ps1` reads the archive index and refuses anything but that one name;
+- `SHA256SUMS` — exactly two lines of `<sha256>  <bare name>`, the tarball first and the zip second,
+  written by `publish` from inside the directory holding both archives so the bare names are the asset
+  names. One file, not one per build job: `install.sh`'s `checksum_for` and `install.ps1`'s
+  `Get-ChecksumFor` each match a line by exact file name, and a second per-job upload would overwrite
+  the first.
 
 The version comes from `rust/Cargo.toml`, and a tag build additionally asserts that `v<that version>`
 equals `$GITHUB_REF_NAME`: a tag naming one number while the manifest says another fails in the workflow
@@ -268,47 +330,79 @@ gh release view "v$V" --json tagName,isPrerelease,url,assets
 ```
 
 These run after the tag exists; there is nothing to watch before it. The Release body lives in
-`release.yml`'s `body:` — it names the glibc floor and what the two assets are, so it moves with this
-procedure, not with one release. To correct a body after the fact, `gh release edit`; never delete the
-tag.
+`release.yml`'s `body:` — it names the three assets, both targets and the glibc floor, so it moves with
+this procedure, not with one release. To correct a body after the fact, `gh release edit`; never delete
+the tag.
 
 **The floor is the runner image's promise.** `ubuntu-22.04` links against glibc 2.35, so the binary runs
 on 2.35 and newer and nowhere older — Debian 12, Ubuntu 22.04+, Fedora 36+. A build on this machine picks
 up this machine's libc (`GLIBC_2.39` today) and is fine to test and wrong to ship. Moving the runner is a
-release decision, not a maintenance one: it raises what every user must already have.
+release decision, not a maintenance one: it raises what every user must already have. The floor belongs
+to the tarball alone; the Windows build has no such constraint, because `windows-2022` links against the
+MSVC runtime the operating system already carries.
 
-A `workflow_dispatch` run builds and uploads the same two assets without creating a Release. That is the
-rehearsal: run it on a branch when the workflow itself changed, download the uploaded artifact, and check
-the shape step 5 checks — the version it builds comes from the manifest, not from the ref.
+A `workflow_dispatch` run builds both archives and uploads them as artifacts without creating a Release:
+`publish` is tag-only. That is the rehearsal: run it on a branch when the workflow itself changed,
+download both uploaded artifacts, and check the shape step 5 checks — the versions they carry come from
+the manifest, not from the ref.
 
 ## 9. Verify the Release from the outside
 
-The Release is right when three things hold, and each one is a command:
+The Release is right when four things hold, and each one is a command. First the assets and the Linux
+half, from any machine:
 
 ```sh
-V=0.7.0-beta.2
+V=0.12.0-beta.1
 gh release view "v$V" --json assets --jq '.assets[].name'
-# sangkar-0.7.0-beta.2-x86_64-unknown-linux-gnu.tar.gz
+# sangkar-0.12.0-beta.1-x86_64-unknown-linux-gnu.tar.gz
+# sangkar-0.12.0-beta.1-x86_64-pc-windows-msvc.zip
 # SHA256SUMS
 
 scratch="$(mktemp -d)"
 gh release download "v$V" --dir "$scratch"
-( cd "$scratch" && sha256sum -c SHA256SUMS )                     # sangkar-…tar.gz: OK
+cat "$scratch/SHA256SUMS"                                        # exactly two lines, tarball then zip
+( cd "$scratch" && sha256sum -c SHA256SUMS )                     # sangkar-…tar.gz: OK and sangkar-…zip: OK
 tar -tzf "$scratch/sangkar-$V-x86_64-unknown-linux-gnu.tar.gz"   # one line, exactly: sangkar
 
 sh install.sh --version "$V" --bin-dir "$scratch/bin"
 "$scratch/bin/sangkar" --help | head -3
 ```
 
-Exactly two assets, `sha256sum -c` answers `OK` for the tarball the Release actually holds, and the root
-`install.sh` installs that version into a scratch directory whose binary starts. Any of the three failing
-is a broken release however green the workflow was: report it, and fix it with a new number rather than by
-hand-editing an asset.
+`sha256sum -c` reads both lines, so a `SHA256SUMS` naming an archive the Release does not hold fails
+here rather than at a user's first install.
 
-Then close the README loop, once: `## Install` advertised the branch URL
-`https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh` in step 4, and that URL resolves
-the newest release at run time, so the command itself needs no edit per release — the version sentence
-beside it does. Check it names the number the Release now serves:
+Then the Windows half, on a Windows x64 host: `install.ps1` refuses every other platform in one line
+before it touches the network, so this one cannot be simulated from a Linux box.
+
+```powershell
+$V = '0.12.0-beta.1'
+$scratch = Join-Path $env:TEMP 'sangkar-verify'
+New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+gh release download "v$V" --dir $scratch
+Get-Content (Join-Path $scratch 'SHA256SUMS')                     # the same two lines
+$zip = Join-Path $scratch "sangkar-$V-x86_64-pc-windows-msvc.zip"
+Get-FileHash -Algorithm SHA256 -LiteralPath $zip                  # upper-case hex: the zip's line
+pwsh -NoProfile -File .\install.ps1 -Version $V -BinDir "$scratch\bin" -NoService
+& "$scratch\bin\sangkar.exe" --help | Select-Object -First 3
+```
+
+`Get-FileHash` prints upper-case hex where `SHA256SUMS` is lower-case, so compare them case-insensitively.
+The comparison the release depends on is the installer's: it verifies the sha256 before it writes
+anything and exits non-zero on a mismatch, which is why the scratch install is the check that matters and
+the hash beside it is the one that says *which* archive failed. `-NoService` installs the binary and
+nothing else, so a verification registers no `Sangkar` logon task; drop the flag once by hand when the
+task itself is what changed.
+
+Three assets, two checksum lines that verify, one member per archive, and both installers putting their
+own archive's binary into a scratch directory that starts. Any of the four failing is a broken release
+however green the workflow was: report it, and fix it with a new number rather than by hand-editing an
+asset.
+
+Then close the README loop, once: `## Install` advertised the branch URLs
+`https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh` and
+`https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1` in step 4, and each resolves
+the newest release at run time, so the commands themselves need no edit per release — the version
+sentences beside them do. Check they name the number the Release now serves:
 
 ```sh
 grep -n '0\.[0-9]\+\.[0-9]\+' README.md
@@ -328,7 +422,10 @@ line that was true when it was cut; `main` carries the one that is true now.
   disagrees with `--help`. That is step 4, and it is not optional.
 - Tag a version the lockfile disagrees with: `--locked` fails the build, and a hand-edited
   `rust/Cargo.lock` ships a server that lies about itself.
-- Publish a tarball whose checksum does not verify, or a `SHA256SUMS` naming a file the Release does
-  not hold.
+- Publish a tarball or a zip whose checksum does not verify, or a `SHA256SUMS` naming a file the
+  Release does not hold.
+- Tag a version whose zip the Release does not carry. A tag names two archives now, so a `publish` job
+  that lost one of them is the same defect as a missing checksum: the next number is the fix, never a
+  hand-uploaded file or an edited `SHA256SUMS`.
 - Force-push `main` or a tag without explicit approval from the maintainer.
 - Touch `.ppm/*/tasks/*.json` while cutting a release.

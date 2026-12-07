@@ -1,0 +1,210 @@
+{
+  "phase": "phase_0",
+  "title": "Platform primitives and their contracts",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Add sangkar-core::platform::process_alive with a Windows probe",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/platform.rs",
+        "rust/crates/sangkar-core/src/lib.rs",
+        "rust/crates/sangkar-core/Cargo.toml",
+        "rust/Cargo.lock",
+        "rust/crates/sangkar-core/tests/platform.rs"
+      ],
+      "details": {
+        "goal": "One shared liveness probe that answers correctly on Linux and Windows, so no lock ever reclaims a live holder and no lock ever treats a live pid as dead.",
+        "contract": "`pub fn process_alive(pid: u32) -> bool` in the new module, documented with the same 'why' style as the existing locks. Linux (`cfg(target_os = \"linux\")`): the existing `/proc/<pid>` rule — only `ErrorKind::NotFound` is dead, every other error stays alive. Windows (`cfg(windows)`): `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)`; a null handle with `ERROR_INVALID_PARAMETER` (87) is dead, a null handle with `ERROR_ACCESS_DENIED` (5) is alive, any other failure is alive; a live handle is alive when `GetExitCodeProcess` answers `STILL_ACTIVE`, which windows-sys declares as `NTSTATUS` (`windows-sys-0.61.2/src/Windows/Win32/Foundation/mod.rs:9431`, `0x103_u32 as _`), so the comparison needs an explicit cast to `u32`; `CloseHandle` runs on every non-null handle. Every other platform: return `true` and say in the doc comment that 'cannot prove dead' must never reclaim a lock. `pid == 0` is `false`. Add `[target.'cfg(windows)'.dependencies] windows-sys = { version = \"0.61\", features = [\"Win32_Foundation\", \"Win32_System_Threading\"] }` to sangkar-core only; the package is already in `Cargo.lock` at 0.61.2, so no new package may appear. Register the module in `src/lib.rs`. Tests in `tests/platform.rs`: the current process is alive; a child spawned with `Command::new(std::env::current_exe())` that is waited on is dead; `0` is dead. Do not touch `pidlock.rs`, `lock.rs` or any test file outside the one named here.",
+        "steps": [
+          "Once per machine: `rustup target add x86_64-pc-windows-gnu` (done) and install the mingw proxy compiler under `~/.local` (winlibs zip, no sudo), then `export PATH=\"$HOME/.local/mingw64/bin:$PATH\"`.",
+          "Write `src/platform.rs` with the three cfg arms and the doc comments, then register it in `src/lib.rs`.",
+          "Add the target-conditional `windows-sys` dependency to `sangkar-core/Cargo.toml` and refresh the lock with `cargo metadata --format-version 1 > /dev/null`.",
+          "Write `tests/platform.rs` with the three cases and run the Linux tests.",
+          "Run the Windows proxy check for the crate and fix anything the `cfg(windows)` arm exposes."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test platform && cargo test -p sangkar-boundary && cargo check -p sangkar-core --lib --target x86_64-pc-windows-msvc && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu. Done when: all three commands are green, `git diff rust/Cargo.lock` shows no new package name (only a `windows-sys` line under the `sangkar-core` entry), and `cargo test -p sangkar-boundary` still reports 8 passed."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:15:05Z",
+          "detail": "Added core::platform::process_alive: pid 0 false; linux /proc, only NotFound dead; windows OpenProcess (87 dead, else alive) + GetExitCodeProcess vs STILL_ACTIVE as u32, CloseHandle always; other targets true. windows-sys 0.61 cfg(windows), core only. platform test 3 passed, boundary 8 passed, msvc lib clean, gnu all-targets only pre-existing settings_pidlock errors. Lock: one windows-sys line."
+        }
+      ],
+      "updated_at": "2026-12-07T05:18:01Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Make both locks use the shared liveness probe",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/pidlock.rs",
+        "rust/crates/sangkar-store/src/lock.rs",
+        "rust/crates/sangkar-core/tests/settings_pidlock.rs",
+        "rust/crates/sangkar-store/tests/db_lock.rs"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "The daemon pid lock and the indexer write lock decide staleness through `platform::process_alive`, so on Windows a live holder is never reclaimed.",
+        "contract": "In `pidlock.rs` and `lock.rs`, the private `is_alive` becomes a delegation to `sangkar_core::platform::process_alive` (store already depends on core). Both files keep their own path, body format, mtime rule and `PID_STALE_AFTER_MS`/age semantics — only the liveness source changes. Delete the stale comment that says the `/proc` route exists because 'the migration ships the Linux x64 target'. The reclaim rule becomes: stale only when the recorded pid is provably gone OR the mtime is older than the window; 'cannot prove dead' never reclaims. Tests: `settings_pidlock.rs` keeps its `/proc`-specific case but states it as a Linux-only assertion (`#[cfg(target_os = \"linux\")]`), and gains a portable case that a fresh file written by the *current* pid is held and not stale — that case is what proves the fix on Windows. `db_lock.rs` gains the same portable case. Do not weaken any existing assertion; do not touch publish, the daemon, or any file outside the four named here.",
+        "steps": [
+          "Replace the two `is_alive` bodies with the delegation and keep the local doc comment explaining why staleness is decided here.",
+          "Gate the `/proc`-specific assertion to Linux instead of deleting it.",
+          "Add the 'current pid is alive, lock is held and not stale' case to both test files.",
+          "Run both suites on Linux."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test settings_pidlock && cargo test -p sangkar-store --test db_lock && grep -rn '/proc' crates/sangkar-core/src/pidlock.rs crates/sangkar-store/src/lock.rs. Done when: both suites pass with no reduced assertion count, and the grep prints only the Linux-gated probe inside `platform.rs`'s caller comment (no production `/proc` path left in either lock file)."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:21:23Z",
+          "detail": "pidlock.rs/lock.rs is_alive delegate to sangkar_core::platform::process_alive; /proc doc gone. settings_pidlock /proc case gated cfg(target_os=linux); portable live-pid case kept (pre-existed at HEAD). db_lock gained fresh-current-pid-not-stale. Tests: settings_pidlock 53 passed, db_lock 14 (was 13), boundary 8. grep /proc in both lock sources: empty."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:47Z"
+    },
+    {
+      "id": "TASK-003",
+      "title": "Resolve the machine home and %LOCALAPPDATA% on Windows",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/config.rs",
+        "rust/crates/sangkar-core/tests/config_registry.rs",
+        "rust/crates/sangkar-cli/src/repo.rs"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "On Windows the machine home resolves to `%LOCALAPPDATA%\\sangkar` and `~` paths expand, instead of landing on a drive-relative `\\sangkar`.",
+        "contract": "`process_home_dir()` keeps `HOME` first, then on Windows falls back to `USERPROFILE`, then `HOMEDRIVE`+`HOMEPATH`, and never returns a drive-relative `\\` path (on unix the existing `/` fallback stays). `home_dir(env)` follows the same order through the injected environment. `resolve_home(env)`: `SANGKAR_HOME` (non-empty) still wins; on Windows the root is `LOCALAPPDATA`, and when that variable is absent the root falls back to `home_dir(env).join(\".config\")` — never to a relative `sangkar` directory, which is what an unset variable would produce under a scheduled task; on unix it is `XDG_CONFIG_HOME` else `$HOME/.config`; the product directory stays `sangkar`. `expand_home` accepts both `~/` and `~\\` and splits on `std::path::is_separator`. `current_dir()`'s fallback stays `/` on unix and becomes the system drive root on Windows. `sangkar-cli/src/repo.rs` `home_of` must use the same resolution rather than reading `HOME` itself. Tests in `config_registry.rs` must cover, through the injected env: Windows home selection precedence, `%LOCALAPPDATA%\\sangkar`, the `LOCALAPPDATA`-absent fallback (an absolute path, never `sangkar`), `SANGKAR_HOME` still overriding, and `~\\repo` expansion; purely unix cases keep working. No new dependency.",
+        "steps": [
+          "Rewrite `process_home_dir`, `home_dir`, `resolve_home`, `expand_home` and the `current_dir` fallback with cfg-split helpers.",
+          "Point `repo.rs`'s `home_of` at the core helper so there is one rule.",
+          "Add the env-injected cases to `config_registry.rs`.",
+          "Run the suite and the Windows proxy check."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test config_registry && cargo test -p sangkar-cli && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu. Done when: all green, and the new tests name `%LOCALAPPDATA%\\sangkar` explicitly (a case that would have produced `/sangkar` before this change)."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:28:10Z",
+          "detail": "config.rs: PathPlatform+HOST_PLATFORM; Windows home HOME->USERPROFILE->HOMEDRIVE+HOMEPATH->drive root, drive-relative skipped; root %LOCALAPPDATA%, absent->home/.config; expand_home takes ~\\ and is_separator; cfg-split current_dir. repo.rs home_of->config::home_dir. 5 tests. config_registry 76 pass (71), cli+boundary green, --lib win clean, --all-targets=3 baseline settings_pidlock only."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:47Z"
+    },
+    {
+      "id": "TASK-004",
+      "title": "Add verbatim-path stripping and case-insensitive path comparison",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-core/src/paths.rs",
+        "rust/crates/sangkar-core/tests/paths.rs"
+      ],
+      "pre_request": [
+        "TASK-001"
+      ],
+      "details": {
+        "goal": "One pair of helpers that turns a Windows `\\\\?\\` canonical path into a storable one and compares two paths the way the filesystem does, so project ids and change sets stop depending on spelling.",
+        "contract": "`paths.rs` already exists (string-oriented `normalize_rel`, `qn`, `resolve_from`, `prefix_bounds`) and is already registered in `src/lib.rs:12`, so this task edits it and adds no module line. `pub fn strip_verbatim(path: &Path) -> PathBuf`: on Windows `\\\\?\\C:\\x` becomes `C:\\x` and `\\\\?\\UNC\\srv\\share\\x` becomes `\\\\srv\\share\\x`; a path without the prefix is returned unchanged; on other platforms it is a no-op. `pub fn same_path(a: &Path, b: &Path) -> bool`: it normalises both sides through `strip_verbatim` first, then on Windows compares case-insensitively with both `/` and `\\` separators normalised; on unix it is `a == b`. `pub fn strip_repo_prefix(root: &Path, path: &Path) -> Option<PathBuf>`: the separator- and case-insensitive form of `strip_prefix`, also with both sides stripped of the verbatim prefix first — otherwise a canonicalised `\\\\?\\C:\\repo` root never matches a `C:\\repo` child. Pure functions, no I/O, no new dependency; doc comments cite `core/src/registry.rs`, `index/src/watch.rs` and `domain/src/diff.rs` as the consumers. `tests/paths.rs` covers: verbatim and UNC stripping, no-prefix passthrough, `/`-vs-`\\` equality on Windows and exact equality on unix, and a prefix strip where the case and the verbatim prefix differ.",
+        "steps": [
+          "Write the three functions with cfg arms and doc comments, in the existing `paths.rs`.",
+          "Write the new `tests/paths.rs` covering both platform arms.",
+          "Run the tests on Linux and the Windows proxy check."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test paths && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu && cargo test -p sangkar-boundary. Done when: the new suite is green on Linux, the proxy check compiles, and the boundary suite still reports 8 passed."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:23:49Z",
+          "detail": "Added strip_verbatim/same_path/strip_repo_prefix to paths.rs (windows+unix cfg arms, no deps, string helpers untouched) and new tests/paths.rs (7 tests, 4 windows-only). Green: --test paths 3 passed; boundary 8 passed; rustfmt --check clean. Windows proxy: --lib clean, --test paths exit 0; --all-targets shows only the 3 baseline settings_pidlock.rs errors (unix/ino)."
+        },
+        {
+          "time": "2026-12-07T06:00:40Z",
+          "detail": "Orchestrator correction: the windows-target clippy gate (-D warnings) fired clippy::byte_char_slices on the new UNC literal. Fixed .zip([b'u',b'n',b'c']) -> .zip(*b\"unc\") and rustfmt's one-line form in paths.rs. Now: cargo clippy -p sangkar-core --lib --target x86_64-pc-windows-gnu -D warnings clean, fmt clean, paths 3 passed."
+        }
+      ],
+      "updated_at": "2026-12-07T06:00:40Z"
+    },
+    {
+      "id": "TASK-005",
+      "title": "Set the release version to 0.12.0-beta.1",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/Cargo.toml",
+        "rust/Cargo.lock"
+      ],
+      "details": {
+        "goal": "One version identity for the release this work describes, so every document in phase 4 names an installable number.",
+        "contract": "`[workspace.package] version` becomes `0.12.0-beta.1` in `rust/Cargo.toml`. The nine workspace member entries in `rust/Cargo.lock` are refreshed by cargo (`cargo metadata` or `cargo check`), never hand-edited. No other manifest field changes, no dependency moves. Nothing else in the tree is edited by this task.",
+        "steps": [
+          "Edit the single version line in `rust/Cargo.toml`.",
+          "Run `cargo metadata --format-version 1 > /dev/null` from `rust/` to rewrite the member versions.",
+          "Confirm the lock file carries the new string exactly nine times and no other diff."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo metadata --format-version 1 > /dev/null && grep -c '0.12.0-beta.1' Cargo.lock && grep -n '^version' Cargo.toml && git diff --stat Cargo.lock Cargo.toml. Done when: the grep prints 9 and the diff touches only the version line in `Cargo.toml` and the nine member versions in `Cargo.lock`."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:19:30Z",
+          "detail": "rust/Cargo.toml [workspace.package] version 0.11.0-beta.1 -> 0.12.0-beta.1; cargo metadata rewrote 9 workspace member versions in Cargo.lock. grep -c '0.12.0-beta.1' Cargo.lock = 9. diff: Cargo.toml +1/-1 (version line only), Cargo.lock +10/-9 (9 version lines + pre-existing sibling windows-sys line preserved). Old string count 0."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:59Z",
+      "pre_request": [
+        "TASK-001"
+      ]
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-028",
+      "size": "S",
+      "title": "Close phase 0: prove the primitives",
+      "details": {
+        "contract": "Changes nothing. Runs the phase's proof on this machine and reports it verbatim: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p sangkar-core -p sangkar-store -p sangkar-cli -p sangkar-boundary` (`sangkar-cli` because `TASK-003` edits `repo.rs`), `cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-msvc`, and `cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu`. Report the fixture counts (boundary suites, core and store totals) and any command that failed with its exact error. Do not fix code in this task; report and stop. The workspace-wide Windows check is deliberately not part of this phase — `rust/crates/sangkar-daemon/src/lifecycle.rs:34,50` still fails it until `TASK-006` lands — so do not add it and do not treat its absence as a failure.",
+        "goal": "The three primitives and the version identity are green before phase 1 builds on them.",
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p sangkar-core -p sangkar-store -p sangkar-cli -p sangkar-boundary && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-msvc && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu. Done when: every command is green and progress records the three counts plus the two core cross-target results. The workspace-wide windows check is deliberately not part of this phase: `rust/crates/sangkar-daemon/src/lifecycle.rs:34,50` still fails it until `TASK-006` lands, and `TASK-029` is where that check first appears.",
+        "steps": [
+          "Run the fmt, clippy and per-crate test commands and capture counts.",
+          "Run the msvc check and the gnu check for `sangkar-core` only.",
+          "Record the results and the boundary suite count in progress.",
+          "Report any failure verbatim."
+        ]
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:38:22Z",
+          "detail": "TASK-028 proof: fmt--check ok; clippy -Dwarnings ok; tests green: core=242 store=120 cli=262 boundary=8/3suites; core win cross-checks RED-as-documented: msvc+gnu each 3 errs all in tests/settings_pidlock.rs:20,:278x2 (known residual, TASK-013); core --lib win msvc+gnu CLEAN; workspace-win check deferred to TASK-006/TASK-029."
+        },
+        {
+          "time": "2026-12-07T05:45:31Z",
+          "detail": "Orchestrator: closed on this evidence. fmt clean, clippy 0 warnings, 632 tests green (core 242, store 120, cli 262, boundary 8). Both core --all-targets cross-target checks stay red on the 3 settings_pidlock errors (TASK-013's file) - documented residual recorded in plan.approach.md, not a phase-0 regression; --lib clean on both targets."
+        }
+      ],
+      "updated_at": "2026-12-07T05:45:31Z",
+      "pre_request": [
+        "TASK-001",
+        "TASK-002",
+        "TASK-003",
+        "TASK-004",
+        "TASK-005"
+      ]
+    }
+  ],
+  "updated_at": "2026-12-07T06:00:40Z"
+}

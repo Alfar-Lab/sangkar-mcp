@@ -2,7 +2,7 @@
 
 Which tests guard which change. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
-`cargo test --locked --workspace` measured on the current workspace: 1,054 passed, 0 failed, one ignored (the log
+`cargo test --locked --workspace` measured on the current workspace: 1,218 passed, 0 failed, one ignored (the log
 subprocess in `rust/crates/sangkar-core/tests/kernel.rs`). Integration tests live in `rust/crates/*/tests/`;
 a unit test sits in the `#[cfg(test)]` module at the bottom of the module it covers, so a change to that
 module moves its own test with it. The oracle is the committed goldens under `rust/tests/golden/`:
@@ -87,7 +87,8 @@ payload that moves on purpose moves its golden in the same commit.
 | Project graph node sizing: filtered edge counts, logarithmic growth and cap, and proportional radius scaling above and below fit zoom | `webui/tests/graph-scale.test.js` (counts and multiplier), `webui/e2e/dashboard.spec.js` (fit radius and zoom) |
 | the health drawer's browser helpers: the three payload validators against a measured, an unmeasured and a mangled payload, `blastDerived`'s closure edges oriented to the seed, `cycleEdgeKeys`, `instabilityText` judging against the 0.30 hub bound, `hopCaption`, `orphanMatches`, and `CLOSURE_KINDS` as the two relations the walk follows | `npm --prefix webui test`, covering `webui/tests/graph-health.test.js` |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
-| the release installer and its systemd user service | `sh scripts/test-install.sh`, with a simulated user manager and a local release fixture |
+| a Windows-specific code path: a `#[cfg(windows)]` arm, a path that folds case, the publish retry's share-mode wait | the portable suites, `cargo test --workspace` minus the files the map above names as POSIX-gated, **plus** the `windows` CI job, which is where they actually run (clippy, `cargo test --workspace`, the dashboard unit suite, and the two installer steps). `rust/crates/sangkar-core/tests/platform.rs` and `rust/crates/sangkar-core/tests/paths.rs` are the two that name an arm directly: their `#[cfg(windows)]` cases compile under `cargo check --target x86_64-pc-windows-gnu` on this checkout and run on that job |
+| a release installer and the service it registers — the systemd user unit or the `Sangkar` logon task | `sh scripts/test-install.sh` (59 checks, a simulated user manager, a local release fixture) and `pwsh -NoProfile -File scripts/test-install.ps1` (57 checks, a `schtasks` shim); the installers themselves in `install.sh` and `install.ps1` |
 
 The fixture repositories those parity rows replay are `rust/tests/parity/fixtures/polyglot`,
 `rust/tests/parity/fixtures/broken` and `rust/tests/parity/fixtures/empty`; a new fixture is a capture, and

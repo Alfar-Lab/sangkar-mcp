@@ -17,7 +17,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,6 +31,7 @@ use sangkar_core::pidlock::{
     PID_STALE_AFTER_MS, acquire_pid_lock, acquire_pid_lock_with, heartbeat_pid_lock,
     heartbeat_pid_lock_with, read_pid_lock, release_pid_lock, release_pid_lock_with,
 };
+use sangkar_core::platform::file_identity;
 use sangkar_core::repo_config::{
     DEFAULT_REPO_SETTINGS, RepoConfig, WATCH_INTERVAL_DEFAULT_MS, WATCH_INTERVAL_MAX_MS,
     WATCH_INTERVAL_MIN_MS, read_repo_config, read_repo_config_with, recording_enabled,
@@ -270,12 +270,19 @@ fn a_second_ensure_does_not_rewrite_the_file() {
     assert!(ensure_global_config(home.path()));
     let path = global_config_path(home.path());
     let before = fs::metadata(&path).expect("stat the created config");
+    let before_identity = file_identity(&path);
 
     // `false` is "it exists", and the file is untouched: a rewrite through the temp-and-rename
-    // publish would replace the inode even when the bytes came out identical.
+    // publish would replace the file even when the bytes came out identical. `file_identity` is
+    // that question asked the same way on every target — `st_ino` on unix, the handle's volume
+    // serial and file index on Windows — so the guarantee is asserted on Windows too instead of
+    // riding on `MetadataExt::ino`, which only one of them has.
     assert!(!ensure_global_config(home.path()));
     let after = fs::metadata(&path).expect("stat the kept config");
-    assert_eq!(after.ino(), before.ino());
+    // `0` is the probe's documented "platform refused" answer: two refusals would compare equal
+    // without either of them naming a file, so the comparison below is worthless until this holds.
+    assert_ne!(before_identity, 0, "the probe answered no identity at all");
+    assert_eq!(file_identity(&path), before_identity);
     assert_eq!(after.modified().ok(), before.modified().ok());
     assert_eq!(
         fs::read_to_string(&path).expect("read the kept config"),
@@ -954,10 +961,12 @@ fn age_the_file(path: &Path, age_ms: u64) {
         .expect("set the mtime");
 }
 
+/// The Linux arm of the shared probe is the `/proc` rule, so this proves the fixture pid has no
+/// entry: the number is above every `pid_max` a Linux kernel accepts. Any other target proves the
+/// same pid free through its own arm, which `tests/platform.rs` covers.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_dead_pid_the_cases_use_is_certainly_free() {
-    // The crate's liveness rule is the `/proc` entry, so that is what this proves is absent: the
-    // number is above every `pid_max` a Linux kernel accepts.
     assert!(!Path::new(&format!("/proc/{DEAD_PID}")).exists());
 }
 
@@ -971,6 +980,9 @@ fn an_absent_pid_file_is_an_unheld_lock_not_an_error() {
     assert_eq!(state.started_at, None);
 }
 
+/// The portable half of the reclaim rule, and the case that proves it off Linux: the pid reading
+/// the file is the pid recorded in it, so every target's probe answers alive and only the age rule
+/// could expire this lock. A probe that cannot see its own process calls a live holder stale.
 #[test]
 fn a_fresh_file_written_by_a_live_pid_is_held_and_not_stale() {
     let (_dir, path) = pid_path("pidlock-live");
