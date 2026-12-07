@@ -636,6 +636,8 @@ fn a_missing_graph_is_bootstrapping_for_every_tool_but_status() {
     );
 }
 
+/// POSIX-only: the worker command it names is `/bin/true`, which no Windows host has.
+#[cfg(unix)]
 #[test]
 fn the_gate_accepts_a_named_tree_and_the_worker_returns_its_own_code() {
     let machine = Machine::new("index");
@@ -672,6 +674,9 @@ fn the_gate_accepts_a_named_tree_and_the_worker_returns_its_own_code() {
 
 /// Runs the dispatcher with `SANGKAR_WORKER_CMD` set to `worker`, for an index case that must see a
 /// real child process end with a chosen status.
+///
+/// POSIX-only: every `worker` this is called with is a `#!/bin/sh` script.
+#[cfg(unix)]
 fn run_index_with_worker(machine: &Machine, cwd: &Path, argv: &[&str], worker: &Path) -> Run {
     let home = machine.home().display().to_string();
     let worker = worker.display().to_string();
@@ -700,6 +705,9 @@ fn run_index_with_worker(machine: &Machine, cwd: &Path, argv: &[&str], worker: &
 }
 
 /// A worker that prints noise on stdout and exits `status`: the noise must never reach the caller.
+///
+/// POSIX-only: the stub is a `#!/bin/sh` script made executable with `0o755`.
+#[cfg(unix)]
 fn worker_exiting(machine: &Machine, status: i32) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = machine.home().join(format!("worker-{status}"));
@@ -712,6 +720,8 @@ fn worker_exiting(machine: &Machine, status: i32) -> PathBuf {
     path
 }
 
+/// POSIX-only: it drives `worker_exiting`, the `#!/bin/sh` stub it chmods to `0o755`.
+#[cfg(unix)]
 #[test]
 fn index_json_answers_one_envelope_line_for_each_worker_outcome() {
     let machine = Machine::new("index-json");
@@ -782,6 +792,8 @@ fn index_json_answers_one_envelope_line_for_each_worker_outcome() {
     );
 }
 
+/// POSIX-only: it drives `worker_exiting`, the `#!/bin/sh` stub it chmods to `0o755`.
+#[cfg(unix)]
 #[test]
 fn index_human_keeps_stdout_empty_and_the_worker_code() {
     let machine = Machine::new("index-human");

@@ -35,7 +35,8 @@ use sangkar_store::read::reader::SqliteReader;
 pub struct FileFingerprint {
     /// The file this fingerprint describes, as the caller spelled it when the handle opened.
     pub path: PathBuf,
-    /// `st_ino` on unix; `0` where the platform reports no inode (see [`inode_of`]).
+    /// `st_ino` on unix, the handle fold on Windows; `0` where the platform refused to say (see
+    /// [`inode_of`]).
     pub inode: u64,
     /// `metadata.len()` at open time.
     pub size: u64,
@@ -54,7 +55,7 @@ pub fn fingerprint_of(path: &Path) -> Result<Option<FileFingerprint>, AppError> 
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(Some(FileFingerprint {
             path: path.to_path_buf(),
-            inode: inode_of(&metadata),
+            inode: inode_of(path, &metadata),
             size: metadata.len(),
             mtime_ns: mtime_ns_of(&metadata),
         })),
@@ -85,21 +86,31 @@ pub fn same_file(a: &FileFingerprint, b: &FileFingerprint) -> bool {
     a.inode == b.inode && a.size == b.size && a.mtime_ns == b.mtime_ns
 }
 
-/// The file's inode, the one signal a rename-over publish always changes.
+/// The file's identity for [`FileFingerprint::inode`], taken on the `stat` the caller already made.
 ///
-/// On unix it is `st_ino`. A platform without `MetadataExt` has no portable inode, so the fallback
-/// is `0` for every file and `size` plus `mtime_ns` carry the whole decision: that is a documented
-/// degradation, not a safe default — a replacement that shares both would be missed — which is
-/// acceptable only because this build ships Linux x64 and nothing else.
+/// On unix it is `st_ino`. Windows has no `st_ino`, so the probe moves to `sangkar_core::platform`:
+/// there the identity is a `GetFileInformationByHandle` pair that only a handle answers, and naming
+/// `windows-sys` here would be a second manifest edge the plan does not allow. The metadata is
+/// still passed in so the unix arm stays one `stat` per refresh, which is the whole reason a
+/// per-call fingerprint is affordable.
+///
+/// `0` is the platform's "refused" answer, never an identity: a file this process cannot open is
+/// compared on `size` and `mtime_ns` alone, which is a documented degradation — a replacement that
+/// matched both would be missed.
 #[cfg(unix)]
-fn inode_of(metadata: &Metadata) -> u64 {
+fn inode_of(_path: &Path, metadata: &Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
 
     metadata.ino()
 }
 
-#[cfg(not(unix))]
-fn inode_of(_metadata: &Metadata) -> u64 {
+#[cfg(windows)]
+fn inode_of(path: &Path, _metadata: &Metadata) -> u64 {
+    sangkar_core::platform::file_identity(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inode_of(_path: &Path, _metadata: &Metadata) -> u64 {
     0
 }
 

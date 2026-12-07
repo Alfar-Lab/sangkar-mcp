@@ -771,7 +771,7 @@ fn sangkar_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("census: the test binary has a path");
     exe.ancestors()
         .filter_map(Path::parent)
-        .map(|dir| dir.join("sangkar"))
+        .map(|dir| dir.join(format!("sangkar{}", std::env::consts::EXE_SUFFIX)))
         .find(|candidate| candidate.is_file())
         .unwrap_or_else(|| {
             panic!(

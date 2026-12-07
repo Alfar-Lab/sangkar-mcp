@@ -1302,14 +1302,27 @@ mod tests {
         assert_port_released(address.port);
     }
 
+    /// How long a closed listener gets to start refusing connections. On unix the socket is gone
+    /// as soon as the last handle closes, so 1 s covers a parallel test's retained copy; a Windows
+    /// loopback listener stays bound for seconds after the process exits, so the same wait is 5 s
+    /// there. The Windows figure is platform headroom, not a measurement taken in this tree.
+    const PORT_RELEASE_DEADLINE: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 1 });
+
     fn assert_port_released(port: u16) {
         // A worker spawned by a parallel test may retain a copy until exec closes it.
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let started = Instant::now();
         let address = ([127, 0, 0, 1], port).into();
         loop {
             match TcpStream::connect_timeout(&address, Duration::from_millis(50)) {
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return,
-                _ => assert!(Instant::now() < deadline, "port {port} did not close"),
+                _ => {
+                    let waited = started.elapsed();
+                    assert!(
+                        waited < PORT_RELEASE_DEADLINE,
+                        "port {port} did not close within {waited:?} \
+                         (deadline {PORT_RELEASE_DEADLINE:?})"
+                    );
+                }
             }
             thread::sleep(Duration::from_millis(10));
         }

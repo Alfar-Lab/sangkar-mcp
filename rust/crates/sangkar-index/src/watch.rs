@@ -48,7 +48,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sangkar_core::log;
-use sangkar_core::paths::normalize_rel;
+use sangkar_core::paths::{normalize_rel, same_path, strip_repo_prefix};
 use sangkar_domain::diff::sha256_hex;
 
 use crate::discover::ALWAYS_EXCLUDED;
@@ -876,7 +876,7 @@ fn read_mtime_signature(repo_root: &Path, data_dir: &Path) -> Result<String, Str
                 let excluded = name
                     .to_str()
                     .is_some_and(|name| ALWAYS_EXCLUDED.contains(&name));
-                if excluded || skip_dir.is_some_and(|skip| skip == absolute.as_path()) {
+                if excluded || skip_dir.is_some_and(|skip| same_path(skip, &absolute)) {
                     continue;
                 }
                 pending.push(absolute);
@@ -909,23 +909,27 @@ fn read_mtime_signature(repo_root: &Path, data_dir: &Path) -> Result<String, Str
 }
 
 /// `true` when `child` is strictly inside `parent`; the data dir must be pruned only when inside.
+///
+/// The containment test is [`sangkar_core::paths::strip_repo_prefix`], not `Path::strip_prefix`: the
+/// tree is walked with the root the caller supplied while the data dir arrives from the config, and
+/// on Windows those two spellings of one directory differ in case and in the verbatim marker.
 fn is_inside(parent: &Path, child: &Path) -> bool {
-    match child.strip_prefix(parent) {
-        Ok(rest) => !rest.as_os_str().is_empty(),
-        Err(_) => false,
+    match strip_repo_prefix(parent, child) {
+        Some(rest) => !rest.as_os_str().is_empty(),
+        None => false,
     }
 }
 
 /// `child == prune` or `child` is under `prune`: the one test the stamp pruning needs.
 fn strict_within(prune: &Path, child: &Path) -> bool {
-    child == prune || is_inside(prune, child)
+    same_path(prune, child) || is_inside(prune, child)
 }
 
 /// `path` as the root-relative form [`normalize_rel`] takes, or the path itself when it escapes.
 fn relative_to(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(rest) => rest.to_string_lossy().into_owned(),
-        Err(_) => path.to_string_lossy().into_owned(),
+    match strip_repo_prefix(root, path) {
+        Some(rest) => rest.to_string_lossy().into_owned(),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 

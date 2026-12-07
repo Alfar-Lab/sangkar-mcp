@@ -6,8 +6,9 @@
 //! `stat`: a stubbed metadata call would prove the stub. Each test is one branch of that decision:
 //! an untouched file (no re-open), a published second generation (a swap the reader must re-read),
 //! a deleted file (`Missing`, the handle keeps its generation), a graph from a newer build (a
-//! refusal that is not a swap), a missing database (`bootstrapping`, not an error), and the two
-//! fingerprint cases that pin "same size" and "same path" as non-answers.
+//! refusal that is not a swap), a missing database (`bootstrapping`, not an error), the replacement
+//! that must fingerprint as a different file on every platform, and the two fingerprint cases that
+//! pin "same size" and "same path" as non-answers.
 //!
 //! The row payloads are `INSERT`s this suite wrote, not an indexer run: the repository's own
 //! `.sangkar/graph.db` belongs to the daemon that rewrites it, so every database here lives under
@@ -354,11 +355,65 @@ fn two_files_of_the_same_size_are_not_the_same_file() {
         .expect("the second file exists");
 
     assert_eq!(a.size, b.size, "the fixture must not differ in size");
+    // `st_ino` is the unix answer to "which file"; the identity assertion for the other platforms
+    // is `a_publish_replacement_is_a_different_file_than_the_one_it_replaced`.
+    #[cfg(unix)]
     assert_ne!(a.inode, b.inode);
+    #[cfg(windows)]
+    {
+        assert_ne!(a.inode, 0, "the Windows probe answered for the first file");
+        assert_ne!(b.inode, 0, "the Windows probe answered for the second file");
+    }
     assert!(
         !same_file(&a, &b),
         "a copy of the same size is a different publication"
     );
+}
+
+#[test]
+fn a_publish_replacement_is_a_different_file_than_the_one_it_replaced() {
+    let dir = TempDir::new("replacement-identity");
+    let live = dir.join("graph.db");
+    // Both publishes are the same size on purpose, so the identities below are asserted on their
+    // own rather than as a side effect of the replacement being a bigger file.
+    let first = publish(&live, "g-h00001", 1, Publish::default());
+    // The fingerprint's identity is the platform probe's, and asserting it pins the delegation
+    // itself: `st_ino` from the `stat` the fingerprint already made on unix, the core handle query
+    // on Windows. A probe that quietly answered `0` on the platform this machine cannot execute
+    // would otherwise only be visible as a weaker comparison.
+    assert_eq!(
+        first.inode,
+        sangkar_core::platform::file_identity(&live),
+        "the fingerprint records the platform's file identity"
+    );
+    let second = publish(&live, "g-h00002", 2, Publish::default());
+    assert_eq!(first.size, second.size, "the pair must not differ in size");
+    assert!(
+        !same_file(&first, &second),
+        "a replacement is a new publication"
+    );
+
+    #[cfg(unix)]
+    assert_ne!(first.inode, second.inode, "a publish replaces the inode");
+
+    // Windows has no `st_ino`, so the identity is `sangkar_core::platform`'s handle query. Two `0`s
+    // would mean the probe never answered and the decision fell back to size plus mtime — the
+    // degradation this case exists to keep out.
+    #[cfg(windows)]
+    {
+        assert_ne!(
+            first.inode, 0,
+            "the Windows probe answered for the first file"
+        );
+        assert_ne!(
+            second.inode, 0,
+            "the Windows probe answered for the replacement"
+        );
+        assert_ne!(
+            first.inode, second.inode,
+            "a publish replaces the file identity"
+        );
+    }
 }
 
 #[test]

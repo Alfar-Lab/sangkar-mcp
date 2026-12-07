@@ -300,12 +300,11 @@ fn canonical(raw: &str, cwd: &Path, home: &Path) -> PathBuf {
 }
 
 /// `$HOME` as the injected lookup states it: the base a leading `~/` expands against, which is what
-/// the TypeScript's `homedir()` read. An empty variable is an absent one, and an absent one takes
-/// the process's home, which [`sangkar_core::config`] owns.
+/// the TypeScript's `homedir()` read. The rule lives in [`sangkar_core::config`], so the CLI cannot
+/// drift from the machine home the rest of the workspace resolves — on Windows that is
+/// `%USERPROFILE%` before the `%HOMEDRIVE%%HOMEPATH%` pair, not a `HOME` this module reads itself.
 fn home_of(env: Env<'_>) -> PathBuf {
-    env("HOME")
-        .filter(|home| !home.is_empty())
-        .map_or_else(config::process_home_dir, PathBuf::from)
+    config::home_dir(env)
 }
 
 /// `on`/`off`, the only spelling the settings lines use.

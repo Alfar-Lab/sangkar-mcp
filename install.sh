@@ -32,7 +32,7 @@ usage: install.sh [options]
   --dry-run       print the plan without changing anything
   -h, --help      this text
 
-Only one platform is built: Linux x86_64 with glibc 2.35 or newer.
+This script installs Linux x86_64 with glibc 2.35 or newer; Windows uses install.ps1.
 EOF
 }
 

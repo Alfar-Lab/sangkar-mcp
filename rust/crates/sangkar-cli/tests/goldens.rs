@@ -1,3 +1,6 @@
+// Linux-only: every fixture pins `/payload/project/root` to `/tmp/sangkar-parity-capture/...`, a path `IMPRECISE` does not cover and the byte gate compares exactly, so no Windows run reproduces one.
+#![cfg(unix)]
+
 //! The parity bar as a command: every golden in `rust/tests/golden/` replayed against the built
 //! binary, one JSON pointer per difference.
 //!

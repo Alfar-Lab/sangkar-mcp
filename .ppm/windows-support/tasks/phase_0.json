@@ -26,9 +26,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test platform && cargo test -p sangkar-boundary && cargo check -p sangkar-core --lib --target x86_64-pc-windows-msvc && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu. Done when: all three commands are green, `git diff rust/Cargo.lock` shows no new package name (only a `windows-sys` line under the `sangkar-core` entry), and `cargo test -p sangkar-boundary` still reports 8 passed."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:55:27Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:15:05Z",
+          "detail": "Added core::platform::process_alive: pid 0 false; linux /proc, only NotFound dead; windows OpenProcess (87 dead, else alive) + GetExitCodeProcess vs STILL_ACTIVE as u32, CloseHandle always; other targets true. windows-sys 0.61 cfg(windows), core only. platform test 3 passed, boundary 8 passed, msvc lib clean, gnu all-targets only pre-existing settings_pidlock errors. Lock: one windows-sys line."
+        }
+      ],
+      "updated_at": "2026-12-07T05:18:01Z"
     },
     {
       "id": "TASK-002",
@@ -55,9 +60,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test settings_pidlock && cargo test -p sangkar-store --test db_lock && grep -rn '/proc' crates/sangkar-core/src/pidlock.rs crates/sangkar-store/src/lock.rs. Done when: both suites pass with no reduced assertion count, and the grep prints only the Linux-gated probe inside `platform.rs`'s caller comment (no production `/proc` path left in either lock file)."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:38:22Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:21:23Z",
+          "detail": "pidlock.rs/lock.rs is_alive delegate to sangkar_core::platform::process_alive; /proc doc gone. settings_pidlock /proc case gated cfg(target_os=linux); portable live-pid case kept (pre-existed at HEAD). db_lock gained fresh-current-pid-not-stale. Tests: settings_pidlock 53 passed, db_lock 14 (was 13), boundary 8. grep /proc in both lock sources: empty."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:47Z"
     },
     {
       "id": "TASK-003",
@@ -83,9 +93,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test config_registry && cargo test -p sangkar-cli && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu. Done when: all green, and the new tests name `%LOCALAPPDATA%\\sangkar` explicitly (a case that would have produced `/sangkar` before this change)."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:55:27Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:28:10Z",
+          "detail": "config.rs: PathPlatform+HOST_PLATFORM; Windows home HOME->USERPROFILE->HOMEDRIVE+HOMEPATH->drive root, drive-relative skipped; root %LOCALAPPDATA%, absent->home/.config; expand_home takes ~\\ and is_separator; cfg-split current_dir. repo.rs home_of->config::home_dir. 5 tests. config_registry 76 pass (71), cli+boundary green, --lib win clean, --all-targets=3 baseline settings_pidlock only."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:47Z"
     },
     {
       "id": "TASK-004",
@@ -109,9 +124,18 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-core --test paths && cargo check -p sangkar-core --all-targets --target x86_64-pc-windows-gnu && cargo test -p sangkar-boundary. Done when: the new suite is green on Linux, the proxy check compiles, and the boundary suite still reports 8 passed."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:55:27Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:23:49Z",
+          "detail": "Added strip_verbatim/same_path/strip_repo_prefix to paths.rs (windows+unix cfg arms, no deps, string helpers untouched) and new tests/paths.rs (7 tests, 4 windows-only). Green: --test paths 3 passed; boundary 8 passed; rustfmt --check clean. Windows proxy: --lib clean, --test paths exit 0; --all-targets shows only the 3 baseline settings_pidlock.rs errors (unix/ino)."
+        },
+        {
+          "time": "2026-12-07T06:00:40Z",
+          "detail": "Orchestrator correction: the windows-target clippy gate (-D warnings) fired clippy::byte_char_slices on the new UNC literal. Fixed .zip([b'u',b'n',b'c']) -> .zip(*b\"unc\") and rustfmt's one-line form in paths.rs. Now: cargo clippy -p sangkar-core --lib --target x86_64-pc-windows-gnu -D warnings clean, fmt clean, paths 3 passed."
+        }
+      ],
+      "updated_at": "2026-12-07T06:00:40Z"
     },
     {
       "id": "TASK-005",
@@ -132,9 +156,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo metadata --format-version 1 > /dev/null && grep -c '0.12.0-beta.1' Cargo.lock && grep -n '^version' Cargo.toml && git diff --stat Cargo.lock Cargo.toml. Done when: the grep prints 9 and the diff touches only the version line in `Cargo.toml` and the nine member versions in `Cargo.lock`."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:41:35Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:19:30Z",
+          "detail": "rust/Cargo.toml [workspace.package] version 0.11.0-beta.1 -> 0.12.0-beta.1; cargo metadata rewrote 9 workspace member versions in Cargo.lock. grep -c '0.12.0-beta.1' Cargo.lock = 9. diff: Cargo.toml +1/-1 (version line only), Cargo.lock +10/-9 (9 version lines + pre-existing sibling windows-sys line preserved). Old string count 0."
+        }
+      ],
+      "updated_at": "2026-12-07T05:34:59Z",
       "pre_request": [
         "TASK-001"
       ]
@@ -156,9 +185,18 @@
           "Report any failure verbatim."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:12Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T05:38:22Z",
+          "detail": "TASK-028 proof: fmt--check ok; clippy -Dwarnings ok; tests green: core=242 store=120 cli=262 boundary=8/3suites; core win cross-checks RED-as-documented: msvc+gnu each 3 errs all in tests/settings_pidlock.rs:20,:278x2 (known residual, TASK-013); core --lib win msvc+gnu CLEAN; workspace-win check deferred to TASK-006/TASK-029."
+        },
+        {
+          "time": "2026-12-07T05:45:31Z",
+          "detail": "Orchestrator: closed on this evidence. fmt clean, clippy 0 warnings, 632 tests green (core 242, store 120, cli 262, boundary 8). Both core --all-targets cross-target checks stay red on the 3 settings_pidlock errors (TASK-013's file) - documented residual recorded in plan.approach.md, not a phase-0 regression; --lib clean on both targets."
+        }
+      ],
+      "updated_at": "2026-12-07T05:45:31Z",
       "pre_request": [
         "TASK-001",
         "TASK-002",
@@ -168,5 +206,5 @@
       ]
     }
   ],
-  "updated_at": "2026-12-07T05:06:12Z"
+  "updated_at": "2026-12-07T06:00:40Z"
 }

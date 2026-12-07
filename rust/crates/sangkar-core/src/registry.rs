@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::config;
 use crate::errors::{AppError, ErrorCode};
 use crate::log;
+use crate::paths::strip_verbatim;
 
 /// The only registry shape this build reads and writes.
 pub const REGISTRY_VERSION: u32 = 1;
@@ -50,13 +51,19 @@ pub type Warn<'a> = &'a dyn Fn(&str, &[(&str, Value)]);
 /// that other code reports, not grounds to rewrite the entry out of existence. `home` is the base a
 /// leading `~/` expands against; `None` means the process's `$HOME`, which is what the TypeScript
 /// version's `homedir()` default did.
+///
+/// The answer never carries the `\\?\` verbatim marker: `canonicalize` appends it on Windows and
+/// every other producer of a root (`git rev-parse --show-toplevel`, an argv, a config file) does
+/// not, so the registry, its printed hint and the project id hashed from it would otherwise name
+/// two directories where the filesystem has one.
 #[must_use]
 pub fn canonical_root(path: &Path, home: Option<&Path>) -> PathBuf {
     let expanded = expand_tilde(path, home);
     let resolved = config::resolve_path(&config::current_dir(), &expanded);
     // `canonicalize` is its own existence test: it rejects a missing path — the case that keeps the
     // resolved form — instead of a check-then-use race with a tree being deleted.
-    fs::canonicalize(&resolved).unwrap_or(resolved)
+    let canonical = fs::canonicalize(&resolved).unwrap_or(resolved);
+    strip_verbatim(&canonical)
 }
 
 /// `~/x` against `home`, else the path unchanged.

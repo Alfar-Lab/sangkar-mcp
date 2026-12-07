@@ -414,6 +414,56 @@ fn the_mtime_detector_answers_outside_a_git_checkout() {
     assert_eq!(handle.stats().detector, Some(Detector::Mtime));
 }
 
+/// A data dir spelled with a different case is one directory where names fold and a different one
+/// where they do not. Pruning follows the filesystem: the worker's own writes inside its data dir
+/// are never a source change, and a sibling whose name merely differs in case is watched like any
+/// other directory. Both arms assert a spawn count, so neither passes by accident.
+#[test]
+fn a_differently_cased_data_dir_is_pruned_only_where_names_fold() {
+    let dir = fixture("case");
+    let data = dir.file("Data");
+    fs::create_dir_all(&data).expect("create the data dir");
+    fs::write(data.join("scratch.py"), ORIGINAL).expect("write a parseable file in the data dir");
+
+    let (spawn, log) = stub_spawn(|_| 0);
+    let handle = start_watch(&WatchOptions {
+        repo_root: dir.path().to_path_buf(),
+        data_dir: dir.file("data"),
+        interval_ms: Some(20),
+        debounce_ms: Some(20),
+        spawn: Some(spawn),
+        ..WatchOptions::default()
+    });
+
+    baseline_captured(&handle);
+    fs::write(data.join("scratch.py"), "def run():\n    return 2\n")
+        .expect("write inside the data dir");
+
+    #[cfg(windows)]
+    {
+        // `data` and `Data` name one directory, so the write is the worker's own file and pruning
+        // it is what keeps a run from being respawned forever.
+        until(|| handle.stats().polls > 1, "the poll after the write");
+        pause(120);
+        assert_eq!(
+            count(&log),
+            0,
+            "the data dir must be pruned through its other case"
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        // A unix name is case-sensitive, so `data` names a sibling and `Data` is an ordinary
+        // directory of the tree: the write is a change like any other.
+        until(
+            || count(&log) == 1,
+            "the spawn caused by a write under `Data`",
+        );
+        pause(120);
+        assert_eq!(count(&log), 1, "exactly one spawn");
+    }
+}
+
 /// `stop()` ends a running child and joins the thread, so no worker outlives the watcher and no
 /// zombie is left behind. A killed child is not a failure: the repository said nothing about itself.
 #[test]

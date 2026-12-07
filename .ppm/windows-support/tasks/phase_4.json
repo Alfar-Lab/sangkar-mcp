@@ -23,9 +23,14 @@
           "Check the section order and that every version string names `0.12.0-beta.1` or an older installable release."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:56:57Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:41:53Z",
+          "detail": "README: Requirements states Linux x64 glibc 2.35+ and Windows 10/11 x86_64, macOS only legacy; Install gained install.ps1 block (sha256, %LOCALAPPDATA%\\Programs\\sangkar\\bin, Sangkar logon task, two proofs) and flag table; data + SANGKAR_HOME rows name %LOCALAPPDATA%\\sangkar; checkout has MSVC target; version 0.12.0-beta.1. CHANGELOG 0.12.0-beta.1 + link. Heading set unchanged."
+        }
+      ],
+      "updated_at": "2026-12-07T07:51:21Z"
     },
     {
       "agent": "implement",
@@ -51,9 +56,14 @@
           "Rewrite `gaps-n-future-works.md` §second platform as current fact plus the remaining gaps (macOS/arm64/32-bit/musl absent, e2e a Linux gate, `MAX_PATH`, the publish-under-reader limit)."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:42Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:41:35Z",
+          "detail": "Two-target story in all five files. Verify: grep 'One target exists|exactly two assets|No second platform exists' AGENTS.md .agents/prompts/ => exit 1, no output; project-layout.md:42 platform.rs, :34 strip_verbatim/same_path. Also rewrote project-layout's ci.yml row and gaps' \"one tarball\"/1,035/71-suite counts (measured 1,218/1 ignored/77 suites, 59+57 installer checks)."
+        }
+      ],
+      "updated_at": "2026-12-07T07:51:33Z"
     },
     {
       "agent": "implement",
@@ -77,9 +87,18 @@
           "Re-read every edited paragraph for a claim the code does not support."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:41:51Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:51:54Z",
+          "detail": "maintainers.md: 3 assets, SHA256SUMS 2 lines, 4 jobs (publish needs all 3), glibc Linux-only, PE check, both installers, logon task, %LOCALAPPDATA%; goldens Linux gate + POSIX list. Checks remeasured: 1218 passed/77 suites, goldens 60 compared, 59/57 installer checks, windows-gnu check+clippy green. TECH-SPEC s15 table + blockers resolved; RUST-MIGRATION header/item 7 amended. Verify clean."
+        },
+        {
+          "time": "2026-12-07T07:53:58Z",
+          "detail": "Orchestrator follow-up: section 'npm is retired' still said the registry build is 'for macOS and Windows'. Corrected to macOS only, naming that Windows installs the zip via install.ps1. Re-grepped: no 'macOS and Windows' left in docs/README/AGENTS/.agents/agent/scripts/workflows."
+        }
+      ],
+      "updated_at": "2026-12-07T07:53:58Z"
     },
     {
       "agent": "implement",
@@ -104,9 +123,14 @@
           "Re-read the skill for a claim the workflow does not implement."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:07:45Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:45:15Z",
+          "detail": "build-n-deploy: compat names pwsh + Compress-Archive/Get-FileHash; preflight re-measured (1218 passed/1 ignored, goldens 60/60, e2e 51 specs, test-install.sh 0/59, .ps1 0/57) + sh -n, pwsh parse, cross-target check/clippy green; :141 macOS-only; steps 8-10 = 4 jobs/3 assets/PE/both sha256 lines/install.ps1. agent: 3 claims replaced, install.sh prose only (sh -n 0 both). Verify exit 0."
+        }
+      ],
+      "updated_at": "2026-12-07T07:51:47Z"
     },
     {
       "agent": "verify",
@@ -126,9 +150,14 @@
           "Record in progress: results, counts, and the runner-only proofs with their commands."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:07:10Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T08:00:26Z",
+          "detail": "T27: fmt clippy 1218p 0f 1i 77 goldens 60=60 gnu check/clippy 0e0w sh-n install.sh 0/59 ps1 0/57 webui 121p build yaml ok grep no stale claim. Unproved: 1 ci windows job gh run view --log; 2 PE+zip rel.yml windows-x64; 3 pwsh install.ps1 -Version -BinDir; 4 test-install.ps1 windows-latest; 5 cargo test -p sangkar-store --test publish; 6 schtasks /Query /TN Sangkar; 7 gh workflow run release.yml."
+        }
+      ],
+      "updated_at": "2026-12-07T08:01:37Z",
       "pre_request": [
         "TASK-023",
         "TASK-024",
@@ -137,5 +166,5 @@
       ]
     }
   ],
-  "updated_at": "2026-12-07T05:07:45Z"
+  "updated_at": "2026-12-07T08:01:37Z"
 }

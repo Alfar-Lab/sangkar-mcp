@@ -372,18 +372,15 @@ fn parse_record(raw: &str) -> Option<PidRecord> {
     })
 }
 
-/// `kill(pid, 0)` by the only route this crate has: whether `/proc/<pid>` exists.
+/// Whether the recorded pid still belongs to a running process, answered by
+/// [`crate::platform::process_alive`].
 ///
-/// No dependency may be added and `libc` is not one, and the migration ships the Linux x64 target (the
-/// plan's maintainer decision), where a pid has a `/proc` entry exactly while it is alive. The errno
-/// rule is preserved rather than reduced to existence: only a *missing* entry counts as dead, so any
-/// other error — the `EPERM` of another user's pid, or a `hidepid` mount that keeps the directory
-/// unreadable — stays alive, exactly as the TypeScript treats every errno except `ESRCH`.
+/// Staleness is still decided here, because the mtime rule is this file's: the daemon renews the
+/// heartbeat on every tick and a machine that slept past [`PID_STALE_AFTER_MS`] is rescued by age.
+/// Only the liveness half is shared with `sangkar-store`'s writer lock, so the two locks cannot
+/// disagree about what a live holder is on a target where one of them has no probe of its own.
 fn is_alive(pid: u32) -> bool {
-    match fs::metadata(format!("/proc/{pid}")) {
-        Ok(_) => true,
-        Err(error) => error.kind() != ErrorKind::NotFound,
-    }
+    crate::platform::process_alive(pid)
 }
 
 fn age_ms(modified: SystemTime) -> u64 {

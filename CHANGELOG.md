@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0-beta.1] — 2026-12-07
+
+- **Windows support.** A native MSVC build, `sangkar-<version>-x86_64-pc-windows-msvc.zip` beside the Linux archive, and `install.ps1` to install it: the newest release read from the releases list, the archive's sha256 checked against the `SHA256SUMS` published beside it before anything is written, and the single `sangkar.exe` unpacked into `%LOCALAPPDATA%\Programs\sangkar\bin`. `-Version`, `-BinDir`, `-NoService`, `-DryRun`, `-Uninstall` and `-Help` mirror `install.sh`'s flags, and a non-Windows host or a non-AMD64 architecture is refused in one line.
+- **The daemon as a logon task.** With no `-NoService`, the installer stops a running daemon — Windows locks the executable — then registers the `Sangkar` Task Scheduler entry (`schtasks /Create /TN Sangkar /SC ONLOGON /TR "<dest>" daemon run /F`, then `/Run`) and adds the bin directory to the user `PATH`. `schtasks /Query /TN Sangkar` and `sangkar daemon status` answer whether it is there; `-Uninstall` removes only the task the installer recorded.
+- **One checksum file for two platforms.** `SHA256SUMS` carries one line per archive, the Linux `.tar.gz` and the Windows `.zip`, and each installer compares its download against its own line by exact file name.
+- **Publish limit on Windows.** Windows will not replace `graph.db` while a reader holds it, so a publish retries the rename for a 5 000 ms budget in 200 ms steps and then fails loudly, naming the file that is still held; the previous generation keeps serving, and the sealed stage publishes once the holder is gone. Linux spends one attempt, as before.
+
 ## [0.11.0-beta.1] — 2026-12-07
 
 - **Architecture health in the seven tools.** Every publish now measures each symbol's afferent and efferent coupling and the component it sits in, and the signal travels inside answers the tools already give: `summary` ends every scope with `health: { cycles, orphans }`, and `detail: "health"` lists the circular dependency chains with their member symbols and the orphan candidates; `search --detail ranking` adds `instability` and the hub, cycle and orphan `flags`; `trace` marks the neighbour whose edge closes a loop; `impact` weighs cycle participation and the widest dependant's instability into `risk`. No eighth tool, and tool names, arguments and the compact `search` answer are unchanged.
@@ -36,6 +43,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.12.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.12.0-beta.1
 [0.11.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.11.0-beta.1
 [0.10.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.10.0-beta.1
 [0.9.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.9.0-beta.1

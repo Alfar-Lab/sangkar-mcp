@@ -178,6 +178,29 @@ expect "checksum mismatch: no binary" test ! -e "$BIN/sangkar"
 expect "checksum mismatch: no unit" test ! -e "$UNIT"
 expect "checksum mismatch: no service or linger call" quiet
 
+# 7. One checksum file for two platforms: `checksum_for` picks the tarball's line by name, so the
+# Windows zip's digest is never compared. That digest is 64 zeros, deliberately not the tarball's, and
+# its line comes first, so a match by position rather than by name would fail this install.
+new_case
+printf '%064d  sangkar-%s-x86_64-pc-windows-msvc.zip\n%s  %s\n' 0 "$version" "$digest" "$tarball" > "$FIX/SHA256SUMS"
+run --bin-dir "$BIN"
+expect "two-platform sums: install exits 0" test "$rc" -eq 0
+expect "two-platform sums: installed the tarball" grep -qF "installed $BIN/sangkar (sangkar $version)" "$OUT"
+expect "two-platform sums: binary installed executable" test -x "$BIN/sangkar"
+expect "two-platform sums: unit written" test -f "$UNIT"
+expect "two-platform sums: service restarted" logged "systemctl --user restart sangkar.service"
+
+# 8. No line for the tarball: the real digest is present, but under the other platform's name. A
+# checksum file without that name is a refusal, not a match on a digest alone.
+new_case
+printf '%s  sangkar-%s-x86_64-pc-windows-msvc.zip\n' "$digest" "$version" > "$FIX/SHA256SUMS"
+run --bin-dir "$BIN"
+expect "missing entry: exits nonzero" test "$rc" -ne 0
+expect "missing entry: names the missing line" grep -q 'has no line for' "$OUT"
+expect "missing entry: no binary" test ! -e "$BIN/sangkar"
+expect "missing entry: no unit" test ! -e "$UNIT"
+expect "missing entry: no service or linger call" quiet
+
 # Missing user bus and failed start are partial installs, not successes.
 new_case
 export FAKE_MANAGER_RC=1

@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -318,6 +319,38 @@ fn a_second_acquire_while_the_lock_is_held_is_index_locked() {
     release(&handle).expect("release the lock");
 }
 
+/// The portable half of the reclaim rule: the pid reading the lock is the pid recorded in it, so
+/// every target's probe answers alive and only the age rule could expire it. A probe that cannot see
+/// its own process calls a live holder stale, which is the lock a second writer then breaks.
+#[test]
+fn a_fresh_lock_recorded_by_the_current_pid_is_held_and_not_stale() {
+    let dir = TempDir::new("lock-live-pid");
+    // Written just now, so the mtime is fresh and only the liveness rule can make this stale.
+    write_lock_body(
+        dir.path(),
+        &format!(
+            r#"{{"path":"{}","pid":{},"startedAt":"1970-01-01T00:00:00.000Z"}}"#,
+            lock_path(dir.path()).display(),
+            std::process::id()
+        ),
+    );
+
+    let state = inspect(dir.path()).expect("inspect the lock");
+    assert!(state.held);
+    assert_eq!(state.pid, Some(std::process::id()));
+    assert!(
+        !state.stale,
+        "the current pid is alive on every target, so the mtime alone cannot expire this lock"
+    );
+}
+
+/// A dead holder is the one signal the lock acts on by itself, so the reclaim is asserted against a
+/// pid this process has proved gone rather than a number it guessed.
+///
+/// Linux only, for the reason `dead_pid` gives: the fixture is a just-reaped pid, and Windows hands
+/// such a number out again at once. The rule this case states still runs on Windows through
+/// `sangkar-core`'s dead-pid cases, which use a number no Windows process can carry.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_lock_whose_recorded_pid_is_gone_is_reclaimed() {
     let dir = TempDir::new("lock-stale-pid");
@@ -461,16 +494,28 @@ fn age_lock_file(data_dir: &Path, seconds: u64) {
         .expect("set the mtime");
 }
 
-/// A pid that has certainly exited: a child this test started and reaped. Measured, not guessed —
-/// `1` would be wrong, because init is alive and `/proc/1` exists.
+/// A pid that has certainly exited: a child this test started and waited on. The wait returning is
+/// the proof it exited, so nothing looks the number up in `/proc` afterwards, and `1` would be wrong
+/// because init is alive.
+///
+/// The case that uses it is Linux-only as well: Windows frees a reaped pid for reuse immediately, so
+/// the fixture cannot promise the number is still free when `inspect` probes it, and a reused pid
+/// would decide the case on timing. `sangkar_core::platform`'s own cases prove the Windows arm of
+/// the same probe.
+#[cfg(target_os = "linux")]
 fn dead_pid() -> u32 {
-    let mut child = Command::new("true").spawn().expect("spawn a child");
+    // A copy of this test binary asked for its test list: it runs nothing and exits at once, where
+    // `true` is a POSIX program a Windows run would not find.
+    let exe = std::env::current_exe().expect("the test binary's own path");
+    let mut child = Command::new(exe)
+        .arg("--list")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn a short-lived process");
     let pid = child.id();
-    child.wait().expect("reap the child");
-    assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
-        "the reaped pid {pid} still has a /proc entry"
-    );
+    child.wait().expect("reap the short-lived process");
     pid
 }
 

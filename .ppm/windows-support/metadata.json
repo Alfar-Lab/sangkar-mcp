@@ -1,7 +1,7 @@
 {
   "title": "Windows x86_64 support: full parity, installer, release",
   "created-at": "07-12-2026 04:20",
-  "updated-at": "07-12-2026 05:07",
+  "updated-at": "07-12-2026 08:01",
   "base-commit": "aab51db9391f13df41d03e76ac5cded06b80b3ee",
   "files": {
     "plan.objective.md": "plan.objective.md",

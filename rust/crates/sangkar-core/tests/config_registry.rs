@@ -21,8 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_core::config::{
     AppConfig, DATA_DIR_NAME, DEFAULT_BUDGETS, DEFAULT_REPO_DEFAULTS, HOME_DIR_NAME,
-    MAX_AUTODETECT_LEVELS, RepoConfigSource, RepoDefaults, WebUiPassword, detect_repo_root,
-    detect_tree, expand_home, flag_value, load_config, resolve_home, with_repo,
+    MAX_AUTODETECT_LEVELS, PathPlatform, RepoConfigSource, RepoDefaults, WebUiPassword,
+    detect_repo_root, detect_tree, expand_home, flag_value, home_dir, load_config, resolve_home,
+    with_repo,
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::registry::{
@@ -789,6 +790,20 @@ fn expand_home_joins_segments_so_a_doubled_slash_stays_under_the_home() {
     assert_eq!(expand_home("/absolute", home), None);
 }
 
+/// A Windows environment block states a home as `~\repo`, and the value arrives from a config file
+/// or an environment block rather than a shell, so nothing else would have expanded it.
+///
+/// The tail below is one component deliberately: it splits on [`std::path::is_separator`], so what a
+/// unix host proves here is the *prefix* — `~\` is a home, `~repo` is a user name.
+#[test]
+fn expand_home_accepts_the_windows_tilde_separator_too() {
+    let home = Path::new("/home/tester");
+    assert_eq!(expand_home(r"~\repo", home), Some(home.join("repo")));
+    assert_eq!(expand_home(r"~\", home), Some(home.to_path_buf()));
+    assert_eq!(expand_home("~repo", home), None);
+    assert_eq!(expand_home("repo/~/x", home), None);
+}
+
 #[test]
 fn the_machine_home_is_machine_state_so_repo_flags_do_not_move_it() {
     let root = TempDir::new("home-machine");
@@ -822,6 +837,140 @@ fn resolve_home_answers_the_same_paths_without_a_full_config() {
         Path::new("/home/tester")
             .join(".config")
             .join(HOME_DIR_NAME)
+    );
+    // The unix rule stated rather than inherited from the host: the XDG root first, then
+    // `$HOME/.config` as the root's own fallback.
+    assert_eq!(
+        PathPlatform::Unix.resolve_home(&env_lookup(&env_of(&[("XDG_CONFIG_HOME", "/xdg")]))),
+        Path::new("/xdg").join(HOME_DIR_NAME)
+    );
+    assert_eq!(
+        PathPlatform::Unix.resolve_home(&env_lookup(&env_of(&[("HOME", "/home/tester")]))),
+        Path::new("/home/tester")
+            .join(".config")
+            .join(HOME_DIR_NAME)
+    );
+}
+
+/// `%LOCALAPPDATA%\sangkar`: the machine home of a Windows account.
+///
+/// Before this rule there was no `%LOCALAPPDATA%` case at all: an account without `HOME` resolved
+/// `\sangkar` — `/sangkar` from the ported unix fallback — a directory on whichever drive the
+/// process started on. The environment is injected and the platform is stated, so this Windows
+/// answer is proved on the unix host that builds the suite.
+#[test]
+fn the_windows_machine_home_is_localappdata_sangkar_and_never_a_relative_sangkar() {
+    let local = r"C:\Users\tester\AppData\Local";
+    let env = env_of(&[("LOCALAPPDATA", local)]);
+    let resolved = PathPlatform::Windows.resolve_home(&env_lookup(&env));
+
+    assert_eq!(resolved, Path::new(local).join(HOME_DIR_NAME));
+    assert_eq!(resolved.parent(), Some(Path::new(local)));
+    let shown = resolved.to_string_lossy();
+    assert!(
+        shown.ends_with(HOME_DIR_NAME),
+        "the product directory still names itself: {shown}"
+    );
+    assert_ne!(
+        resolved,
+        Path::new(HOME_DIR_NAME),
+        "a relative `sangkar` would be a working-directory-relative registry"
+    );
+    assert!(
+        !shown.starts_with('/') && !shown.starts_with('\\'),
+        "a drive-relative `\\sangkar` is the bug this rule removes: {shown}"
+    );
+}
+
+/// A scheduled task can start without a user profile block, so `%LOCALAPPDATA%` is absent. The
+/// answer must still be an absolute path under the account's home, never the bare relative
+/// `sangkar` an empty root joined with the product name would produce.
+#[test]
+fn a_windows_machine_without_localappdata_roots_under_the_home_and_never_a_bare_sangkar() {
+    let profile = r"C:\Users\tester";
+    let env = env_of(&[("USERPROFILE", profile)]);
+    let resolved = PathPlatform::Windows.resolve_home(&env_lookup(&env));
+    let shown = resolved.to_string_lossy();
+
+    assert_eq!(
+        resolved,
+        Path::new(profile).join(".config").join(HOME_DIR_NAME)
+    );
+    assert!(
+        shown.starts_with(profile),
+        "the fallback root is the home, so the path stays under it: {shown}"
+    );
+    assert!(
+        shown.len() > profile.len() + HOME_DIR_NAME.len(),
+        "a path that is just the product name has no root: {shown}"
+    );
+    assert_ne!(resolved, Path::new(HOME_DIR_NAME));
+    assert!(!shown.starts_with('/') && !shown.starts_with('\\'));
+}
+
+/// The Windows home order: `HOME` first, then `%USERPROFILE%`, then `%HOMEDRIVE%%HOMEPATH%`, and a
+/// `%HOMEPATH%` without a drive — rooted, so resolved against the process's current drive — is
+/// skipped for the system drive's root rather than taken.
+#[test]
+fn windows_home_prefers_userprofile_then_the_drive_pair_and_skips_a_drive_relative_one() {
+    let windows = PathPlatform::Windows;
+
+    let all = env_of(&[
+        ("HOME", r"C:\Users\shell"),
+        ("USERPROFILE", r"C:\Users\tester"),
+        ("HOMEDRIVE", "D:"),
+        ("HOMEPATH", r"\Users\pair"),
+    ]);
+    assert_eq!(
+        home_dir(&env_lookup(&all)),
+        PathBuf::from(r"C:\Users\shell")
+    );
+
+    let profile = env_of(&[
+        ("USERPROFILE", r"C:\Users\tester"),
+        ("HOMEDRIVE", "D:"),
+        ("HOMEPATH", r"\Users\pair"),
+    ]);
+    assert_eq!(
+        windows.home_dir(&env_lookup(&profile)),
+        PathBuf::from(r"C:\Users\tester")
+    );
+
+    // The pair is the fallback, concatenated: `D:` and `\Users\pair` are `D:\Users\pair`, not a
+    // tail that replaced the drive.
+    let pair = env_of(&[("HOMEDRIVE", "D:"), ("HOMEPATH", r"\Users\pair")]);
+    assert_eq!(
+        windows.home_dir(&env_lookup(&pair)),
+        PathBuf::from(r"D:\Users\pair")
+    );
+
+    let half = env_of(&[("HOMEPATH", r"\Users\pair"), ("SystemDrive", "D:")]);
+    assert_eq!(windows.home_dir(&env_lookup(&half)), PathBuf::from("D:\\"));
+}
+
+/// `SANGKAR_HOME` still wins on Windows, and its `~` expands against the *Windows* home rather than
+/// the unix one the suite runs on.
+#[test]
+fn sangkar_home_still_overrides_the_windows_root_and_expands_its_own_tilde() {
+    let explicit = env_of(&[
+        ("SANGKAR_HOME", "/machine/home"),
+        ("LOCALAPPDATA", r"C:\Users\tester\AppData\Local"),
+    ]);
+    assert_eq!(
+        PathPlatform::Windows.resolve_home(&env_lookup(&explicit)),
+        Path::new("/machine/home")
+    );
+
+    let tilde = env_of(&[
+        ("SANGKAR_HOME", "~/machine/sangkar"),
+        ("USERPROFILE", r"C:\Users\tester"),
+        ("LOCALAPPDATA", r"C:\Users\tester\AppData\Local"),
+    ]);
+    assert_eq!(
+        PathPlatform::Windows.resolve_home(&env_lookup(&tilde)),
+        Path::new(r"C:\Users\tester")
+            .join("machine")
+            .join("sangkar")
     );
 }
 
@@ -1115,6 +1264,53 @@ fn canonical_root_resolves_a_relative_form_instead_of_returning_it() {
         "{} is not normalised",
         resolved.display()
     );
+}
+
+/// `\\?\C:\repo` for `C:\repo`: the spelling `fs::canonicalize` hands out on Windows and nothing
+/// else does. No verbatim form exists off Windows, so the plain path stands in and the test below
+/// asserts the identity arm there.
+fn verbatim_spelling(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(format!(r"\\?\{}", path.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// A root that arrived in the verbatim spelling is stored, printed and re-read without the marker:
+/// the registry and the project id hashed from an entry must not depend on which spelling the
+/// caller happened to hold. The written file is the assertion, because that is what the next
+/// process reads back.
+#[test]
+fn a_verbatim_root_is_stored_without_the_prefix() {
+    let dir = TempDir::new("canonical-verbatim");
+    let plain = fs::canonicalize(dir.path()).expect("the fixture is real");
+    let verbatim = verbatim_spelling(&plain);
+
+    assert_eq!(canonical_root(&verbatim, None), plain);
+    assert!(
+        !plain.to_string_lossy().starts_with(r"\\?\"),
+        "the stored spelling keeps the verbatim marker: {}",
+        plain.display()
+    );
+
+    let home = TempDir::new("registry-verbatim");
+    let path = home.join("sangkar.json");
+    let warnings = Warnings::new();
+    let registered = register_repo_with(&path, &verbatim, &warnings.sink());
+    assert!(registered.added);
+    assert_eq!(registered.registry.repos, vec![plain.clone()]);
+
+    let written = fs::read_to_string(&path).expect("the registry was written");
+    let parsed: Value = serde_json::from_str(&written).expect("the registry is JSON");
+    assert_eq!(
+        parsed.get("repos").and_then(Value::as_array),
+        Some(&vec![Value::String(plain.to_string_lossy().into_owned())])
+    );
+    assert_eq!(read_registry(&path).repos, vec![plain]);
 }
 
 // ---------------------------------------------------------------------------------------------

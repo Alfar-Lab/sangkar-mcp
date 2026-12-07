@@ -51,8 +51,11 @@ sangkar mcp --repo-root /path/to/repo
 first: `./install.sh` at the repository root, or
 `curl -fsSL https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh | sh`. Either way the
 script downloads the release tarball, checks its sha256 against the `SHA256SUMS` published beside it, and
-puts `sangkar` in `~/.local/bin`. That binary is Linux x64 with glibc 2.35 or newer only; macOS and
-Windows stay on the last TypeScript build, `sangkar-mcp@0.6.0-beta.1`, which is unmaintained.
+puts `sangkar` in `~/.local/bin`. Releases are built for two platforms: Linux x64 with glibc 2.35 or
+newer, and Windows 10/11 x64. On Windows, `install.ps1`
+(`irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex`) verifies the same
+`SHA256SUMS` and puts `sangkar.exe` under `%LOCALAPPDATA%\Programs\sangkar\bin`. macOS has no build: it
+stays on the last TypeScript release, `sangkar-mcp@0.6.0-beta.1`, which is unmaintained.
 
 | Client | Registration |
 |---|---|

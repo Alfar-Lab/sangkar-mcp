@@ -16,12 +16,14 @@ Its stored rows: 169 files, 4,485 nodes, 15,959 edges, 28,898 unresolved sites, 
 on 2026-12-05 from a fresh full index of this tree; that cutover index is a different generation and
 is quoted only here.
 
-One implementation: the nine-crate Rust workspace under `rust/`, shipped as one tarball per release —
-`sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz`, which the root `install.sh` verifies and installs. The
-`rust-migration` plan is in its last phase — `ppm plan_status` is the state, not this file. What the tree
-carries: `cargo test --workspace` (1,035 passed, 1 ignored, 71 suites),
-`cargo test -p sangkar-cli --test goldens` (60 goldens, 60 identical, none skipped), `cargo test -p sangkar-boundary`
-(8 tests), and the two packaging checks — `sh -n install.sh` and the local asset-shape build, whose
+One implementation: the nine-crate Rust workspace under `rust/`, shipped as two archives per release —
+`sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` and `sangkar-<version>-x86_64-pc-windows-msvc.zip`, which
+the root `install.sh` and `install.ps1` verify and install. The `rust-migration` plan is in its last phase —
+`ppm plan_status` is the state, not this file. What the tree carries: `cargo test --workspace` (1,218 passed,
+1 ignored, 77 suites), `cargo test -p sangkar-cli --test goldens` (60 goldens, 60 identical, none skipped),
+`cargo test -p sangkar-boundary` (8 tests), and the packaging checks — `sh -n install.sh`,
+`sh scripts/test-install.sh` (59 checks), the `install.ps1` parse check,
+`pwsh -NoProfile -File scripts/test-install.ps1` (57 checks), and the local asset-shape build, whose
 `tar -tzf` prints exactly `sangkar`.
 
 Everything below was measured on this tree, not carried over from the TypeScript implementation. The run:
@@ -185,15 +187,34 @@ grammar change that reorders anything fails rather than shifting a total.
 
 The four gaps above are the product work. Two items sit outside them:
 
-1. **No second platform exists.** Linux x86_64 with glibc 2.35 or newer is the only build; `install.sh`
-   refuses macOS, Windows, arm64, 32-bit and musl with one line naming what it supports. A second platform
-   is three pieces of packaging — a row in that gate, a release asset, and a job in
-   `.github/workflows/release.yml` — plus two code blockers: `rust/crates/sangkar-core/src/pidlock.rs` and
-   `rust/crates/sangkar-store/src/lock.rs` decide liveness by `/proc/<pid>` existence, so on macOS every
-   live lock reads as stale; and `rust/crates/sangkar-daemon/src/lifecycle.rs` imports `tokio::signal::unix` and
-   `std::os::unix::process::CommandExt` unconditionally, so a Windows target does not compile. macOS,
-   Windows and pre-2.35 glibc install the last TypeScript build instead, `sangkar-mcp@0.6.0-beta.1`, which
-   is on the npm registry and unmaintained.
+1. **Two targets ship; three still do not.** Linux x86_64 and Windows x86_64 are the releases:
+   `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` and
+   `sangkar-<version>-x86_64-pc-windows-msvc.zip`, each with its own installer — `install.sh` (systemd user
+   unit) and `install.ps1` (`%LOCALAPPDATA%\Programs\sangkar\bin`, a `Sangkar` logon task through
+   `schtasks.exe`) — and each refusing the other platform in one line. macOS, arm64, 32-bit and musl have no
+   build. A third target is three pieces of packaging — a row in an installer's gate, a release asset, a job
+   in `.github/workflows/release.yml` — plus whatever its platform does differently from the two now
+   handled: liveness and file identity moved into `rust/crates/sangkar-core/src/platform.rs`, which asks
+   `/proc/<pid>` on Linux and `OpenProcess`/`GetExitCodeProcess` on Windows for whether a pid is alive, and
+   reads `ino()` on unix and the volume-serial/file-index fold on Windows for which file a path names.
+   That crate is the one carrying `[target.'cfg(windows)'.dependencies] windows-sys`.
+
+   **Two limits ship with Windows.** `MAX_PATH`: no long-path manifest is embedded, so a path past the
+   Windows maximum is a limitation of the binary rather than of the tooling around it. And a publish cannot
+   land while a SQLite reader holds `graph.db`: `rust/crates/sangkar-store/src/publish.rs` waits a 5 000 ms
+   budget in 200 ms steps (`PUBLISH_RETRY_BUDGET_MS`, `PUBLISH_RETRY_STEP_MS`) on the share-mode rule only
+   Windows has, and a reader that never lets go costs the publish that budget and then the failure — while
+   the previous generation keeps serving, which is why the dashboard stays available through it. The unix
+   arm has no sharing rule to wait out and cannot reach that loop.
+
+   **Two gates are Linux-only by construction.** The Playwright suite boots a debug `sangkar daemon run` on
+   isolated temp homes, so `webui/e2e/` stays on the `linux` job and the `windows` job runs the dashboard
+   *unit* suite instead; the Rust goldens pin absolute `/tmp/...` fixture paths, so they are `#![cfg(unix)]`
+   (the gates are listed in [`run-build.md`](run-build.md)) and `cargo test --workspace` on Windows is the
+   portable set rather than a subset picked by hand.
+
+   macOS and pre-2.35 glibc still install the last TypeScript build instead, `sangkar-mcp@0.6.0-beta.1`,
+   which is on the npm registry and unmaintained.
 2. **The capture harness cannot run again.** `scripts/parity/` is TypeScript that imported the deleted tree;
    the committed goldens under `rust/tests/golden/` are the only oracle. A payload that moves on purpose now
    moves its golden in the same commit, and the census test is what keeps the row ids and their order honest.

@@ -1,9 +1,17 @@
-# Every push and every pull request proves the workspace on the one toolchain the crates pin.
+# Every push and every pull request proves the workspace on the one toolchain the crates pin, on two
+# runners: `linux` and `windows`.
 #
 # `git` needs no install step: the checkout brings it, and several tests run `git status` / `git diff`
-# against temp trees they create. There is exactly one job because the first Rust release publishes
-# exactly one platform (open question 3: Linux x64 first). A macOS job is a second job beside `linux`
-# — with its own `runs-on` and release target — not a matrix of Rust versions, and not a rewrite.
+# against temp trees they create. The two jobs are not a matrix of Rust versions — each names its own
+# `runs-on` — and they split by what only a POSIX box can run. `linux` owns the two `sh` suites
+# (`sh -n install.sh`, `sh scripts/test-install.sh`), the goldens (`rust/crates/sangkar-cli/tests/
+# goldens.rs` is `#![cfg(unix)]`: every fixture pins a `/tmp/...` root that the byte gate compares
+# exactly) and the Playwright e2e suite, which installs a browser for the fixture's `sangkar daemon
+# run`. `windows` proves the rest of the tree on `windows-latest` — clippy, the portable `cargo test
+# --workspace`, and the dashboard's own unit suite — so the dashboard a Windows build embeds is never
+# shipped from an unverified checkout. `windows` also owns the two PowerShell installer steps — the
+# `Parser::ParseFile` check on `install.ps1` and `scripts/test-install.ps1` against a fake release — the
+# way `linux` owns `sh -n install.sh` and `sh scripts/test-install.sh`.
 name: ci
 
 on:
@@ -96,3 +104,78 @@ jobs:
       - name: Dashboard e2e
         working-directory: .
         run: npm --prefix webui run test:e2e
+
+  # The Windows target's proof, run on the platform itself. Same workspace, same toolchain and same
+  # cache shape as `linux`, so the two jobs differ only in what a runner can execute — see the file
+  # header. The installer steps (`pwsh` parse check, `scripts/test-install.ps1`) join this job.
+  windows:
+    name: clippy, test (1.100.0, windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+
+      # `install.ps1` is the file a Windows user pipes into `irm ... | iex`, so a parse error there is a
+      # release defect rather than a contributor inconvenience: the gate `sh -n install.sh` is for the
+      # POSIX installer. Two steps, not one, so a red run names the half that broke.
+      - name: Installer parses
+        shell: pwsh
+        working-directory: .
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'install.ps1'), [ref] $tokens, [ref] $errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host "$($_.Extent.StartLineNumber): $($_.Message)" }
+            exit 1
+          }
+          Write-Host 'install.ps1 parses'
+
+      # The harness builds a fake release and a `schtasks` shim, so nothing is downloaded and no task is
+      # registered: the Windows counterpart of `sh scripts/test-install.sh`, and the only place
+      # install.ps1's own code path runs end to end.
+      - name: Installer tests
+        shell: pwsh
+        working-directory: .
+        run: pwsh -NoProfile -File scripts/test-install.ps1
+
+      # `@master` + `toolchain:` for the reason the `linux` job states above: 1.100.0 has no tagged
+      # ref, and the version is named once here and once in `rust/rust-toolchain.toml`.
+      - name: Toolchain 1.100.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      # No `cargo fmt --check --all` here: formatting is a property of the files, not of the runner,
+      # and `linux` already gates it. These two steps are the Windows evidence.
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Everything that compiles off Linux — the POSIX-only suites are `#[cfg(unix)]` and the goldens
+      # are Linux-only, so this is the portable set by construction rather than a subset picked here.
+      - name: Tests
+        run: cargo test --workspace
+
+      # From the checkout root with `--prefix webui`, because this job's default is `rust/` too.
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
+      - name: Install dashboard dependencies
+        working-directory: .
+        run: npm --prefix webui ci
+
+      - name: Dashboard tests
+        working-directory: .
+        run: npm --prefix webui test

@@ -179,8 +179,10 @@ Installed '$NAME'. Register the server once per client so the tools exist at all
 When 'sangkar' is not on PATH, install it first — ./install.sh at the repository root, or
   curl -fsSL https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.sh | sh
 which verifies the release tarball's sha256 and puts the binary in ~/.local/bin.
-That binary is Linux x64 with glibc 2.35 or newer only; macOS and Windows stay on the last TypeScript
-build, sangkar-mcp@0.6.0-beta.1, which is unmaintained.
+Releases are built for Linux x64 with glibc 2.35 or newer and for Windows 10/11 x64; on Windows
+install.ps1 checks the same SHA256SUMS and installs sangkar.exe:
+  irm https://raw.githubusercontent.com/Alfar-Lab/sangkar-mcp/main/install.ps1 | iex
+macOS has no build and stays on the last TypeScript release, sangkar-mcp@0.6.0-beta.1, unmaintained.
 The repository is bound at startup, so registrations for two worktrees are two server entries,
 each with its own --repo-root and --data-dir.
 EOF

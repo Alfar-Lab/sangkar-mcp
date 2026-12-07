@@ -23,9 +23,14 @@
           "Run the Linux suite and the Windows proxy check for the three binaries."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:56:20Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:36:14Z",
+          "detail": "goldens.rs: #![cfg(unix)] + one-line why. dispatch.rs: 3 cases + run_index_with_worker/worker_exiting gated. mcp_surface.rs: 5 cases + 6 items (write_executable, worker_wrapper, marker_worker, worker_surface, call, Read). Linux 263 passed; goldens 60 compared (60 identical). gnu check --all-targets green, 0 warnings; --no-run links 9; Windows lists: dispatch 11, mcp_surface 21, goldens 0."
+        }
+      ],
+      "updated_at": "2026-12-07T06:37:41Z"
     },
     {
       "agent": "implement",
@@ -47,9 +52,14 @@
           "Run both suites on Linux and the proxy check on Windows."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:28Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:37:08Z",
+          "detail": "settings_pidlock: MetadataExt import dropped, ino assert replaced by file_identity (nonzero, then unchanged after the second ensure); /proc fixture case stays Linux-only. db_lock: /proc assert and `true` spawn gone from dead_pid (current_exe --list, wait proves exit); dead_pid + stale-pid case Linux-gated. Linux 53/14 passed, boundary 8; gnu all-targets core+store exit 0; rustfmt+clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-07T06:37:59Z"
     },
     {
       "agent": "implement",
@@ -71,9 +81,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-tools && cargo test -p sangkar-cli --test webui_api && cargo check -p sangkar-tools --all-targets --target x86_64-pc-windows-gnu && cargo check -p sangkar-cli --all-targets --target x86_64-pc-windows-gnu. Done when: the Linux suites are green and both proxy checks compile."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:39:30Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:33:55Z",
+          "detail": "tools/tests/index.rs: #![cfg(unix)] + note (14/23 cases chmod a #!/bin/sh worker; backstop exec sleep 30). webui/tools.rs: #[cfg(unix)] on index_never_registers_the_project only, src ungated. Linux: tools 203 passed (index 23; 26/40/40/22/18/32 others); webui_api 9; boundary 8. Windows gnu: tools --all-targets, cli --lib, --test webui_api, --all-targets EXIT 0."
+        }
+      ],
+      "updated_at": "2026-12-07T06:38:16Z"
     },
     {
       "agent": "implement",
@@ -94,9 +109,14 @@
         ],
         "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; cd rust && cargo test -p sangkar-index --test census && cargo test -p sangkar-cli --test webui_api && cargo check -p sangkar-index -p sangkar-cli --all-targets --target x86_64-pc-windows-gnu. Done when: both suites pass on Linux, the two tests run (not skipped) and the proxy check compiles."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:39:30Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:33:34Z",
+          "detail": "census.rs:774 now dir.join(format!(\"sangkar{}\", EXE_SUFFIX)). server.rs assert_port_released: const PORT_RELEASE_DEADLINE = 1s unix / 5s Windows (cfg!), message keeps port+elapsed. Linux: census 2 passed, webui_api 9, cli lib 80 (close_and_drop_release_the_port ran), boundary 8. gnu all-targets check exit 0, 0 errors; narrow controls clean; rustfmt --check clean."
+        }
+      ],
+      "updated_at": "2026-12-07T06:38:28Z"
     },
     {
       "agent": "implement",
@@ -117,9 +137,14 @@
           "Validate the YAML locally (parse with python) and report that the job itself can only be proven by a push."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:28Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:40:51Z",
+          "detail": "ci.yml: added windows job (windows-latest) mirroring linux toolchain 1.100.0 + rust-cache rust->target, then clippy -D warnings and cargo test --workspace at wd=rust, plus setup-node 22 and npm --prefix webui ci/test at wd=.; header rewritten for two jobs (linux keeps sh suites, Linux-only goldens, e2e). yaml.safe_load = yaml ok. Real proof is a push; no Windows runner here."
+        }
+      ],
+      "updated_at": "2026-12-07T06:45:21Z",
       "pre_request": [
         "TASK-012",
         "TASK-013",
@@ -144,9 +169,14 @@
           "Report every failure verbatim rather than summarising it away."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:41:47Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T06:57:35Z",
+          "detail": "fmt 0 diffs; clippy clean (-D warnings); test --workspace 1218P/0F/1I in 77 suites (core 243, cli 263, tools 203, index 177, store 121, domain 115, telem 52, daemon 36, boundary 8); goldens 60 compared (60 identical); gnu check+clippy 0 err/0 warn re-proven cold. 9 briefed gates verified; 4 more carriers: daemon tests/lifecycle, webui/projects, store publish (win test), core tests/paths."
+        }
+      ],
+      "updated_at": "2026-12-07T06:58:26Z",
       "pre_request": [
         "TASK-012",
         "TASK-013",
@@ -156,5 +186,5 @@
       ]
     }
   ],
-  "updated_at": "2026-12-07T05:06:28Z"
+  "updated_at": "2026-12-07T06:58:26Z"
 }

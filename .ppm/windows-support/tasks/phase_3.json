@@ -23,9 +23,14 @@
           "Parse-check the file with the PowerShell parser (see verify)."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:56:37Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:13:33Z",
+          "detail": "install.ps1 added (499 lines, ASCII, 755). pwsh 7.7 ParseFile: parse ok. 70 local checks green against a /tmp copy with the Windows-only gate and user-PATH calls stubbed: fixture version, dry-run, checksum exact-name match/mismatch, bad-archive refusal, schtasks /Create /Run /Delete, marker ownership, 5 s pid wait, PATH line. Windows-only here: user PATH registry, real schtasks, PE."
+        }
+      ],
+      "updated_at": "2026-12-07T07:14:07Z"
     },
     {
       "agent": "implement",
@@ -48,9 +53,14 @@
           "Validate the YAML and report that only the runner can execute the harness."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:56:37Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:30:19Z",
+          "detail": "scripts/test-install.ps1: 10 cases, 57 checks, \"0 of 57 checks failed\" under pwsh 7.7 on this Unix host; 3 user-PATH checks skipped (no user PATH store). Non-Windows subject = install.ps1 with its one OS-read line replaced, asserted as the only diff; refusal case runs the real file. ci.yml windows job +2 steps, yaml parses, both greps hit. No install.ps1 defect, no install.ps1 edit."
+        }
+      ],
+      "updated_at": "2026-12-07T07:31:30Z",
       "pre_request": [
         "TASK-018"
       ]
@@ -76,9 +86,18 @@
           "Parse-check the YAML and confirm the asset names are built from the same variables as the docs."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:28Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:22:29Z",
+          "detail": "release.yml -> meta/linux-x64/windows-x64/publish; tag gate byte-identical to HEAD. 5 pwsh blocks parse; 9 bash blocks pass -n. PE assertion passes on a synthetic PE, refusing no-MZ/wrong-machine/bad-signature. Compress-Archive -> one sangkar.exe entry. publish writes 2 lines tarball-then-zip; sha256sum -c OK; install.sh sed + install.ps1 Get-ChecksumFor resolve. Unproven: real tag push."
+        },
+        {
+          "time": "2026-12-07T07:31:30Z",
+          "detail": "Orchestrator follow-up: the two PowerShell steps in windows-x64 relied on the runner default shell; added shell: pwsh to both (PE assertion, zip assembly) so 5.1-vs-7 is not left to chance. YAML reparsed: jobs linux-x64/meta/publish/windows-x64, publish needs all three."
+        }
+      ],
+      "updated_at": "2026-12-07T07:31:30Z",
       "pre_request": [
         "TASK-018"
       ]
@@ -104,9 +123,14 @@
         ],
         "verify": "cd /home/ljosalfar-server/Documents/researchs/codegraph-mcp && sh -n install.sh && sh scripts/test-install.sh. Done when: the harness reports `0 of N checks failed` with N greater than today's count, and `install.sh` still refuses a non-Linux host with one line."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T04:56:37Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:00:57Z",
+          "detail": "install.sh:35 usage -> 'This script installs Linux x86_64 with glibc 2.35 or newer; Windows uses install.ps1.' test-install.sh +2 cases: 7 two-platform SHA256SUMS (64-zero zip line first, install succeeds), 8 real digest under zip name only -> refuses, no line for tarball. checksum_for unchanged, no bug. Harness 0 of 49 -> 0 of 59 failed. Non-Linux: one stderr line, rc=1 (Darwin, MINGW64)."
+        }
+      ],
+      "updated_at": "2026-12-07T07:12:53Z"
     },
     {
       "agent": "verify",
@@ -125,9 +149,14 @@
           "Record in progress what only the runner can prove."
         ]
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-07T05:06:28Z",
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-07T07:34:23Z",
+          "detail": "sh -n install.sh ok; test-install.sh 0 of 59 checks failed; test-install.ps1 host-stub 0 of 57 failed, 3 PATH skips; ParseFile ok. ci linux+windows; release meta/linux-x64/windows-x64/publish. Assets sangkar-0.12.0-beta.1-x86_64-{unknown-linux-gnu.tar.gz,pc-windows-msvc.zip}; SHA256SUMS 2 lines. Not proved here: MSVC link, PE check, zip, install.ps1 e2e, PS harness on Windows, release graph."
+        }
+      ],
+      "updated_at": "2026-12-07T07:35:06Z",
       "pre_request": [
         "TASK-018",
         "TASK-019",
@@ -136,5 +165,5 @@
       ]
     }
   ],
-  "updated_at": "2026-12-07T05:06:28Z"
+  "updated_at": "2026-12-07T07:35:06Z"
 }

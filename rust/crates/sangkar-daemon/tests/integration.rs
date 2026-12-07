@@ -9,15 +9,16 @@
 //!
 //! Safety: no daemon outlives a case. The loop runs on a thread this test started and is stopped
 //! through its `Notify` seam — or by its guard's `Drop` when an assertion fails — every watcher joins
-//! its polling thread before [`run_daemon_foreground`] returns, and every worker child is the script
-//! below, which exits at once. Each home is a unique directory under the temp dir, removed on drop.
-//! No pid is ever signalled: the only lock a case writes by hand is this process's own.
+//! its polling thread before [`run_daemon_foreground`] returns, and every worker child is this binary
+//! re-executed with `--exact`, which records its arguments and exits at once. Each home is a unique
+//! directory under the temp dir, removed on drop. No pid is ever signalled: the only lock a case writes
+//! by hand is this process's own. No case needs a POSIX shell — the fake worker is this file's own
+//! binary, not a `#!/bin/sh` script — so the suite runs unchanged on a Windows host.
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,44 @@ const PAUSED_CONFIG: &str = r#"{"watch":false,"watch_interval":5000,"telemetry":
 /// How long a case waits for something a watcher does. The watcher floors its poll at one second and
 /// debounces for half of one, so three intervals is the observed cost and ten is the failing bound.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The one test a spawned worker runs: `--exact` makes libtest skip the rest of this file, and the log
+/// path and the watcher's own arguments follow the `--` marker libtest stops parsing at.
+const WORKER_TEST: &str = "child_records_the_worker_arguments_it_was_given";
+
+// -------------------------------------------------------------------------------------------
+// The worker the watcher spawns: this test binary, one test selected.
+// -------------------------------------------------------------------------------------------
+/// Records the arguments the index watcher hands its worker, then exits the way the `#!/bin/sh` script
+/// it replaced did — one line per argument, five per run. With the worker itself being this binary and
+/// no shell in between, the case needs nothing a Windows host does not have. In the parent's own run
+/// there is no `--` marker, or nothing that says `worker` behind it, and this returns.
+#[test]
+fn child_records_the_worker_arguments_it_was_given() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let Some(marker) = args.iter().position(|arg| arg.to_str() == Some("--")) else {
+        return;
+    };
+    let Some(log) = args.get(marker + 1) else {
+        return;
+    };
+    let rest = &args[marker + 2..];
+    if rest.first().and_then(|arg| arg.to_str()) != Some("worker") {
+        return;
+    }
+    let mut recorded = String::new();
+    for arg in rest {
+        recorded.push_str(&arg.to_string_lossy());
+        recorded.push('\n');
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(log))
+        .and_then(|mut file| file.write_all(recorded.as_bytes()))
+        .expect("the worker records its run");
+    std::process::exit(0);
+}
 
 // -------------------------------------------------------------------------------------------
 // The reconciler against real watchers.
@@ -857,23 +896,18 @@ impl TempHome {
         write_registry(&self.0.join("sangkar.json"), &registry).expect("a registry");
     }
 
-    /// The index worker command line: a script that records the arguments `sangkar-index` extends it
-    /// with and answers "published", so no real parser runs in a case.
+    /// The index worker command line: this binary with one test selected, the run log behind libtest's
+    /// `--` marker and the `worker` word every run starts with ahead of the arguments `sangkar-index`
+    /// appends. No script and no shell, so the same command line works on a Windows host.
     fn fake_worker(&self) -> Vec<OsString> {
-        let script = self.0.join("worker.sh");
-        let log = self.0.join("index-runs.log");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit 0\n",
-                log.display()
-            ),
-        )
-        .expect("a fake worker");
-        let mut permissions = fs::metadata(&script).expect("its metadata").permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script, permissions).expect("an executable fake worker");
-        vec![script.into_os_string()]
+        let exe = std::env::current_exe().expect("the test binary's own path");
+        vec![
+            exe.into_os_string(),
+            OsString::from("--exact"),
+            OsString::from(WORKER_TEST),
+            OsString::from("--"),
+            self.0.join("index-runs.log").into_os_string(),
+        ]
     }
 }
 
