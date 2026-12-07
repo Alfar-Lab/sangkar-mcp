@@ -483,7 +483,7 @@ describe('graph layout degenerate input', () => {
 describe('graph layout overlap', () => {
   it('derives the minimum separation from the node footprint and the frame density', () => {
     const diameter = 2 * NODE_RADIUS * (LAYOUT_SPACE / 900);
-    const footprint = diameter * 1.5;
+    const footprint = diameter * 1.8;
     assert.equal(minimumSeparation(400), footprint);
     assert.equal(minimumSeparation(2000), footprint);
     const densityCap = (1.15 * LAYOUT_SPACE) / Math.sqrt(15_000);

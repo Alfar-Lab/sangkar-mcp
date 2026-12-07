@@ -294,7 +294,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   visible whitespace instead of settling on a shared radius, a rectangular shelf, or a rim around an empty
   middle; a single
   component keeps the one global pass. After normalization, up to eight deterministic collision sweeps nudge
-  nearby nodes apart according to the sum of their drawn radii at the canvas fit zoom, with 50% padding.
+  nearby nodes apart according to the sum of their drawn radii at the canvas fit zoom, with 80% padding.
   The density cap (`1.15 * 10000 / sqrt(n)` on the root-mean-square diameter) preserves cluster shapes,
   so tightly packed clusters may still overlap. The result is translated or scaled back inside the frame.
   The fit frames the nodes actually drawn, so a filter that keeps one cluster fills the canvas. Resizing
