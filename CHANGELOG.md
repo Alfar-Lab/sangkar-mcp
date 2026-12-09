@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.0-beta.2] — 2026-12-09
+
+- **The one-hop panel folds away.** The right column's relationship body is a disclosure now: its heading is the button, `aria-expanded` and `aria-controls` state what it owns, and closing it hands that half of the column to the MCP tool workbench while the heading stays as the column's last row. Both states keep the same three grid tracks in the same kinds, so the browser animates the rows instead of snapping; reduced motion drops the tween, and a closed body is `inert` and out of the accessibility tree. This costs the workbench and the relationship body a heading's height between them — they now share the column less that heading, rather than exactly half each.
+- **Every relation is told apart by colour.** The project graph draws all four families as solid lines — `calls` green and thickest, then `inheritance` amber, `imports` blue and `containment` grey, with an unknown relation neutral and lightest — and the line's width repeats the same order, so the skeleton survives a reader who cannot separate the hues. `other` is painted first and `calls` last, so a call line stays readable where two relations connect the same pair.
+- **A square tool workbench.** The console no longer rounds its own corners inside the right panel, so it fills its slot instead of double-rounding against the panel edge.
+
 ## [0.13.0-beta.1] — 2026-12-09
 
 - **The report folds executions.** `report.execution_summary` carries the whole window in one field — call count, latency percentiles, a status tally, one row per function with its own outcome counts and p50/p95/mean/max, the share each surface carried, and a per-day count with its outcomes — folded in the same pass that fills the capped `executions` array. A row that falls out of the 200-row detail list is still counted in every aggregate. Functions and surfaces are ordered by calls then name, days chronologically, and statuses such as `bootstrapping` stay `other` rather than becoming errors.
@@ -51,6 +57,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.13.0-beta.2]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.2
 [0.13.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.1
 [0.12.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.12.0-beta.1
 [0.11.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.11.0-beta.1
