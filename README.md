@@ -16,8 +16,8 @@ telemetry; `SANGKAR_PASSWORD` puts the same dashboard behind a password for a tu
 ![The Sangkar page of the dashboard: the call graph around one symbol of an indexed repository, with
 the file explorer, the symbol's incoming and outgoing relationships, and the tool console](assets/sangkar-symbol-graph.png)
 
-![The Telemetry page of the dashboard: totals, per-tool call counts and latency, coverage, and the
-execution log](assets/telemetry.png)
+![The Telemetry page of the dashboard: four KPI cards over the selected window, the surface split, a
+sortable per-function breakdown, the collapsible tool panel and the execution log](assets/telemetry.png)
 
 The dashboard as the daemon serves it, against this repository's own graph: the `open_store` function
 of the CLI crate, its callers and callees, and the tool console beside it. Both pages answer from the
@@ -113,7 +113,7 @@ schtasks /Query /TN Sangkar
 sangkar daemon status
 ```
 
-`0.12.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.13.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
 version.
@@ -264,8 +264,11 @@ Four settings the process environment decides, so they outrank the file:
 Completed CLI tool calls, `sangkar index`, and MCP tool calls append one record to the selected
 repo's `<dataDir>/telemetry/YYYY-MM-DD.jsonl` when enabled. Only argument names are recorded, not
 values. New records include an exit code and a fixed exit message, not raw error text.
-The dashboard's Telemetry page shows calls, outcomes, and median / maximum latency by tool, followed by
-individual executions. Older logs remain readable. No records are uploaded. The old `sangkar telemetry`
+The dashboard's Telemetry page folds the window on the host's own calendar and shows it as four KPI
+cards — executions with a window-over-window delta, success rate, median/p95/max latency, and active
+days with a per-day sparkline — over the surface split, a sortable per-function breakdown with surface
+chips, a collapsible per-tool and index panel, and the execution log with filters, search and a row
+inspector. Older logs remain readable. No records are uploaded. The old `sangkar telemetry`
 HTML report is retired; the dashboard is served by the daemon on loopback (see
 [docs/my-product/WEBUI.md](docs/my-product/WEBUI.md)).
 
