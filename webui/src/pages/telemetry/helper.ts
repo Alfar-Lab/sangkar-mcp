@@ -164,6 +164,35 @@ export function functionRows(summary) {
 
 const NUMERIC_SORT_KEYS = new Set(['calls', 'ok', 'notFound', 'error', 'p50', 'p95', 'max']);
 
+// The three surfaces the page offers as a split, in the order the events table names them; anything
+// else the recorder produces is counted as `other` so the chips still add up to the table.
+const SPLIT_SURFACES = ['webui', 'mcp', 'cli'];
+
+// The surface a row belongs to, from the fold when it carries one and from the name when it does not.
+const surfaceRowOf = row => {
+  const surface = typeof row?.surface === 'string' && row.surface ? row.surface : surfaceOf(row?.function);
+  return SPLIT_SURFACES.includes(surface) ? surface : 'other';
+};
+
+// How many functions each chip would show. `all` is the table's own row count, and `other` collects
+// the prefixes the page does not offer a chip for, so a row is never hidden without a chip to reach it.
+export function functionSurfaceCounts(rows) {
+  const counts = { all: 0, webui: 0, mcp: 0, cli: 0, other: 0 };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    counts.all += 1;
+    counts[surfaceRowOf(row)] += 1;
+  }
+  return counts;
+}
+
+// A new array, so the caller's rows stay the fold's rows. `all` matches everything, including a row
+// whose surface the page has no chip for.
+export function filterFunctionRows(rows, surface) {
+  const value = Array.isArray(rows) ? rows : [];
+  if (!surface || surface === 'all') return [...value];
+  return value.filter(row => surfaceRowOf(row) === surface);
+}
+
 // Ties fall back to the function name ascending, so the order is total and the table never reshuffles.
 export function sortFunctionRows(rows, key, direction) {
   const sign = direction === 'desc' ? -1 : 1;

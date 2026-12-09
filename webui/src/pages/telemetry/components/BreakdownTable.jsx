@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { functionRows, number, sortFunctionRows, text } from '../helper.ts';
+import { filterFunctionRows, functionRows, functionSurfaceCounts, number, sortFunctionRows, text } from '../helper.ts';
 
 const COLUMNS = [
   { key: 'function', label: 'Function' },
@@ -14,6 +14,18 @@ const COLUMNS = [
 
 const INITIAL_SORT = { key: 'calls', direction: 'desc' };
 
+// `other` is offered only when the fold holds a surface the page has no chip for, so every row is
+// reachable by a chip and the counts still add up to All.
+const CHIPS = [
+  { id: 'all', label: 'All' },
+  { id: 'webui', label: 'WebUI' },
+  { id: 'mcp', label: 'MCP' },
+  { id: 'cli', label: 'CLI' },
+  { id: 'other', label: 'Other', conditional: true },
+];
+
+const CHIP = 'dashboard-control inline-flex items-center px-2 text-xs hover:bg-hover aria-pressed:border-accent-border aria-pressed:bg-accent-soft aria-pressed:text-accent';
+
 // Same key toggles the direction; a new key opens on the order that reads best for it.
 function nextSort(current, key) {
   if (current.key === key) return { key, direction: current.direction === 'asc' ? 'desc' : 'asc' };
@@ -22,11 +34,28 @@ function nextSort(current, key) {
 
 export default function BreakdownTable({ functions }) {
   const [sort, setSort] = useState(INITIAL_SORT);
-  const rows = sortFunctionRows(functionRows({ functions }), sort.key, sort.direction);
+  const [surface, setSurface] = useState('all');
+  const all = functionRows({ functions });
+  const counts = functionSurfaceCounts(all);
+  const rows = sortFunctionRows(filterFunctionRows(all, surface), sort.key, sort.direction);
+  const chips = CHIPS.filter(chip => !chip.conditional || counts[chip.id] > 0);
 
   return (
     <section aria-labelledby="telemetry-breakdown" class="grid min-w-0 gap-3">
       <h2 id="telemetry-breakdown" class="text-base font-semibold text-foreground">Execution Breakdown</h2>
+      <div role="group" aria-label="Filter execution breakdown by surface" class="flex flex-wrap items-center gap-2">
+        {chips.map(chip => (
+          <button
+            key={chip.id}
+            type="button"
+            aria-pressed={surface === chip.id}
+            class={CHIP}
+            onClick={() => setSurface(chip.id)}
+          >
+            {chip.label} ({number(counts[chip.id])})
+          </button>
+        ))}
+      </div>
       <div class="min-w-0 overflow-x-auto">
         <table class="w-full min-w-max border-collapse text-left text-xs">
           <caption class="mb-2 text-left text-xs text-muted">
@@ -66,7 +95,9 @@ export default function BreakdownTable({ functions }) {
               </tr>
             )) : (
               <tr>
-                <td colSpan={COLUMNS.length} class="px-2 py-2 text-muted">No execution events in this window.</td>
+                <td colSpan={COLUMNS.length} class="px-2 py-2 text-muted">
+                  {all.length ? 'No execution events match this filter.' : 'No execution events in this window.'}
+                </td>
               </tr>
             )}
           </tbody>

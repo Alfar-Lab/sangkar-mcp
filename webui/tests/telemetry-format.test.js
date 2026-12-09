@@ -8,7 +8,9 @@ import {
   deltaPercent,
   eventCounts,
   filterExecutions,
+  filterFunctionRows,
   functionRows,
+  functionSurfaceCounts,
   localDate,
   localStamp,
   relativeTo,
@@ -335,6 +337,52 @@ describe('sortFunctionRows', () => {
     ]);
     assert.notEqual(asc, rows);
     assert.deepEqual(rows.map(row => row.function), ['webui.trace', 'mcp.search', 'cli.status'], 'input untouched');
+  });
+});
+
+describe('functionSurfaceCounts and filterFunctionRows', () => {
+  // One row per offered split, one bare name whose surface is `other`, and one carrying a surface the
+  // page has no chip for: `other` has to collect both, or the chips would not add up to All.
+  const rows = [
+    { function: 'webui.trace', surface: 'webui', calls: 60 },
+    { function: 'cli.status', surface: 'cli', calls: 7 },
+    { function: 'mcp.search', surface: 'mcp', calls: 5 },
+    { function: 'search', surface: 'other', calls: 2 },
+    { function: 'worker.index', surface: 'worker', calls: 1 },
+  ];
+
+  it('counts functions per surface and puts an unknown prefix under other', () => {
+    assert.deepEqual(functionSurfaceCounts(rows), { all: 5, webui: 1, mcp: 1, cli: 1, other: 2 });
+    assert.deepEqual(functionSurfaceCounts([]), { all: 0, webui: 0, mcp: 0, cli: 0, other: 0 });
+    assert.deepEqual(functionSurfaceCounts(undefined), { all: 0, webui: 0, mcp: 0, cli: 0, other: 0 });
+  });
+
+  it('counts by the function name when a row carries no surface', () => {
+    const nameless = [{ function: 'webui.status' }, { function: 'cli.trace' }, { function: 'bare' }];
+    assert.deepEqual(functionSurfaceCounts(nameless), { all: 3, webui: 1, mcp: 0, cli: 1, other: 1 });
+  });
+
+  it('narrows to one surface and leaves the rows it was given untouched', () => {
+    assert.deepEqual(filterFunctionRows(rows, 'webui').map(row => row.function), ['webui.trace']);
+    assert.deepEqual(filterFunctionRows(rows, 'cli').map(row => row.function), ['cli.status']);
+    assert.deepEqual(filterFunctionRows(rows, 'other').map(row => row.function), ['search', 'worker.index']);
+    assert.equal(filterFunctionRows(rows, 'mcp').length, 1);
+    assert.equal(rows.length, 5, 'input untouched');
+  });
+
+  it('answers every row for all, and a new array that can be sorted in place', () => {
+    const all = filterFunctionRows(rows, 'all');
+    assert.equal(all.length, 5);
+    assert.notEqual(all, rows);
+    assert.equal(filterFunctionRows(rows, undefined).length, 5);
+    assert.deepEqual(filterFunctionRows([], 'webui'), []);
+    assert.deepEqual(filterFunctionRows(undefined, 'webui'), []);
+  });
+
+  it('reports a surface nothing matches as an empty table rather than every row', () => {
+    const webuiOnly = [{ function: 'webui.trace', surface: 'webui' }];
+    assert.deepEqual(filterFunctionRows(webuiOnly, 'cli'), []);
+    assert.deepEqual(functionSurfaceCounts(webuiOnly), { all: 1, webui: 1, mcp: 0, cli: 0, other: 0 });
   });
 });
 

@@ -118,6 +118,27 @@ test('telemetry: sections render, the chips narrow the events, and the detail pa
   await expect(breakdown.getByRole('cell', { name: 'search', exact: true })).toBeVisible();
   expect(await breakdown.getByRole('row').count(), 'breakdown rows, header included').toBeGreaterThan(1);
 
+  // The surface chips split the table client-side. The fixture's surfaces are whatever it wrote, so the
+  // assertions follow each chip's own count: a chip shows exactly its rows, every one of them on its
+  // surface, and a chip with no rows shows the filtered-empty sentence instead of the window's.
+  const chip = label => breakdown.getByRole('button', { name: new RegExp(`^${label} \\(`) });
+  const countOf = async target => Number((await target.textContent()).match(/\(([\d,]+)\)/)[1].replaceAll(',', ''));
+  const bodyRows = breakdown.locator('tbody tr');
+  const functionCells = breakdown.locator('tbody tr td:first-child');
+  for (const label of ['All', 'WebUI', 'MCP', 'CLI']) await expect(chip(label)).toBeVisible();
+  await expect(breakdown.getByRole('cell', { name: 'search', exact: true })).toHaveCount(1);
+  await chip('CLI').click();
+  await expect(chip('CLI')).toHaveAttribute('aria-pressed', 'true');
+  await expect(bodyRows).toHaveCount(await countOf(chip('CLI')));
+  for (const name of await functionCells.allTextContents()) expect(name.startsWith('cli.')).toBe(true);
+  await chip('WebUI').click();
+  await expect(breakdown.getByRole('cell', { name: 'search', exact: true })).toHaveCount(0);
+  if ((await countOf(chip('WebUI'))) === 0) {
+    await expect(breakdown.getByText('No execution events match this filter.')).toBeVisible();
+  }
+  await chip('All').click();
+  await expect(breakdown.getByRole('cell', { name: 'search', exact: true })).toHaveCount(1);
+
   // The disclosure is shut on first paint, and its content only enters the accessibility tree once open.
   const detail = page.getByRole('heading', { name: 'Tools · Per-tool latency', exact: true });
   const summary = page.locator('summary').filter({ hasText: 'Tools' });

@@ -276,7 +276,9 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   function name (`other` when a name has none — the rule the recorder applies), and **Execution
   Breakdown** is one row per function with calls, ok / not found / error, p50, p95 and max, sorted in the
   browser: a header click toggles the direction, a new key opens on descending, and ties fall back to the
-  function name. A collapsed **Tools · Relations & Coverage · Index History** panel holds the call-record
+  function name. Chips above it split the table by the same surface rule — All, WebUI, MCP and CLI, plus
+  Other only when a recorded name has a prefix the page has no chip for — and each chip carries how many
+  functions it holds, so a click narrows the rows without another request. A collapsed **Tools · Relations & Coverage · Index History** panel holds the call-record
   detail the cards do not — per-tool calls, statuses, error codes and latency with the truncated count and
   the `eq`/`gte` split, the relation totals with coverage and truncation rates, and the index runs.
   **Execution Events** is the execution log: newest first, one row per event with time (local), function,
