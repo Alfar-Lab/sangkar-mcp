@@ -113,7 +113,7 @@ schtasks /Query /TN Sangkar
 sangkar daemon status
 ```
 
-`0.13.0-beta.1` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.13.0-beta.2` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
 version.
