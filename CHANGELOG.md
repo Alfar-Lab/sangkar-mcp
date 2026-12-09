@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.0-beta.1] — 2026-12-09
+
+- **The report folds executions.** `report.execution_summary` carries the whole window in one field — call count, latency percentiles, a status tally, one row per function with its own outcome counts and p50/p95/mean/max, the share each surface carried, and a per-day count with its outcomes — folded in the same pass that fills the capped `executions` array. A row that falls out of the 200-row detail list is still counted in every aggregate. Functions and surfaces are ordered by calls then name, days chronologically, and statuses such as `bootstrapping` stay `other` rather than becoming errors.
+- **A rebuilt Telemetry page.** A wide container of its own with a header showing the project, the live state, the three presets and their `since` dates, the updated clock and a countdown to the next refresh. Four KPI cards — executions with a window-over-window delta, success rate with outcome chips, median latency with p95/max, active days with a per-day sparkline — then the surface split, a sortable per-function breakdown with surface chips (All, WebUI, MCP, CLI, and Other when the fold holds a prefix with no chip), a collapsed per-tool / relations / index panel, and the execution log with surface and problem filters, a search over function and argument names, and a row inspector. Every interaction is client-side over the window already fetched; every measured column names its unit (`ms`).
+- **Local days instead of UTC.** `--since` floors to the daemon host's local midnight, and `days`, `unresolved_trend` and the per-day counts turn over there too, so a call recorded just after local midnight belongs to that day. `Nd` steps the calendar rather than subtracting 24-hour multiples, so a window that spans a DST change still starts on the date it names. The daily JSONL file name stays a UTC date, because it is a storage partition rather than a calendar; existing logs keep reading.
+
 ## [0.12.0-beta.1] — 2026-12-07
 
 - **Windows support.** A native MSVC build, `sangkar-<version>-x86_64-pc-windows-msvc.zip` beside the Linux archive, and `install.ps1` to install it: the newest release read from the releases list, the archive's sha256 checked against the `SHA256SUMS` published beside it before anything is written, and the single `sangkar.exe` unpacked into `%LOCALAPPDATA%\Programs\sangkar\bin`. `-Version`, `-BinDir`, `-NoService`, `-DryRun`, `-Uninstall` and `-Help` mirror `install.sh`'s flags, and a non-Windows host or a non-AMD64 architecture is refused in one line.
@@ -45,6 +51,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.13.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.1
 [0.12.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.12.0-beta.1
 [0.11.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.11.0-beta.1
 [0.10.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.10.0-beta.1
