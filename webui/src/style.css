@@ -46,4 +46,32 @@
 	.dashboard-tab[aria-pressed="true"] {
 		@apply border-border bg-accent-soft text-accent;
 	}
+
+	/* The right column: the workbench, the one-hop heading, then the body it discloses. Both states keep
+	   the same three tracks in the same kinds, so the browser interpolates the list — a length against a
+	   length when the columns stack, a fraction against a fraction once they sit side by side. */
+	.right-column {
+		grid-template-rows: 30rem auto 0;
+		transition: grid-template-rows 200ms ease-out;
+	}
+
+	.right-column[data-relationships="open"] {
+		grid-template-rows: 30rem auto 30rem;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.right-column {
+			transition: none;
+		}
+	}
+
+	@media (min-width: 64rem) {
+		.right-column {
+			grid-template-rows: minmax(0, 1fr) auto minmax(0, 0fr);
+		}
+
+		.right-column[data-relationships="open"] {
+			grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+		}
+	}
 }

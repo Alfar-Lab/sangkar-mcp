@@ -1,9 +1,10 @@
-import { ArrowRight, List, Maximize, Minus, Plus, Share2 } from 'lucide-preact';
+import { ArrowRight, ChevronDown, List, Maximize, Minus, Plus, Share2 } from 'lucide-preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, projectPath } from '../../../../lib/helper.ts';
 import { GRAPH_DEPTH, graphState, symbolName, traceArguments, zoomAt } from '../../helper.ts';
 
 const MAX_DRAWN = 10;
+const BODY_ID = 'relationship-graph-body';
 // Row geometry the map draws with, in px. CARD_HEIGHT mirrors the h-[3.25rem] card class below and
 // ROW_GAP mirrors the gap-1.5 of a branch, so the connectors meet the cards.
 const CARD_HEIGHT = 52;
@@ -30,6 +31,7 @@ const CARD = 'grid h-[3.25rem] min-w-0 content-center gap-0.5 rounded-[0.625rem]
 const CARD_FOCUSED = 'grid min-h-14 min-w-0 content-center gap-1 self-center rounded-[0.625rem] border border-accent-border bg-accent-soft px-2 py-1.5 font-mono text-xs text-start';
 const GRID_DOT = 'bg-[radial-gradient(var(--color-grid-dot)_1px,var(--color-panel)_1px)] bg-size-[18px_18px]';
 const PLACEHOLDER = `grid min-h-0 flex-1 place-content-center rounded-xl border border-border p-3 text-center text-sm text-muted ${GRID_DOT}`;
+const HEADING_TOGGLE = 'flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-[0.9375rem] font-semibold text-foreground hover:bg-hover';
 
 function GraphCard({ symbol, focused = false, onSelect }) {
   const detail = (
@@ -402,24 +404,42 @@ function TraceResult({ project, symbol, mode, onSelect, onImpact }) {
   );
 }
 
-// The parent owns the height; this section fills it and clips, so nothing in the pane scrolls.
-export default function NodeRelationshipComponent({ project, symbol, mode, onMode, selectionKey, onSelect, onImpact }) {
+// The heading is its own row of the right column so it survives the collapse; the body below it keeps the
+// region, named by this heading, and animates its track to nothing. The chevron turns while the track
+// shrinks: the button states the disclosure, the transition shows it.
+export function NodeRelationshipsHeading({ symbol, mode, onMode, open, onToggle }) {
   return (
-    <section data-slot="node-relationships" aria-labelledby="relationship-graph-title"
-      class="flex min-h-0 min-w-0 flex-col overflow-clip border-t border-border">
-      <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border px-2 py-1">
-        <h2 id="relationship-graph-title" class="text-[0.9375rem] font-semibold text-foreground">One-hop relationships</h2>
-        {symbol && (
-          <div class="flex flex-wrap gap-1">
-            <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="Graph, 1-Hop Visual Graph" aria-pressed={mode === 'graph'} onClick={() => onMode('graph')}>
-              <Share2 aria-hidden="true" class="size-3.5" /> Graph
-            </button>
-            <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="List, Structured List" aria-pressed={mode === 'list'} onClick={() => onMode('list')}>
-              <List aria-hidden="true" class="size-3.5" /> List
-            </button>
-          </div>
-        )}
-      </div>
+    <div data-slot="relationships-heading"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border px-2 py-1">
+      <h2 id="relationship-graph-title" class="min-w-0">
+        <button type="button" class={HEADING_TOGGLE} aria-expanded={open} aria-controls={BODY_ID} onClick={onToggle}
+          title={open ? 'Collapse the one-hop relationships' : 'Expand the one-hop relationships'}>
+          <ChevronDown aria-hidden="true" class={'size-3.5 shrink-0 transition-transform' + (open ? '' : ' -rotate-90')} />
+          One-hop relationships
+        </button>
+      </h2>
+      {symbol && (
+        <div class="flex flex-wrap gap-1">
+          <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="Graph, 1-Hop Visual Graph" aria-pressed={mode === 'graph'} onClick={() => onMode('graph')}>
+            <Share2 aria-hidden="true" class="size-3.5" /> Graph
+          </button>
+          <button type="button" class="dashboard-tab inline-flex min-h-6 items-center gap-1 px-1.5 text-xs" aria-label="List, Structured List" aria-pressed={mode === 'list'} onClick={() => onMode('list')}>
+            <List aria-hidden="true" class="size-3.5" /> List
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The parent owns the height; this section fills the body row and clips, so nothing in the pane scrolls.
+// Collapsed, the row is zero tall: the section is inert and out of the accessibility tree rather than
+// `hidden`, because a display of none cannot animate the row it sits in.
+export default function NodeRelationshipComponent({ project, symbol, mode, selectionKey, onSelect, onImpact, open }) {
+  return (
+    <section data-slot="node-relationships" aria-labelledby="relationship-graph-title" id={BODY_ID}
+      aria-hidden={open ? undefined : 'true'} inert={open ? undefined : true}
+      class="flex min-h-0 min-w-0 flex-col overflow-clip">
       <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-clip p-2">
         {symbol
           ? (

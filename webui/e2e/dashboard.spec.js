@@ -285,23 +285,106 @@ test('workspace: fixed desktop panels leave the full center body for the project
       documentHeight: document.documentElement.scrollHeight, viewportHeight: window.innerHeight,
       workspace: measure('base-panel'), left: measure('left-panel'), center: measure('main-panel'), right: measure('right-panel'),
       files: measure('file-explorer'), symbols: measure('symbols-explorer'), workbench: measure('tool-console'),
-      relationships: measure('node-relationships'), body: measure('graph-body'), canvas: measure('project-canvas'),
+      heading: measure('relationships-heading'), relationships: measure('node-relationships'),
+      body: measure('graph-body'), canvas: measure('project-canvas'),
       bodyInsets: [style.padding, style.margin, style.borderWidth],
     };
   });
-  const { workspace, left, center, right, files, symbols, workbench, relationships, body, canvas } = layout;
+  const { workspace, left, center, right, files, symbols, workbench, heading, relationships, body, canvas } = layout;
   expect(layout.documentHeight).toBe(layout.viewportHeight);
   expect(workspace.bottom).toBe(layout.viewportHeight);
   for (const panel of [left, center, right]) expect(panel.height).toBe(workspace.height);
   expect(left.width).toBeCloseTo(workspace.width * 0.2);
   expect(center.width).toBeCloseTo(workspace.width * 0.6);
   expect(right.width).toBeCloseTo(workspace.width * 0.2);
-  for (const pane of [files, symbols, workbench, relationships]) expect(pane.height).toBeCloseTo(workspace.height / 2);
+  for (const pane of [files, symbols]) expect(pane.height).toBeCloseTo(workspace.height / 2);
+  // The right column is three rows: the workbench, the one-hop heading, and the body that heading
+  // discloses. The workbench and the body share what the heading leaves, so each is a half less a
+  // heading's worth, and the three stack without a seam.
+  expect(workbench.y).toBeCloseTo(right.y);
+  expect(heading.y).toBeCloseTo(workbench.bottom);
+  expect(relationships.y).toBeCloseTo(heading.bottom);
+  expect(relationships.bottom).toBeCloseTo(right.bottom);
+  expect(workbench.height).toBeCloseTo(relationships.height);
+  expect(workbench.height).toBeLessThan(workspace.height / 2);
   expect(workbench.overflow).toBe('auto');
   expect(workbench.scroll).toBeGreaterThan(0);
   expect(relationships.overflow).toBe('clip');
   expect(layout.bodyInsets).toEqual(['0px', '0px', '0px']);
   expect([canvas.x, canvas.y, canvas.width, canvas.height]).toEqual([body.x, body.y, body.width, body.height]);
+});
+
+test('workspace: the one-hop body collapses into its heading and the workbench takes the half', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSangkar(page, daemon.origin, daemon.repos.a);
+  const column = page.locator('[data-slot="right-panel"]');
+  const heading = page.getByRole('heading', { name: 'One-hop relationships' });
+  const toggle = page.getByRole('button', { name: 'One-hop relationships', exact: true });
+  const body = page.locator('[data-slot="node-relationships"]');
+  const workbench = page.locator('[data-slot="tool-console"]');
+  const height = locator => locator.evaluate(el => el.getBoundingClientRect().height);
+
+  // Both states list the same three rows in the same kinds, so the browser interpolates the tracks.
+  const motion = await column.evaluate(el => {
+    const style = getComputedStyle(el);
+    return { property: style.transitionProperty, duration: style.transitionDuration };
+  });
+  expect(motion.property).toContain('grid-template-rows');
+  expect(motion.duration).not.toBe('0s');
+
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(body).toHaveJSProperty('inert', false);
+  const openBody = await height(body);
+  const openWorkbench = await height(workbench);
+  expect(openBody).toBeGreaterThan(0);
+
+  // The disclosure is sampled frame by frame: a body that shrinks instead of jumping is all a test can
+  // honestly call smooth, and an interpolated frame is the evidence for it.
+  const frames = await page.evaluate(async () => {
+    const trigger = document.querySelector('#relationship-graph-title button');
+    const pane = document.querySelector('[data-slot="node-relationships"]');
+    const seen = [];
+    trigger.click();
+    for (let i = 0; i < 20; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      seen.push(pane.getBoundingClientRect().height);
+    }
+    return seen;
+  });
+  for (let i = 1; i < frames.length; i++) expect(frames[i]).toBeLessThanOrEqual(frames[i - 1] + 0.5);
+  expect(frames.at(-1)).toBeLessThan(2);
+  expect(frames.some(frame => frame > 4 && frame < openBody - 8)).toBe(true);
+
+  // Collapsed, the heading stays as the column's last row and the workbench has the room above it.
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(body).toHaveJSProperty('inert', true);
+  await expect(body).toHaveAttribute('aria-hidden', 'true');
+  await expect(heading).toBeVisible();
+  const collapsed = await page.evaluate(() => {
+    const box = slot => document.querySelector(`[data-slot="${slot}"]`).getBoundingClientRect();
+    return {
+      columnBottom: box('right-panel').bottom,
+      headingTop: box('relationships-heading').top,
+      headingBottom: box('relationships-heading').bottom,
+      workbench: box('tool-console'),
+    };
+  });
+  expect(collapsed.headingBottom).toBeCloseTo(collapsed.columnBottom);
+  expect(collapsed.workbench.bottom).toBeCloseTo(collapsed.headingTop);
+  expect(collapsed.workbench.height).toBeGreaterThan(openWorkbench);
+  expect(await height(body)).toBeLessThan(2);
+
+  // Reopening hands the half back.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(body).toHaveJSProperty('inert', false);
+  await expect(body).not.toHaveAttribute('aria-hidden', 'true');
+  await expect.poll(() => height(body)).toBeCloseTo(openBody);
+
+  // Reduced motion keeps both states and drops the tween.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await column.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
 test('graph: the header is two compact rows and the legend floats on the canvas', async ({ page, daemon }) => {

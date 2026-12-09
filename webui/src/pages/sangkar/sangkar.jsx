@@ -2,13 +2,16 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, projectPath } from '../../lib/helper.ts';
 import LeftPanelComponent from './components/IndexTree.jsx';
 import MainPanelComponent from './components/ProjectGraph.jsx';
-import NodeRelationshipComponent from './components/right_panel/RelationshipGraph.jsx';
+import NodeRelationshipComponent, { NodeRelationshipsHeading } from './components/right_panel/RelationshipGraph.jsx';
 import ToolWorkbenchComponent from './components/right_panel/ToolConsole.jsx';
 
-function RightPanelComponent({ children }) {
+// The column's three rows — workbench, one-hop heading, one-hop body — live in `.right-column`, which
+// owns the collapse: the body's track animates to nothing and the workbench takes the freed half.
+function RightPanelComponent({ relationshipsOpen, children }) {
   return (
     <aside data-slot="right-panel" aria-label="Graph tools and relationships"
-      class="grid min-h-0 min-w-0 grid-rows-[repeat(2,30rem)] bg-panel lg:grid-rows-2 lg:border-s lg:border-border">
+      data-relationships={relationshipsOpen ? 'open' : 'closed'}
+      class="right-column grid min-h-0 min-w-0 bg-panel lg:border-s lg:border-border">
       {children}
     </aside>
   );
@@ -19,6 +22,7 @@ export default function BasePanel({ project }) {
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState(null);
   const [mode, setMode] = useState('graph');
+  const [relationshipsOpen, setRelationshipsOpen] = useState(true);
   const [lockMessage, setLockMessage] = useState(null);
   const [requestedTool, setRequestedTool] = useState(null);
   const [generation, setGeneration] = useState(null);
@@ -74,14 +78,21 @@ export default function BasePanel({ project }) {
         onSelect={handleSelect}
         onClear={() => setSelection(null)}
       />
-      <RightPanelComponent>
+      <RightPanelComponent relationshipsOpen={relationshipsOpen}>
         <ToolWorkbenchComponent project={project} onIndexed={handleIndexed} requestedTool={requestedTool} onIndexLock={setLockMessage} />
+        <NodeRelationshipsHeading
+          symbol={selection?.symbol}
+          mode={mode}
+          onMode={setMode}
+          open={relationshipsOpen}
+          onToggle={() => setRelationshipsOpen(value => !value)}
+        />
         <NodeRelationshipComponent
           project={project}
           selectionKey={selection?.seq ?? 0}
           symbol={selection?.symbol}
           mode={mode}
-          onMode={setMode}
+          open={relationshipsOpen}
           onSelect={handleSelect}
           onImpact={symbol => setRequestedTool(prev => ({ name: 'impact', symbol, seq: (prev?.seq ?? 0) + 1 }))}
         />

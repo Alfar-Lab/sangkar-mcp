@@ -370,8 +370,14 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   lands it in one frame.
 - **One-hop detail.** `right_panel/RelationshipGraph.jsx` calls `trace` only after a graph or Explorer selection, with
   the exact qualified name, file path, and `depth: 1`. It sits at the bottom of the right column, under the
-  workbench, and holds a static half of that column's height (a 30 rem block once the columns stack); the
-  workbench scrolls in the other half. The canvas fills the rest of the panel and never scrolls: the map is
+  workbench, and the column is three rows: the workbench, the panel's heading, and the body that heading
+  discloses. The heading is a disclosure — its title is the button, `aria-expanded` and `aria-controls` state
+  the body it owns — and the body's row holds a static half of what the heading leaves (a 30 rem block once
+  the columns stack); the workbench scrolls in the other half. Collapsing the body takes its row to nothing
+  and hands that half to the workbench, leaving the heading as the column's last row: the two states keep the
+  same three tracks in the same kinds, so `.right-column` in `src/style.css` transitions
+  `grid-template-rows` and the browser interpolates them instead of snapping. A collapsed body is `inert` and
+  `aria-hidden`, not `hidden`, because `display: none` cannot animate the row it sits in. The canvas fills the rest of the panel and never scrolls: the map is
   laid out at the panel's width and a camera (`translate`/`scale`, the same model as the overview) pans it by
   drag and zooms it around the pointer by wheel, with zoom-in, zoom-out and fit buttons for a trackpad or a
   keyboard. A `ResizeObserver` measures the map and the fit frames its whole height, so a wide neighbourhood
