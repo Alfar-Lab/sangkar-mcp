@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { api, projectPath } from '../../../../lib/helper.ts';
 import { blastDerived, hopCaption, isGraphBlast } from '../../health.ts';
 import {
-  GRAPH_KINDS, GRAPH_MAX_ZOOM, NODE_RADIUS, edgeCounts, edgeRadiusScale, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol,
+  EDGE_DRAW_ORDER, EDGE_STYLES, GRAPH_KINDS, GRAPH_MAX_ZOOM, NODE_RADIUS, edgeCounts, edgeFamily, edgeRadiusScale, fitCamera, focusCamera, glideCamera, graphLabel, placeLabel, graphSymbol,
   hitNode, hopSegments, isGraphNeighbors, isGraphProjection, labelOrder, neighbourIds, subgraph, symbolName, toScreen, zoomAt,
 } from '../../helper.ts';
 import NodeInspector from './NodeInspector.jsx';
@@ -24,11 +24,9 @@ const LABEL_PAD_Y = 1;
 const BACKED_ALPHA = 0.85;
 const BACKED_PAD = 3;
 const BACKED_RADIUS = 2;
-const EDGE_ALPHA = 0.5;
-// Containment, inheritance and imports are the skeleton of a cluster, so they are drawn fainter and
-// dotted under the solid calls: a file and its symbols connect even when nothing calls across them.
-const STRUCTURE_ALPHA = 0.22;
-const STRUCTURE_DASH = [2, 3];
+// The relation families are the skeleton of a cluster, so they are drawn thinner under the calls: a file
+// and its symbols connect even when nothing calls across them. Colour and width come from `EDGE_STYLES`;
+// every line is solid, because a dashed line at this weight is a line the eye cannot follow.
 // A blast radius dims the skeleton it leaves behind instead of removing it, so the radius reads as a
 // distance and not as a second filter. The closure is drawn back over the dim at full strength.
 const DIM_NODE_ALPHA = 0.16;
@@ -398,25 +396,30 @@ function GraphCanvas({ project, generation, filter, selected, selectionKey, inte
     // filtered; the closure edges are skipped here and drawn back over the dim below.
     const dimmed = emphasis !== null;
     const closure = emphasis?.edges ?? null;
-    // Structure first, so a call line stays readable where both connect the same pair.
-    for (const [structure, { dash, alpha, width: lineWidth }] of [
-      [true, { dash: STRUCTURE_DASH, alpha: STRUCTURE_ALPHA, width: 0.6 }],
-      [false, { dash: [], alpha: EDGE_ALPHA, width: 0.65 }],
-    ]) {
+    // One pass buckets the edges by the family's style, then one stroke pass per family: a canvas stroke
+    // carries a single style, so the family has to be drawn as five paths instead of one. The whole loop
+    // still touches every edge twice.
+    const buckets = new Map(EDGE_DRAW_ORDER.map(family => [family, []]));
+    for (const edge of rendered.edges) {
+      if (closure !== null && closure.has(closureKey(edge))) continue;
+      const pa = screen.get(edge.source);
+      const pb = screen.get(edge.target);
+      if (!pa || !pb || !near(pa) || !near(pb)) continue;
+      buckets.get(edgeFamily(edge.kind)).push(pa, pb);
+    }
+    for (const family of EDGE_DRAW_ORDER) {
+      const bucket = buckets.get(family);
+      if (bucket.length === 0) continue;
+      const style = EDGE_STYLES[family];
       context.beginPath();
-      for (const edge of rendered.edges) {
-        if ((edge.kind !== 'calls') !== structure) continue;
-        if (closure !== null && closure.has(closureKey(edge))) continue;
-        const pa = screen.get(edge.source);
-        const pb = screen.get(edge.target);
-        if (!pa || !pb || !near(pa) || !near(pb)) continue;
-        context.moveTo(pa.x, pa.y);
-        context.lineTo(pb.x, pb.y);
+      for (let i = 0; i < bucket.length; i += 2) {
+        context.moveTo(bucket[i].x, bucket[i].y);
+        context.lineTo(bucket[i + 1].x, bucket[i + 1].y);
       }
-      context.setLineDash(dash);
-      context.strokeStyle = color('node-edge');
-      context.lineWidth = lineWidth;
-      context.globalAlpha = dimmed ? DIM_EDGE_ALPHA : alpha;
+      context.setLineDash([]);
+      context.strokeStyle = color(style.token);
+      context.lineWidth = style.width;
+      context.globalAlpha = dimmed ? DIM_EDGE_ALPHA : style.alpha;
       context.stroke();
     }
     context.setLineDash([]);

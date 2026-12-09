@@ -177,6 +177,29 @@ export function edgeFamily(kind) {
   return typeof kind === 'string' && Object.hasOwn(FAMILY_OF_KIND, kind) ? FAMILY_OF_KIND[kind] : OTHER_FAMILY;
 }
 
+// One drawn style per family: the `--color-*` token it strokes with, the alpha it is painted at, and the
+// line width. Every relation is a solid line, so colour and thickness are the whole encoding, and the
+// width order follows the relation's importance: a call over an inheritance, a containment last. Alphas
+// keep each family above 3:1 against the canvas at the blended colour `theme.css` defines — a unit test
+// recomputes that from the tokens, so a hue edit cannot quietly sink a line below the threshold.
+// `other` is the faintest and the most neutral on purpose: no publish writes a kind outside the five the
+// canvas knows (`graph_edges` carries only those), so the family exists to keep an unexpected relation
+// visible rather than to be told apart from containment.
+export const EDGE_STYLES = Object.freeze({
+  calls: Object.freeze({ token: 'edge-calls', alpha: 0.85, width: 1.3 }),
+  inheritance: Object.freeze({ token: 'edge-inheritance', alpha: 0.65, width: 1.0 }),
+  imports: Object.freeze({ token: 'edge-imports', alpha: 0.65, width: 0.85 }),
+  containment: Object.freeze({ token: 'edge-containment', alpha: 0.65, width: 0.7 }),
+  [OTHER_FAMILY]: Object.freeze({ token: 'edge-other', alpha: 0.7, width: 0.5 }),
+});
+
+// Paint order, faintest skeleton first, so a call line stays readable where two relations connect the
+// same pair. `other` goes before everything: it is the family a relation the canvas does not know lands
+// in, and it must not cover anything known.
+export const EDGE_DRAW_ORDER = Object.freeze([
+  OTHER_FAMILY, 'containment', 'imports', 'inheritance', 'calls',
+]);
+
 // The preset ids are the four family sets the toolbar offers; `all` is also the only set that keeps
 // the `other` family, so an unmapped relation is reachable by one click, not by editing the URL.
 export const GRAPH_PRESETS = Object.freeze([

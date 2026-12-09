@@ -1,4 +1,4 @@
-import { EDGE_FAMILIES, GRAPH_PRESETS, presetId } from '../../helper.ts';
+import { EDGE_FAMILIES, EDGE_STYLES, GRAPH_PRESETS, presetId } from '../../helper.ts';
 
 // The toolbar's two control rows: presets beside the title, family chips under them. Two exports because
 // each row also carries content the other does not — the counter on the first, the census and line-style
@@ -20,7 +20,7 @@ export function GraphPresets({ filter, onChange }) {
 }
 
 // The chips turn one relation family on or off; a node with none of them is still drawn unless the
-// checkbox says otherwise.
+// checkbox says otherwise. The swatch previews the canvas's own encoding, a colour and a thickness.
 export function GraphFilterChips({ filter, onChange }) {
   const selected = new Set(filter.families);
   const toggle = family => onChange({
@@ -34,7 +34,7 @@ export function GraphFilterChips({ filter, onChange }) {
         <button key={family} type="button" class={CHIP} aria-pressed={selected.has(family)}
           onClick={() => toggle(family)}>
           <span aria-hidden="true" class="inline-block w-3"
-            style={{ borderTopStyle: family === 'calls' ? 'solid' : 'dotted', borderTopWidth: '1.5px', borderTopColor: 'currentColor' }} />
+            style={{ borderTopStyle: 'solid', borderTopWidth: `${EDGE_STYLES[family].width * 1.5}px`, borderTopColor: `var(--color-${EDGE_STYLES[family].token})` }} />
           {family}
         </button>
       ))}

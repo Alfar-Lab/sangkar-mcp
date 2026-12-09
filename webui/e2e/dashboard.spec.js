@@ -318,15 +318,15 @@ test('graph: the header is two compact rows and the legend floats on the canvas'
   await expect(overview.locator('[data-slot="graph-body"]').getByRole('list', { name: 'Node types' })).toBeVisible();
 
   // The long line-style sentence is a disclosure now, opened by the toolbar's help button.
-  await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+  await expect(overview.getByText(/Every relation is a solid line/)).toHaveCount(0);
   await overview.getByRole('button', { name: 'Line styles' }).click();
-  await expect(overview.getByText(/Solid lines are calls/)).toBeVisible();
+  await expect(overview.getByText(/Every relation is a solid line/)).toBeVisible();
   // The disclosure closes on a `window` keydown that its effect installs after the render that showed
   // the note, so a single Escape can land before the listener exists. Retrying the press keeps the
   // assertion — Escape closes it — while refusing to depend on that scheduling race.
   await expect(async () => {
     await page.keyboard.press('Escape');
-    await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+    await expect(overview.getByText(/Every relation is a solid line/)).toHaveCount(0);
   }).toPass({ timeout: 10_000 });
 });
 

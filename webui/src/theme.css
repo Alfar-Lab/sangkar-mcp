@@ -26,5 +26,9 @@
   --color-node-test: #c9a6eb;
   --color-node-endpoint: #f1a6a0;
   --color-node-other: #b8b6ab;
-  --color-node-edge: #576b5c;
+  --color-edge-calls: #7fae90;
+  --color-edge-inheritance: #d3ab7a;
+  --color-edge-imports: #8ab3d4;
+  --color-edge-containment: #95a0a8;
+  --color-edge-other: #8b939c;
 }

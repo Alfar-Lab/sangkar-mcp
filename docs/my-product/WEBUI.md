@@ -311,8 +311,8 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 - **Project graph.** `ProjectGraph.jsx` owns the filter — `{ families, hideDisconnected }`, default All
   Relations with disconnected nodes hidden. `main_panel/GraphHeader.jsx` renders `main_panel/GraphFilters.jsx`:
   four one-click presets (`GRAPH_PRESETS` — All Relations, Execution Flow, Architecture & Hierarchy, Module
-  Dependencies), four multi-select relation chips drawn with the same solid (calls) and dotted (the rest)
-  lines the canvas uses, and a "Hide disconnected nodes" checkbox; the empty selection is allowed. The canvas
+  Dependencies), four multi-select relation chips drawn with the same colour and thickness the canvas
+  gives each family, and a "Hide disconnected nodes" checkbox; the empty selection is allowed. The canvas
   (`main_panel/GraphBody.jsx`) fetches the whole `/graph/projection` once per generation. Every filter change
   re-extracts the subgraph client-side (`subgraph()` in `helper.ts`), paints it at once on the published
   coordinates, and posts only those nodes and edges to `pages/sangkar/graph-layout.worker.ts` — never an edge
@@ -337,7 +337,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   until the worker answers. The header counter
   pairs the active graph with the published totals ("X / T nodes · Y / E edges", comma-grouped, with the
   published totals in its `title`), the node-type legend floats at the canvas's bottom left, the focus crumb
-  and the generation/coverage badges along its top edge, the long solid/dotted explanation sits behind the
+  and the generation/coverage badges along its top edge, the long line-style explanation sits behind the
   toolbar's help button, and the canvas discloses `nodes_truncated`/`edges_truncated` and reloads the stats on
   a generation mismatch. A filter that keeps no node says "No nodes match this filter. Enable disconnected nodes
   to see all N."; kept nodes with no selected relation say so instead of leaving a blank canvas.
@@ -353,8 +353,13 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   overprinting them; the hovered node, its one-hop neighbours, the keyboard-active node and the focused node with
   its neighbours are placed first and painted last over a panel patch, so the name the pointer is on is always
   readable even when the in-view budget is exceeded. The
-  canvas draws every relation the filter keeps: `calls` as solid lines and the structural kinds (`contains`,
-  `inherits`, `implements`, `imports`) as fainter dotted lines under them, so a file and its symbols stay
+  canvas draws every relation the filter keeps as a solid line, encoding the family twice: `calls` green and
+  thickest, then `inheritance` amber, `imports` blue, and `containment` grey and thinnest, with a relation the
+  canvas does not know (the `other` family) neutral and lightest of all. Colour and width are the whole
+  distinction, and both come from `EDGE_STYLES` against the `--color-edge-*` tokens in `src/theme.css`; every
+  family blends to at least 3:1 against the canvas, so the skeleton stays visible. Width is the second channel
+  on purpose: it survives a reader who cannot separate the hues. `other` is painted first and `calls` last, so a
+  call line stays readable where two relations connect the same pair, and a file and its symbols stay
   connected even when nothing calls across them. It holds the whole projection, so the draw loop culls nodes and
   edges to the canvas and the label budget counts the in-view nodes.
   Clicking a node selects the same symbol in the Symbols pane, and choosing a symbol in the Explorer, or a
