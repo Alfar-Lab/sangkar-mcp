@@ -131,6 +131,21 @@ fn session_line(patch: Value) -> String {
     )
 }
 
+/// One execution line as `execution.rs` writes it, with `patch`'s keys replaced.
+fn execution_line(patch: Value) -> String {
+    line_of(
+        json!({
+            "timestamp": FIXED_TS,
+            "function": "mcp.search",
+            "args": [],
+            "status": "ok",
+            "exit_code": 0,
+            "duration_ms": 10,
+        }),
+        patch,
+    )
+}
+
 fn line_of(base: Value, patch: Value) -> String {
     let Value::Object(mut fields) = base else {
         panic!("a fixture base is an object");
@@ -647,6 +662,180 @@ fn a_missing_directory_is_an_empty_window_and_never_an_error() {
     assert_eq!(read.data.window.first_ts, None);
     assert_eq!(read.data.window.last_ts, None);
     assert_eq!(read.data, aggregate(&[]));
+}
+
+// -------------------------------------------------------------------------------------------
+// The execution summary
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn execution_summary_folds_functions_surfaces_and_days_in_their_orders() {
+    let dir = TempDir::new("report-execution-summary");
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        &[
+            execution_line(json!({
+                "timestamp": "2026-11-18T09:00:00.000Z",
+                "function": "mcp.search",
+                "status": "ok",
+                "duration_ms": 10,
+            })),
+            execution_line(json!({
+                "timestamp": "2026-11-18T10:00:00.000Z",
+                "function": "mcp.search",
+                "status": "not_found",
+                "exit_code": 0,
+                "duration_ms": 30,
+            })),
+        ],
+    );
+    write_jsonl(
+        dir.path(),
+        "2026-11-19.jsonl",
+        &[
+            execution_line(json!({
+                "timestamp": "2026-11-19T09:00:00.000Z",
+                "function": "cli.status",
+                "status": "error",
+                "exit_code": 1,
+                "duration_ms": 20,
+            })),
+            execution_line(json!({
+                "timestamp": "2026-11-19T10:00:00.000Z",
+                "function": "cli.status",
+                "duration_ms": 40,
+            })),
+            // No dot, so its surface is `other` rather than an empty prefix.
+            execution_line(json!({
+                "timestamp": "2026-11-19T11:00:00.000Z",
+                "function": "search",
+                "duration_ms": 50,
+            })),
+        ],
+    );
+
+    let read = read_records(dir.path(), None);
+    assert_eq!(read.unparsed, 0);
+    let summary = &read.data.execution_summary;
+    assert_eq!(summary.calls, 5);
+    assert_eq!(
+        summary.statuses,
+        tally(&[("error", 1), ("not_found", 1), ("ok", 3)])
+    );
+    // 10,20,30,40,50 ascending: nearest-rank p50 is the third, p95 the fifth.
+    assert_eq!(
+        summary.latency_ms,
+        DurationStats {
+            p50: 30.0,
+            p95: 50.0,
+            mean: 30.0,
+            max: 50.0,
+        }
+    );
+
+    // Calls descending, then name ascending: the two-call rows tie and `cli.status` sorts first.
+    assert_eq!(
+        summary
+            .functions
+            .iter()
+            .map(|row| row.function.as_str())
+            .collect::<Vec<_>>(),
+        ["cli.status", "mcp.search", "search"]
+    );
+    let status = &summary.functions[0];
+    assert_eq!(status.surface, "cli");
+    assert_eq!(status.calls, 2);
+    assert_eq!(status.statuses, tally(&[("error", 1), ("ok", 1)]));
+    assert_eq!(
+        status.duration_ms,
+        DurationStats {
+            p50: 20.0,
+            p95: 40.0,
+            mean: 30.0,
+            max: 40.0,
+        }
+    );
+    let mcp = &summary.functions[1];
+    assert_eq!(mcp.surface, "mcp");
+    assert_eq!(mcp.statuses, tally(&[("not_found", 1), ("ok", 1)]));
+    assert_eq!(
+        mcp.duration_ms,
+        DurationStats {
+            p50: 10.0,
+            p95: 30.0,
+            mean: 20.0,
+            max: 30.0,
+        }
+    );
+    let bare = &summary.functions[2];
+    assert_eq!(bare.surface, "other");
+    assert_eq!(
+        bare.duration_ms,
+        DurationStats {
+            p50: 50.0,
+            p95: 50.0,
+            mean: 50.0,
+            max: 50.0,
+        }
+    );
+
+    // Surfaces: calls descending then name ascending, and each share is that count over the window's.
+    assert_eq!(
+        summary
+            .surfaces
+            .iter()
+            .map(|row| (row.surface.as_str(), row.calls, row.share))
+            .collect::<Vec<_>>(),
+        [("cli", 2, 0.4), ("mcp", 2, 0.4), ("other", 1, 0.2)]
+    );
+
+    // Days ascending by their own date, each with its own outcome tally.
+    assert_eq!(summary.days.len(), 2);
+    assert_eq!(summary.days[0].date, "2026-11-18");
+    assert_eq!(summary.days[0].calls, 2);
+    assert_eq!(
+        summary.days[0].statuses,
+        tally(&[("not_found", 1), ("ok", 1)])
+    );
+    assert_eq!(summary.days[1].date, "2026-11-19");
+    assert_eq!(summary.days[1].calls, 3);
+    assert_eq!(summary.days[1].statuses, tally(&[("error", 1), ("ok", 2)]));
+}
+
+#[test]
+fn a_window_without_executions_folds_to_zeros_and_serialises_empty_vectors() {
+    let dir = TempDir::new("report-execution-empty");
+    write_jsonl(dir.path(), "2026-11-18.jsonl", &[call_line(json!({}))]);
+
+    let read = read_records(dir.path(), None);
+    let summary = &read.data.execution_summary;
+    assert_eq!(summary.calls, 0);
+    assert_eq!(
+        summary.latency_ms,
+        DurationStats {
+            p50: 0.0,
+            p95: 0.0,
+            mean: 0.0,
+            max: 0.0,
+        }
+    );
+    assert!(summary.statuses.is_empty());
+    assert!(summary.functions.is_empty());
+    assert!(summary.surfaces.is_empty());
+    assert!(summary.days.is_empty());
+    // The one-argument fold passes no executions at all, so it carries the same zeroed summary.
+    assert_eq!(
+        aggregate(&[]).execution_summary,
+        read.data.execution_summary
+    );
+
+    let serialized = serde_json::to_value(&read.data).expect("a report serialises");
+    let serialized = &serialized["execution_summary"];
+    assert_eq!(serialized["calls"], json!(0));
+    assert_eq!(serialized["functions"], json!([]));
+    assert_eq!(serialized["surfaces"], json!([]));
+    assert_eq!(serialized["days"], json!([]));
 }
 
 // -------------------------------------------------------------------------------------------

@@ -8,6 +8,15 @@ const snapshot = (records = 1) => ({
   recording_enabled: true,
   report: {
     totals: { records, calls: records, index_runs: 0, sessions: 0, execution_records: records, unparsed: 0, install_ids: 1, days: 1 },
+    // The page's derived sections read this fold; the snapshot is refused without it.
+    execution_summary: {
+      calls: records,
+      latency_ms: { p50: 0, p95: 0, mean: 0, max: 0 },
+      statuses: {},
+      functions: [],
+      surfaces: [],
+      days: [],
+    },
     executions: [],
     tools: [],
     index_runs: [],
@@ -229,6 +238,38 @@ describe('telemetry poll recovery', () => {
     await timers.advance(1);
     assert.equal(calls.length, 2);
     custom.stop();
+  });
+});
+
+describe('telemetry refresh deadline', () => {
+  it('publishes the instant the next request is scheduled for', async () => {
+    const { poll, timers, calls, changes, setClock } = harness();
+    poll.start();
+    assert.equal(changes.at(-1).status, 'loading');
+    assert.equal(changes.at(-1).nextRefreshAt, null, 'nothing is scheduled while the first request runs');
+
+    calls[0].resolve(snapshot());
+    await flush();
+    assert.equal(changes.at(-1).status, 'ready');
+    assert.equal(changes.at(-1).nextRefreshAt, 1_000 + POLL_INTERVAL_MS);
+
+    setClock(4_000);
+    await timers.advance(POLL_INTERVAL_MS);
+    calls[1].resolve(snapshot());
+    await flush();
+    assert.equal(changes.at(-1).nextRefreshAt, 4_000 + POLL_INTERVAL_MS);
+  });
+
+  it('publishes a deadline on a failure too, because the poll keeps running', async () => {
+    const { poll, timers, calls, changes, setClock } = harness();
+    poll.start();
+    setClock(9_000);
+    calls[0].reject(new Error('network down'));
+    await flush();
+
+    assert.equal(changes.at(-1).status, 'error');
+    assert.equal(changes.at(-1).nextRefreshAt, 9_000 + POLL_INTERVAL_MS);
+    assert.equal(timers.pending, 1);
   });
 });
 

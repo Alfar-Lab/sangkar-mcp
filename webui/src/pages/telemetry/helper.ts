@@ -38,6 +38,150 @@ export const counts = map => {
 
 export const clock = time => (time ? new Date(time).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 
+// The comparison window doubles the selected one, so the previous period is the difference the page
+// computes from a single extra request. A window without a comparison has no previous period.
+const COMPARISON_WINDOWS = { '1d': '2d', '7d': '14d', '30d': '60d' };
+
+export function comparisonWindow(windowId) {
+  return COMPARISON_WINDOWS[windowId] ?? null;
+}
+
+// The server floors `now - N days` to UTC midnight, so its window spans N + 1 UTC dates. Returning only
+// N would drop the first day and make per-day bars sum to less than the Execution Events total.
+export function calendarDays(days, now) {
+  const start = Date.parse(`${windowStartDate(days, now)}T00:00:00Z`);
+  const today = Date.parse(`${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`);
+  const dates = [];
+  for (let at = start; at <= today; at += 86_400_000) {
+    dates.push(new Date(at).toISOString().slice(0, 10));
+  }
+  return dates;
+}
+
+const countOf = value => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+const statusMap = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
+export function activeDays(summary, days, now) {
+  const listed = new Map();
+  for (const day of Array.isArray(summary?.days) ? summary.days : []) {
+    if (day && typeof day.date === 'string') listed.set(day.date, day);
+  }
+  // The report's own order is not trusted; the calendar decides which dates appear and in what order.
+  return calendarDays(days, now).map(date => {
+    const day = listed.get(date);
+    return { date, calls: countOf(day?.calls), statuses: statusMap(day?.statuses) };
+  });
+}
+
+export function deltaPercent(current, previous) {
+  if (typeof current !== 'number' || !Number.isFinite(current)) return null;
+  if (typeof previous !== 'number' || !Number.isFinite(previous) || previous <= 0) return null;
+  return ((current - previous) / previous) * 100;
+}
+
+export function relativeTo(timestamp, now) {
+  const at = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
+  if (!Number.isFinite(at)) return '—';
+  const seconds = Math.floor((now - at) / 1000);
+  if (seconds < 5) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+// Same rule the recorder applies when it names a surface: the segment before the first dot.
+export function surfaceOf(fn) {
+  if (typeof fn !== 'string') return 'other';
+  const prefix = fn.slice(0, fn.indexOf('.'));
+  return fn.includes('.') && prefix ? prefix : 'other';
+}
+
+// Only 'error' is a failure. A busy or bootstrapping call is a real answer, not a broken one.
+export function statusClass(status) {
+  if (status === 'ok') return 'ok';
+  if (status === 'not_found') return 'not_found';
+  if (status === 'error') return 'error';
+  return 'other';
+}
+
+export function successRate(statuses) {
+  const entries = Object.values(statusMap(statuses)).filter(value => typeof value === 'number' && Number.isFinite(value));
+  const total = entries.reduce((sum, value) => sum + value, 0);
+  if (total <= 0) return null;
+  return countOf(statusMap(statuses).ok) / total;
+}
+
+export function functionRows(summary) {
+  const functions = Array.isArray(summary?.functions) ? summary.functions : [];
+  return functions.map(entry => {
+    const name = typeof entry?.function === 'string' ? entry.function : '';
+    const statuses = statusMap(entry?.statuses);
+    const duration = statusMap(entry?.duration_ms);
+    return {
+      function: name,
+      surface: typeof entry?.surface === 'string' && entry.surface ? entry.surface : surfaceOf(name),
+      calls: countOf(entry?.calls),
+      ok: countOf(statuses.ok),
+      notFound: countOf(statuses.not_found),
+      error: countOf(statuses.error),
+      p50: countOf(duration.p50),
+      p95: countOf(duration.p95),
+      max: countOf(duration.max),
+    };
+  });
+}
+
+const NUMERIC_SORT_KEYS = new Set(['calls', 'ok', 'notFound', 'error', 'p50', 'p95', 'max']);
+
+// Ties fall back to the function name ascending, so the order is total and the table never reshuffles.
+export function sortFunctionRows(rows, key, direction) {
+  const sign = direction === 'desc' ? -1 : 1;
+  const byFunction = (a, b) => String(a?.function ?? '').localeCompare(String(b?.function ?? ''));
+  return [...(Array.isArray(rows) ? rows : [])].sort((a, b) => {
+    const order = NUMERIC_SORT_KEYS.has(key) ? countOf(a?.[key]) - countOf(b?.[key]) : byFunction(a, b);
+    return order === 0 ? byFunction(a, b) : order * sign;
+  });
+}
+
+export function eventCounts(executions) {
+  const rows = Array.isArray(executions) ? executions : [];
+  const total = { all: rows.length, problems: 0, mcp: 0, webui: 0, cli: 0 };
+  for (const row of rows) {
+    // Wider than statusClass's 'error': every non-ok answer is worth the problems chip.
+    if (row?.status !== 'ok') total.problems += 1;
+    const surface = surfaceOf(row?.function);
+    if (surface === 'mcp' || surface === 'webui' || surface === 'cli') total[surface] += 1;
+  }
+  return total;
+}
+
+const argNames = args => {
+  if (Array.isArray(args)) return args.map(String);
+  if (args && typeof args === 'object') return Object.keys(args);
+  return [];
+};
+
+const matchesFilter = (row, filter) => {
+  if (filter === 'problems') return row?.status !== 'ok';
+  if (filter === 'mcp' || filter === 'webui' || filter === 'cli') return surfaceOf(row?.function) === filter;
+  return true;
+};
+
+export function filterExecutions(executions, filter, needle) {
+  const rows = Array.isArray(executions) ? executions : [];
+  const query = typeof needle === 'string' ? needle.trim().toLowerCase() : '';
+  return rows.filter(row => {
+    if (!matchesFilter(row, filter)) return false;
+    if (!query) return true;
+    if (typeof row?.function === 'string' && row.function.toLowerCase().includes(query)) return true;
+    return argNames(row?.args).some(name => name.toLowerCase().includes(query));
+  });
+}
+
 export function statusMessage(state, windowId) {
   const retry = 'Retrying every 5 seconds.';
   if (state.status === 'loading' || state.status === 'idle') return 'Loading telemetry…';
@@ -48,13 +192,21 @@ export function statusMessage(state, windowId) {
   return `Could not load ${windowId} telemetry: ${state.error}. ${retry}`;
 }
 
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 function isSnapshot(value) {
   const report = value?.report;
+  const summary = report?.execution_summary;
   return typeof value?.recording_enabled === 'boolean'
-    && Boolean(report?.totals) && typeof report.totals === 'object'
+    && isObject(report?.totals)
     && Array.isArray(report.executions)
     && Array.isArray(report.tools)
-    && Array.isArray(report.index_runs);
+    && Array.isArray(report.index_runs)
+    && isObject(summary)
+    && Number.isInteger(summary.calls)
+    && Array.isArray(summary.functions)
+    && Array.isArray(summary.surfaces)
+    && Array.isArray(summary.days);
 }
 
 export function createTelemetryPoll({
@@ -65,7 +217,7 @@ export function createTelemetryPoll({
   clearTimer = handle => clearTimeout(handle),
   intervalMs = POLL_INTERVAL_MS,
 }) {
-  let state = { status: 'idle', snapshot: null, snapshotAt: null, error: null, failedAt: null };
+  let state = { status: 'idle', snapshot: null, snapshotAt: null, error: null, failedAt: null, nextRefreshAt: null };
   let active = false;
   // Bumped by stop(), so a result from a stopped run is dropped even if its fetch ignores the abort.
   let epoch = 0;
@@ -105,6 +257,8 @@ export function createTelemetryPoll({
     }
     if (run !== epoch) return;
     schedule(run);
+    // The timer this just set fires at now() + intervalMs; the page counts down to that instant.
+    next.nextRefreshAt = now() + intervalMs;
     emit(next);
   }
 
@@ -113,7 +267,7 @@ export function createTelemetryPoll({
       if (active) return;
       active = true;
       const run = ++epoch;
-      emit({ status: 'loading', snapshot: null, snapshotAt: null, error: null, failedAt: null });
+      emit({ status: 'loading', snapshot: null, snapshotAt: null, error: null, failedAt: null, nextRefreshAt: null });
       tick(run);
     },
     stop() {

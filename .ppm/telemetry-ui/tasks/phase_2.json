@@ -1,0 +1,93 @@
+{
+  "phase": "phase_2",
+  "title": "Browser evidence and docs",
+  "tasks": [
+    {
+      "agent": "implement",
+      "files": [
+        "webui/e2e/dashboard.spec.js"
+      ],
+      "id": "TASK-012",
+      "size": "S",
+      "title": "Playwright coverage for the redesigned telemetry page",
+      "details": {
+        "contract": "In webui/e2e/dashboard.spec.js, test 'live append: a telemetry record written to the project appears without reload' currently waits for heading 'Execution events' (:84) — replace that locator with one scoped to the events region: `const events = page.getByRole('region', { name: 'Execution Events' });` then `await expect(events.getByRole('heading', { name: 'Execution Events', exact: true })).toBeVisible();`. Do not use an unscoped `getByRole('heading', ...)`: the KPI card label and the section heading can both match and Playwright strict mode fails on two elements. Keep the rest of the test intact: the appended record's function name must appear as a cell INSIDE that region, no navigation may occur, and observe()/assertClean must still pass (no request outside /webui/api).\nIn test 'escape: hostile telemetry text renders as literal text, creates no element, runs no script' (:886) scope the cell lookup the same way (`events.getByRole('cell', { name: HOSTILE, exact: true })`) because the breakdown table renders the same function name in its own Function cell; keep every img/script/storage assertion unchanged and do not weaken them.\nAdd one new test whose TITLE CONTAINS the word 'telemetry' (so a `--grep telemetry` selection includes it) that opens `#telemetry` with the fixture project and asserts the redesigned page: the KPI labels 'Execution Events', 'Success Rate', 'Median Latency (p50)', 'Active Days' are visible; a region named 'Surface Distribution' is visible; a region named 'Execution Breakdown' is visible with at least one row; the detail panel's summary mentions 'Tools' and its content is hidden until the summary is clicked, then visible; the chips 'All' and 'Errors & Not Found' are visible. Assert a chip click narrows the rows to the rows it counts, and compare only `/webui/api/projects/<id>/telemetry?since=` URLs before and after the click (the 5 s poll and the load-time comparison request both hit that endpoint, so an unfiltered request-count comparison is flaky) — after clicking a chip no NEW request with a `since=` query may appear.\nThe fixture writes records with function 'search' and status 'ok' (webui/e2e/fixtures.js appendTelemetry), so the new test must not assume a dotted function name, a not_found row, or a non-zero delta: '—' is an acceptable delta chip value and the breakdown must show 'search'.\nDo not start a second daemon or browser context; reuse the existing daemon/page fixtures and the observe() helper. Do not change playwright.config.js.",
+        "goal": "The Playwright suite proves the redesigned page: the sections render, the filters narrow, the inspector opens, and the hostile-text and live-append tests still pass against markup that now repeats labels and function names.",
+        "steps": [
+          "Update the live-append heading assertion to a region-scoped locator.",
+          "Scope the escape test's cell lookup to the events region.",
+          "Write the new redesign test with a 'telemetry' title, using the existing fixtures and observe().",
+          "Gate the run behind the heavy-job check, build the bundle and the debug binary, then run only the telemetry tests first with --workers=1.",
+          "Run the full dashboard spec afterwards and report the counts."
+        ],
+        "verify": "Run `vmstat 1 2 && free -m` first and defer if CPU load >= 85%, wa >= 25%, swap active, or available RAM < 1.5 GB. Then sequentially: npm --prefix webui run build; nice -n 10 ionice -c2 -n7 cargo build --manifest-path rust/Cargo.toml -p sangkar-cli --features webui-assets -j 1; npm --prefix webui run test:e2e -- --workers=1 -g telemetry (this must report at least THREE tests: the live-append one, the escape one and the new one); then npm --prefix webui run test:e2e -- --workers=1 once in full. Done when all three telemetry tests and the full dashboard spec pass with zero failures and the counts are recorded. If a timeout suspects load rather than a defect, report it instead of raising Playwright's timeout."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T05:00:00Z",
+          "detail": "Only webui/e2e/dashboard.spec.js edited: live-append + escape locators scoped to region 'Execution Events'; new test (:98) checks 4 KPI h3s, Surface Distribution/Breakdown regions, breakdown 'search' row, details hidden->visible, chip click narrows and adds no since= request. npm build ok, cargo webui-assets ok, grep telemetry 3 passed, full suite 53 passed 0 failed."
+        }
+      ],
+      "updated_at": "2026-12-09T05:00:33Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "docs/my-product/WEBUI.md"
+      ],
+      "id": "TASK-013",
+      "size": "S",
+      "title": "Document the redesigned telemetry page in WEBUI.md",
+      "details": {
+        "contract": "Rewrite the 'Telemetry page.' bullet in docs/my-product/WEBUI.md (around line 258) so it describes the shipped page and nothing else: the wide container (its own max width instead of the shared 6xl frame), the header (project initial, title, live badge while the poll is ready or stale, the three window presets with their since dates, the updated clock and the derived 'Refreshes in Ns' from the poll's nextRefreshAt), the four KPI cards and what each counts (execution events for the whole window, success rate over execution statuses, p50/p95/max of execution durations, active days from per-UTC-day execution counts), the surface distribution split by the prefix before the first '.' of the recorded function name with 'other' for a name without one, the execution breakdown table sorted client-side, the collapsible tools / relations & coverage / index history panel (which describes call records, not executions), and the execution-events table with its chips, search and row inspector.\nRecord the two facts a reader would otherwise misread: the card totals describe the whole window while the events table shows the server-capped latest 200 rows, and the window-over-window delta comes from one extra request for the doubled window made once per window selection, not on every poll.\nKeep the existing paragraph's still-true statements (POLL_INTERVAL_MS 5000, one request in flight, next scheduled after the previous settles, the three UTC calendar windows starting at midnight, the retry copy, that the page only reads JSONL and never changes recording consent).\nDo not touch any other section of WEBUI.md, and do not document behaviour the code does not have — check every claim against webui/src/pages/telemetry/*.jsx and helper.ts before writing it.",
+        "goal": "WEBUI.md describes the redesigned Telemetry page accurately, including the two totals that differ and where the delta comes from.",
+        "steps": [
+          "Read the shipped page files and list the facts that must appear.",
+          "Rewrite only the 'Telemetry page.' bullet.",
+          "Cross-check each sentence against the code and drop anything unverifiable."
+        ],
+        "verify": "grep -n 'Telemetry page' docs/my-product/WEBUI.md shows the rewritten bullet; every component, helper and endpoint name it mentions exists (grep each in webui/src/pages/telemetry/); no other section of the file changed (git diff --stat docs/my-product/WEBUI.md reports this file only, and the diff touches that bullet). Done when a reader who has never seen the code can tell what each section shows and where the delta comes from."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:57:26Z",
+          "detail": "Rewrote the 'Telemetry page.' bullet in WEBUI.md only: wide container, header (initial, Live badge, presets with since dates, updated clock, Refreshes in Ns), four KPI cards, surface split by first-dot prefix, client-sorted breakdown, collapsed call-record panel, events table with chips/search/inspector, the 200-row DETAIL_LIMIT cap and the once-per-selection doubled-window delta request."
+        }
+      ],
+      "updated_at": "2026-12-09T05:00:33Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-014",
+      "pre_request": [
+        "TASK-012",
+        "TASK-013"
+      ],
+      "size": "S",
+      "title": "Final gate: fmt, clippy, tests, build",
+      "details": {
+        "contract": "Read-only final gate. Do not edit source, tests, docs or plan files. Report each command's exact result, including anything skipped and why.\nRerun policy, stated explicitly so it is not self-contradictory: TASK-012 and TASK-013 are the only tasks that ran after TASK-011, and neither touches Rust or webui/src. Therefore the Rust gates and the webui unit suite were last proven at TASK-003/TASK-011 on unchanged files — run them ONCE here as the plan's single consolidated record rather than treating that as a duplicate rerun, and do not run them again afterwards. The e2e evidence comes from TASK-012's full-suite run; do not rerun Playwright. npm --prefix webui run build must be rerun because TASK-012 rebuilt dist as part of its own sequence and the final state of the bundle is what ships.",
+        "goal": "The whole plan's verification set passes once, in order, with the counts recorded, after the e2e and doc tasks landed.",
+        "steps": [
+          "Check machine load, then run the Rust gates.",
+          "Run the webui unit suite and the webui build.",
+          "Run the boundary gate and the Rust tests that the plan's files touch.",
+          "Compare the final git diff --stat against the plan's file ownership and list any file changed outside it."
+        ],
+        "verify": "Run `vmstat 1 2 && free -m` first; defer everything if CPU load >= 85%, wa >= 25%, swap active, or available RAM < 1.5 GB. Then sequentially with nice/ionice and -j 1: cargo fmt --manifest-path rust/Cargo.toml --all --check; cargo clippy --manifest-path rust/Cargo.toml -p sangkar-telemetry -p sangkar-cli --all-targets -- -D warnings; cargo test --manifest-path rust/Cargo.toml -p sangkar-telemetry; cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib; cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --test webui_api; cargo test --manifest-path rust/Cargo.toml -p sangkar-boundary; npm --prefix webui test; npm --prefix webui run build. Done when every command exits 0 and the report lists each command with its pass/fail counts, cites TASK-012's e2e counts instead of rerunning Playwright, and names the files changed outside the plan's ownership (expected: none)."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T05:01:35Z",
+          "detail": "Final gate by orchestrator, all exit 0: fmt --check; clippy -p telemetry -p cli --all-targets -D warnings; test -p sangkar-telemetry 54 pass (report 21); -p sangkar-cli --lib 80; --test webui_api 9; -p sangkar-boundary 8; webui unit 153 pass/0 fail; webui build 143.20 kB. e2e (TASK-012, 3 telemetry tests re-observed here): full spec 53 pass/0 fail. 12 modified + 6 new files, all in plan ownership."
+        }
+      ],
+      "updated_at": "2026-12-09T05:01:37Z"
+    }
+  ],
+  "updated_at": "2026-12-09T05:01:37Z"
+}

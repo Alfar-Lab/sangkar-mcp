@@ -81,14 +81,72 @@ test('live append: a telemetry record written to the project appears without rel
   await page.goto(`${daemon.origin}/`);
   await page.getByRole('link', { name: 'Telemetry', exact: true }).click();
   await page.locator('#project-select').selectOption(daemon.repos.a.id);
-  await expect(page.getByRole('heading', { name: 'Execution events', exact: true })).toBeVisible();
+  // Scoped to the region: the KPI card carries an 'Execution Events' label of its own, and strict mode
+  // refuses an unscoped heading locator that matches both.
+  const events = page.getByRole('region', { name: 'Execution Events' });
+  await expect(events.getByRole('heading', { name: 'Execution Events', exact: true })).toBeVisible();
   const navigationsBefore = seen.navigations;
 
   await daemon.appendTelemetry('a', { function: 'live-append-probe' });
 
   // Telemetry polls every 5s; allow two poll intervals.
-  await expect(page.getByRole('cell', { name: 'live-append-probe', exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(events.getByRole('cell', { name: 'live-append-probe', exact: true })).toBeVisible({ timeout: 15_000 });
   expect(seen.navigations, 'page navigated (reloaded) during live append').toBe(navigationsBefore);
+  await assertClean(seen);
+});
+
+test('telemetry: sections render, the chips narrow the events, and the detail panel opens', async ({ page, daemon }) => {
+  const seen = observe(page);
+  const { a } = daemon.repos;
+  // Appended before the page loads, so the first snapshot already carries the record: the fixture writes
+  // function 'search' with status 'ok', so no dotted name, no not_found row, and an '—' delta is fine.
+  await daemon.appendTelemetry('a', { duration_ms: 5 });
+  await page.goto(`${daemon.origin}/#telemetry`);
+  await page.locator('#project-select').selectOption(a.id);
+
+  // The KPI labels are h3 inside the cards and the section headings are h2, so the level keeps the two
+  // 'Execution Events' apart without an unscoped strict-mode collision.
+  const kpi = label => page.getByRole('heading', { name: label, exact: true, level: 3 });
+  for (const label of ['Execution Events', 'Success Rate', 'Median Latency (p50)', 'Active Days']) {
+    await expect(kpi(label), `KPI card ${label}`).toBeVisible();
+  }
+
+  await expect(page.getByRole('region', { name: 'Surface Distribution' })).toBeVisible();
+
+  const breakdown = page.getByRole('region', { name: 'Execution Breakdown' });
+  await expect(breakdown).toBeVisible();
+  await expect(breakdown.getByRole('cell', { name: 'search', exact: true })).toBeVisible();
+  expect(await breakdown.getByRole('row').count(), 'breakdown rows, header included').toBeGreaterThan(1);
+
+  // The disclosure is shut on first paint, and its content only enters the accessibility tree once open.
+  const detail = page.getByRole('heading', { name: 'Tools · Per-tool latency', exact: true });
+  const summary = page.locator('summary').filter({ hasText: 'Tools' });
+  await expect(summary).toBeVisible();
+  await expect(detail).toBeHidden();
+  await summary.click();
+  await expect(detail).toBeVisible();
+
+  const events = page.getByRole('region', { name: 'Execution Events' });
+  await expect(events).toBeVisible();
+  // One expandable button per execution row: the empty-filter row has none, so the count is the row count.
+  const rows = events.locator('tbody tr button[aria-expanded]');
+  const all = events.getByRole('button', { name: /^All \(/ });
+  const problems = events.getByRole('button', { name: /^Errors & Not Found \(/ });
+  await expect(all).toBeVisible();
+  await expect(problems).toBeVisible();
+  const chipCount = async chip => Number((await chip.textContent()).match(/\(([\d,]+)\)/)[1].replaceAll(',', ''));
+  await expect(rows).toHaveCount(await chipCount(all));
+
+  // Filtering is client-side. Only the 5s poll and the load-time comparison ask for `since=`, so the
+  // comparison is limited to those URLs and taken immediately around the click.
+  const narrowed = await chipCount(problems);
+  const sinceRequests = () => seen.requests.filter(url => url.includes(`/webui/api/projects/${a.id}/telemetry?since=`));
+  const before = sinceRequests();
+  await problems.click();
+  expect(sinceRequests(), 'a chip click refetched telemetry').toEqual(before);
+  await expect(problems).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows).toHaveCount(narrowed);
+  if (narrowed === 0) await expect(events.getByText('No execution events match this filter.')).toBeVisible();
   await assertClean(seen);
 });
 
@@ -889,8 +947,11 @@ test('escape: hostile telemetry text renders as literal text, creates no element
   await page.goto(`${daemon.origin}/#telemetry`);
   await page.locator('#project-select').selectOption(daemon.repos.a.id);
 
-  // The literal characters are visible as text in the Function cell.
-  const cell = page.getByRole('cell', { name: HOSTILE, exact: true });
+  // The literal characters are visible as text in the events table's Function cell; the breakdown table
+  // renders the same function name in a Function cell of its own, so the lookup stays inside the region.
+  const events = page.getByRole('region', { name: 'Execution Events' });
+  await expect(events.getByRole('heading', { name: 'Execution Events', exact: true })).toBeVisible();
+  const cell = events.getByRole('cell', { name: HOSTILE, exact: true });
   await expect(cell).toBeVisible({ timeout: 15_000 });
 
   // No element or attribute was created from the payload.

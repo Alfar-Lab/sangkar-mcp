@@ -26,12 +26,30 @@ raw error text, queries, paths, or argument values. `duration_ms` is elapsed wal
 with a monotonic clock.
 
 The dashboard Telemetry page (`GET /webui/api/projects/:id/telemetry`, see [WEBUI.md](WEBUI.md)) shows an **Execution summary** above its detail panels. The retired `sangkar telemetry` HTML report and `--serve` page did the same.
-It groups execution records in the selected window by tool and lists call counts, outcome counts,
-and median / maximum duration in milliseconds. `other` counts statuses such as `bootstrapping`
-and `ambiguous`, without treating them as errors. Tools are sorted by call count, most first,
-then by name. The **Executions** panel displays the original fields. Older execution rows
-with `exit_code: null` or missing `error_code` and `exit_message` still read and display missing values
-as a dash. Execution rows count toward total records, not legacy calls, index runs, or sessions.
+It is the report's `execution_summary` field, folded in the same pass that fills the `executions`
+array, and it carries four parts:
+
+- **Per function** (`functions`): each distinct `function` with its `calls`, its outcome counts
+  (`statuses`) and its latency — `p50`, `p95`, `mean` and `max` duration in milliseconds,
+  nearest-rank so no percentile is interpolated. Functions are ordered by call count, most first,
+  then by name.
+- **Per surface** (`surfaces`): the `calls` a surface carried and its `share` of the window. A surface
+  is the prefix of `function` before the first `.`; a name without a dot, or one that starts with
+  it, is the surface `other`. Surfaces are ordered by call count, most first, then by name.
+- **Per UTC day** (`days`): the `calls` of each date and that date's outcome counts (`statuses`),
+  ordered ascending by date. The date is the first ten bytes of a record's `timestamp`, so it is the
+  UTC day the record was written on.
+- **The window's own numbers**: `calls`, a `latency_ms` over every execution record, and a `statuses`
+  tally across every function.
+
+These aggregates cover the whole window, while the `executions` array beside them is capped at the
+latest rows: a row that falls out of the detail list is still counted in every part above. `other`
+counts statuses such as `bootstrapping` and `ambiguous`, without treating them as errors. The
+**Executions** panel displays the original fields. Its *Errors & Not Found* grouping is every status
+other than `ok`, and inside that grouping `busy`, `nothing_to_do`, `bootstrapping` and `ambiguous`
+stay classed `other` rather than `error`. Older execution rows with `exit_code: null` or missing
+`error_code` and `exit_message` still read and display missing values as a dash. Execution rows count
+toward total records, not legacy calls, index runs, or sessions.
 The retired HTML report omitted legacy metric panels when their source record kind was missing. In particular,
 truncation, total relations, and coverage are shown only for legacy call records; an execution-only
 window shows no metrics for them. The dashboard's `since` query (default `7d`) applies the same window. The `sangkar telemetry` command is removed; see §6 (historical).

@@ -162,6 +162,58 @@ pub struct DurationStats {
     pub max: f64,
 }
 
+/// One operation, folded over the whole window: its calls, their outcomes and their latency.
+/// `functions` in [`ExecutionSummary`] is ordered by calls descending, then by name ascending.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FunctionStats {
+    /// The recorded `function`, `mcp.search` for one of the two surfaces.
+    pub function: String,
+    /// The name before the first `.`, or `other` for a name without one — see [`surface_of`].
+    pub surface: String,
+    pub calls: u64,
+    /// Status counts, ordered by key.
+    pub statuses: BTreeMap<String, u64>,
+    pub duration_ms: DurationStats,
+}
+
+/// How much of the window's execution work one surface carried. `surfaces` is ordered by calls
+/// descending, then by surface ascending, and each `share` is that calls count over the window's.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SurfaceShare {
+    pub surface: String,
+    pub calls: u64,
+    pub share: f64,
+}
+
+/// One UTC day of execution records. `days` is ordered ascending by `date`, the sort key and the
+/// label at once.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ExecutionDay {
+    /// The first ten bytes of the record's `timestamp`, which is its UTC date.
+    pub date: String,
+    pub calls: u64,
+    /// Status counts, ordered by key.
+    pub statuses: BTreeMap<String, u64>,
+}
+
+/// The execution half of the page, folded over the whole window rather than over the capped
+/// `executions` array beside it (`TELEMETRY.md`): a row beyond that cap drops out of the detail
+/// list and stays in every number here.
+///
+/// Three orders are part of the contract: `functions` and `surfaces` by calls descending then name
+/// ascending, and `days` chronologically. Two folds over the same records serialise to the same
+/// bytes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ExecutionSummary {
+    pub calls: u64,
+    pub latency_ms: DurationStats,
+    /// Status counts across every function, ordered by key.
+    pub statuses: BTreeMap<String, u64>,
+    pub functions: Vec<FunctionStats>,
+    pub surfaces: Vec<SurfaceShare>,
+    pub days: Vec<ExecutionDay>,
+}
+
 /// One row of the per-tool table. `tools` is ordered by tool name.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolStats {
@@ -266,6 +318,9 @@ pub struct Window {
 pub struct ReportData {
     pub totals: Totals,
     pub executions: Vec<ExecutionRecord>,
+    /// The whole window folded, so it outlives the `executions` cap; its own orders are functions
+    /// and surfaces by calls then name, and its days chronologically.
+    pub execution_summary: ExecutionSummary,
     pub tools: Vec<ToolStats>,
     pub status_mix: BTreeMap<String, u64>,
     pub error_mix: BTreeMap<String, u64>,
@@ -794,6 +849,85 @@ pub fn aggregate_with_executions(
         })
         .collect();
 
+    // The execution fold. One pass over the slice the reader already handed in: the per-function
+    // rows, the surface split and the per-day tallies all come out of the same walk, so the four
+    // parts of `execution_summary` cannot disagree with each other.
+    let execution_calls = executions.len() as u64;
+    let mut execution_durations: Vec<f64> = Vec::with_capacity(executions.len());
+    let mut execution_statuses: Tally = BTreeMap::new();
+    let mut functions_by_name: BTreeMap<&str, FunctionAccumulator> = BTreeMap::new();
+    let mut surface_calls: Tally = BTreeMap::new();
+    let mut execution_days: BTreeMap<&str, ExecutionDayAccumulator> = BTreeMap::new();
+    for execution in executions {
+        let duration = execution.duration_ms as f64;
+        execution_durations.push(duration);
+        bump(&mut execution_statuses, &execution.status);
+        let function = functions_by_name
+            .entry(execution.function.as_str())
+            .or_default();
+        function.durations.push(duration);
+        bump(&mut function.statuses, &execution.status);
+        bump(&mut surface_calls, surface_of(&execution.function));
+        let day = execution_days
+            .entry(day_of(&execution.timestamp))
+            .or_default();
+        day.calls += 1;
+        bump(&mut day.statuses, &execution.status);
+    }
+    execution_durations.sort_by(f64::total_cmp);
+
+    let mut functions: Vec<FunctionStats> = functions_by_name
+        .into_iter()
+        .map(|(function, accumulator)| FunctionStats {
+            function: function.to_owned(),
+            surface: surface_of(function).to_owned(),
+            calls: accumulator.durations.len() as u64,
+            statuses: accumulator.statuses,
+            duration_ms: duration_stats_of(accumulator.durations),
+        })
+        .collect();
+    functions.sort_by(|left, right| {
+        right
+            .calls
+            .cmp(&left.calls)
+            .then_with(|| left.function.cmp(&right.function))
+    });
+
+    let mut surfaces: Vec<SurfaceShare> = surface_calls
+        .into_iter()
+        .map(|(surface, calls)| SurfaceShare {
+            surface,
+            calls,
+            // `share_or_zero` applies `round4` itself; rounding again here would only move a value
+            // the page already prints.
+            share: share_or_zero(calls, execution_calls),
+        })
+        .collect();
+    surfaces.sort_by(|left, right| {
+        right
+            .calls
+            .cmp(&left.calls)
+            .then_with(|| left.surface.cmp(&right.surface))
+    });
+
+    let days: Vec<ExecutionDay> = execution_days
+        .into_iter()
+        .map(|(date, accumulator)| ExecutionDay {
+            date: date.to_owned(),
+            calls: accumulator.calls,
+            statuses: accumulator.statuses,
+        })
+        .collect();
+
+    let execution_summary = ExecutionSummary {
+        calls: execution_calls,
+        latency_ms: duration_stats_of(execution_durations),
+        statuses: execution_statuses,
+        functions,
+        surfaces,
+        days,
+    };
+
     ReportData {
         totals: Totals {
             records: (records.len() + executions.len()) as u64,
@@ -806,6 +940,7 @@ pub fn aggregate_with_executions(
             days: record_days.len() as u64,
         },
         executions: executions.to_vec(),
+        execution_summary,
         tools,
         status_mix,
         error_mix,
@@ -863,6 +998,20 @@ struct TrendAccumulator {
     runs: u64,
 }
 
+/// One function's execution slice, accumulated before its latency is read: the durations are kept
+/// so the percentiles can rank them, and the status tally is kept so a count survives the sort.
+#[derive(Debug, Default)]
+struct FunctionAccumulator {
+    durations: Vec<f64>,
+    statuses: Tally,
+}
+
+#[derive(Debug, Default)]
+struct ExecutionDayAccumulator {
+    calls: u64,
+    statuses: Tally,
+}
+
 fn tool_stats_of(tool: String, mut accumulator: ToolAccumulator) -> ToolStats {
     let mut durations = std::mem::take(&mut accumulator.durations);
     durations.sort_by(f64::total_cmp);
@@ -918,6 +1067,27 @@ fn index_run_row_of(run: &ReadIndexRun) -> IndexRunRow {
         unresolved_ratio: run.unresolved_ratio,
         db_size_bytes: run.db_size_bytes,
         generation_advanced: run.generation_advanced,
+    }
+}
+
+/// The four latency numbers of a duration list, sorted once here. The same arithmetic the tool
+/// table uses, so a p95 printed under a function is the one that would be printed under a tool.
+fn duration_stats_of(mut durations: Vec<f64>) -> DurationStats {
+    durations.sort_by(f64::total_cmp);
+    DurationStats {
+        p50: percentile(&durations, 0.5),
+        p95: percentile(&durations, 0.95),
+        mean: round4(mean_of(&durations)),
+        max: max_of(&durations),
+    }
+}
+
+/// The name before the first `.`, and `other` when there is no non-empty prefix: `search` is not a
+/// surface, and neither is a name that starts with the dot.
+fn surface_of(function: &str) -> &str {
+    match function.split_once('.') {
+        Some((prefix, _)) if !prefix.is_empty() => prefix,
+        _ => "other",
     }
 }
 

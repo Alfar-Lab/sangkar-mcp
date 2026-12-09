@@ -1,0 +1,20 @@
+{
+  "title": "Telemetry page redesign: execution summary, breakdown, events",
+  "created-at": "09-12-2026 04:08",
+  "updated-at": "09-12-2026 05:01",
+  "base-commit": "eb544dc41aa6258f80ef9a58e8c6acb7ae90af68",
+  "files": {
+    "plan.objective.md": "plan.objective.md",
+    "plan.constraint_invariant.md": "plan.constraint_invariant.md",
+    "plan.approach.md": "plan.approach.md",
+    "plan.risk.md": "plan.risk.md",
+    "phase_0.json": "tasks/phase_0.json",
+    "phase_1.json": "tasks/phase_1.json",
+    "phase_2.json": "tasks/phase_2.json"
+  },
+  "change-log": {
+    "09-12-2026 04:08": "created",
+    "09-12-2026 04:20": "authored objective, constraints, approach, risks; wrote 14 tasks across 3 phases",
+    "09-12-2026 04:26": "after one plan-auditor pass: fixed the doubled-window delta wiring (TASK-010), the N+1 calendar dates (TASK-002/005), region-scoped e2e locators plus --workers=1 (TASK-008/012), the execution_summary fixture in the poll test (TASK-002), and test-map.md ownership (TASK-002); pinned TASK-009's summary count, TASK-004's single status line, share_or_zero rounding, sizes; recorded the Active Days denominator and the assets follow-up"
+  }
+}

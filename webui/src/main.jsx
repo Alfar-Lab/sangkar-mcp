@@ -67,12 +67,14 @@ function Workspace() {
   const project = registry.projects.find(({ id }) => id === registry.selectedId);
   const sangkar = view.id === 'sangkar';
   const workspace = sangkar && project;
+  // Telemetry owns its own wide container, so the shared 6xl frame would only narrow it.
+  const frame = view.id === 'telemetry' ? 'py-6' : 'dashboard-frame py-6';
 
   return (
     <div class={workspace ? 'lg:flex lg:h-dvh lg:flex-col lg:overflow-clip' : undefined}>
       <DashboardHeader views={views} activeView={view.id} registry={registry} project={project}
         onSelect={selectProject} onRefresh={refreshProjects} />
-      <main class={workspace ? 'lg:flex lg:min-h-0 lg:flex-1' : 'dashboard-frame py-6'}>
+      <main class={workspace ? 'lg:flex lg:min-h-0 lg:flex-1' : frame}>
         {!project ? (
           <><h1 class="mb-3 text-xl font-semibold">{view.label}</h1><p class="text-muted">No project selected.</p></>
         ) : sangkar ? (

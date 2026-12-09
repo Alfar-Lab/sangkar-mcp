@@ -1,0 +1,253 @@
+{
+  "phase": "phase_1",
+  "title": "Page sections",
+  "tasks": [
+    {
+      "id": "TASK-004",
+      "title": "Telemetry page shell: wide container, header, window control, refresh clock",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/src/main.jsx",
+        "webui/src/pages/telemetry/telemetry.jsx"
+      ],
+      "details": {
+        "goal": "The Telemetry view owns a wide container and a header that shows the project, the live state, the three window presets with their since dates, the updated clock and a derived refresh countdown, and it feeds the doubled-window total a delta needs.",
+        "contract": "webui/src/main.jsx: the main element stops giving the telemetry view the shared frame — telemetry renders 'py-6' only, every other non-workspace view keeps 'dashboard-frame py-6'; the Sangkar workspace branch is untouched.\nwebui/src/pages/telemetry/telemetry.jsx becomes the page shell and keeps its current responsibilities (window state per project, createTelemetryPoll, key by project.id, abort on unmount, the `poll.key === key` loading guard):\n- Root element: <div class=\"mx-auto w-full max-w-[100rem] px-4 sm:px-6 grid min-w-0 gap-6\">.\n- Header row: a square badge with the first letter of project.name (uppercase), an h1 exactly 'Telemetry', a 'Live' badge, and the subtitle 'Window (UTC calendar days) · Sangkar-MCP Execution &amp; Latency Observability'. The Live badge renders only while the poll status is 'ready' or 'stale' (the page is refreshing); it is absent while loading or in error.\n- Window control: one button per TELEMETRY_WINDOWS entry, aria-pressed on the active one, label on the first line and 'since ' + windowStartDate(days, now) on the second, calling setWindowId. Same three presets, 7d default.\n- Clock side (ready or stale with a snapshot): 'Updated ' + clock(snapshotAt) and 'Refreshes in Ns' derived from state.nextRefreshAt and a 1 s clock (Math.max(0, Math.ceil((nextRefreshAt - now) / 1000))).\n- Status line: exactly one <p role=\"status\">. While loading/idle it reads statusMessage(state, windowId) ('Loading telemetry…'); on error it reads the error wording; for the stale case it reads the stale wording with the failed-at timestamp. For the ready case the header's 'Updated … / Refreshes in Ns' replaces statusMessage's 'Updated …. Refreshes every 5 seconds.' sentence, so the ready-state line is not printed twice — no other wording from statusMessage changes.\n- Comparison fetch: once per (project.id, windowId) selection, request the endpoint with comparisonWindow(windowId) INSTEAD of the selected window (so the response describes the DOUBLED window) and keep only report.totals.execution_records in state under the name `comparisonTotal` — it is the doubled-window count, not the previous window's count; the composition subtracts. A failure or a null window yields null; it never blocks or delays rendering, it is not part of the poll, and it is aborted with the page.\n- Render <Snapshot snapshot={state.snapshot} comparison={comparisonTotal} now={now} /> and keep the existing 'Loading telemetry…' text for the loading/idle case.\nThe 1 s clock must be one interval for the page (cleared on unmount), not one per section. No new dependency, no innerHTML, no state that survives a project or window change.",
+        "steps": [
+          "Move the frame class decision in main.jsx and give telemetry its own container.",
+          "Render the header row, keeping the h1 text 'Telemetry' and the subtitle as plain text.",
+          "Render the window buttons with aria-pressed and the since date from windowStartDate.",
+          "Add the 1 s clock and derive the countdown from state.nextRefreshAt.",
+          "Add the comparison fetch keyed by project.id + windowId with an AbortController, storing the doubled window's execution total as comparisonTotal.",
+          "Wire <Snapshot snapshot comparison now /> and keep exactly one role=status line."
+        ],
+        "verify": "npm --prefix webui run build (vite build writes dist; it must succeed with no unresolved import) and npm --prefix webui test (unchanged suite still passes). Done when the built bundle contains the new header text, the page renders with <Snapshot> receiving the three props, and the DOM contains exactly one element with role=\"status\"."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:48:53Z",
+          "detail": "main.jsx: telemetry view gets 'py-6' only, other views keep 'dashboard-frame py-6', workspace branch untouched. telemetry.jsx: max-w-[100rem] container; badge+h1+Live badge+subtitle; aria-pressed presets with since dates; one page interval driving Updated/Refreshes in Ns; single role=status; keyed comparison fetch keeps the doubled-window total. build ok, 153 tests pass."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "id": "TASK-005",
+      "title": "KPI cards with delta, outcome split, latency and active-day sparkline",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/src/pages/telemetry/components/KpiCards.jsx"
+      ],
+      "details": {
+        "goal": "One component renders the four design cards: execution events with a window-over-window delta, success rate with outcome chips, median latency with p95/max, and active days with a per-day sparkline covering every date of the server's window.",
+        "contract": "Props: { summary, totals, delta, days, now } — summary is report.execution_summary, totals is report.totals, delta is a number or null from deltaPercent, days is the selected window's preset day count, now is the millisecond clock the page passes down.\nGrid: four cards, 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4'; each card is a <section> whose label is a <h3>, the headline value, and a footer line, using only existing theme tokens (border, panel/control, foreground, muted, subtle, accent, warning, danger and their -soft variants). Card labels must be <h3>, never <h2>: the page's h1 is 'Telemetry' and each table section owns its own <h2>, so a card heading named 'Execution Events' cannot collide with the events section's heading at the same level.\nCard 1 'Execution Events': number(totals.execution_records); a chip showing '+X.X%' when delta is a positive number, '−X.X%' when negative, '0.0%' when zero and '—' when null, with title 'vs previous N days'; footer '<parsed> parsed · <n> unparsed lines' where parsed = totals.records - totals.unparsed and the share uses percent().\nCard 2 'Success Rate': percent(successRate(summary.statuses)) as the headline, 'ok / total' with the two raw counts at the card's top right, and one chip per status present in summary.statuses for the three known keys (ok, not_found, error) reading '<count> ok', '<count> not_found', '<count> error'; a missing key renders as 0.\nCard 3 'Median Latency (p50)': number(summary.latency_ms.p50), a 'ms' unit marker, footer 'p95: <n> ms · max: <n> ms'.\nCard 4 'Active Days': the denominator is the NUMBER OF CALENDAR DATES IN THE WINDOW and comes from the same helper the bars use — calendarDays(days, now).length, which is days + 1 (the server window starts on windowStartDate(days, now) and includes today). Render '<active> / <dates> days' where active counts entries of activeDays(summary, days, now) with calls > 0, so the label can read '6 / 8 days' for the 7-day preset. The sparkline draws one column per calendar date (days + 1 columns, not days), each stacking the day's ok/not_found/error segments sized by count over the window's per-day maximum, with the day-of-month number under each bar; the bars' counts therefore add up to the window's execution total.\nAccessibility and safety: every number is visible text, the sparkline container is role=\"img\" with an aria-label listing each day and its call count, no value is rendered through innerHTML, and a null/zero summary renders '—' instead of NaN.",
+        "steps": [
+          "Build the four card shells with the shared label (h3) / value / footer structure.",
+          "Implement card 1 with the delta chip and the parsed footer.",
+          "Implement card 2 with successRate and the three outcome chips.",
+          "Implement card 3 with the p50/p95/max numbers.",
+          "Implement card 4 with activeDays, one bar per calendarDays entry and the day count as denominator.",
+          "Check the empty-window render: zero calls, no NaN, '—' where a ratio has no denominator."
+        ],
+        "verify": "npm --prefix webui run build succeeds and imports nothing helper.ts does not export. Done when the component takes exactly the five declared props, renders all four cards for a zeroed summary without NaN, draws days + 1 bars for the 7-day preset (8 columns), and uses no dependency beyond preact/hooks."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:48:31Z",
+          "detail": "Created KpiCards.jsx: four section/h3 cards. Delta chip null->'—', 0->'0.0%', else +/−X.X%; parsed/unparsed footer via percent(); successRate headline + ok/total + 3 status chips; p50 in ms with p95/max footer; activeDays sparkline. esbuild exit 0, flocked vite build exit 0. Harness render: 8 bars for 7d on a zeroed summary ('0 / 8 days'), 6 / 8 days with data, no NaN."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "id": "TASK-006",
+      "title": "Surface distribution bar and legend",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/src/pages/telemetry/components/SurfaceDistribution.jsx"
+      ],
+      "details": {
+        "goal": "One small component shows how the window's execution events split across client entry points, as a stacked bar plus a one-line legend.",
+        "contract": "Props: { surfaces, total } — surfaces is report.execution_summary.surfaces ([{surface, calls, share}]) and total is the window's execution count.\nRender a panel with the heading 'Surface Distribution', the caption 'Execution share across client entry points' on the same row, a single-row stacked bar whose segments are sized by calls/total, and a legend of dot + surface name + percent(share) + '(calls)'. Colour by index from a fixed three-token order (accent, a lighter accent, muted/foreground), so webui/mcp/cli read as the design does without inventing new theme colours; anything beyond three surfaces uses the muted token.\nZero state: when total is 0 or surfaces is empty render 'No execution events in this window.' instead of an empty bar. Accessibility: the bar container is role=\"img\" with an aria-label naming each surface and its share, and the legend text is the accessible content. No innerHTML.",
+        "steps": [
+          "Render the panel, heading and caption in the page's existing type scale.",
+          "Map surfaces to segments and legend rows with the fixed colour order.",
+          "Add the role=\"img\" aria-label and the zero state."
+        ],
+        "verify": "npm --prefix webui run build succeeds. Done when the component renders the zero state for [] and for total 0, and the aria-label summarises every surface without duplicating visible text verbatim as the only information."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:48:57Z",
+          "detail": "New SurfaceDistribution.jsx: h2 'Surface Distribution' plus caption on one row; stacked bar sized by calls/total with role=img aria-label naming each surface and share; legend dot+name+percent+(calls); fixed accent, accent-solid, muted order with muted fallback; zero state for [] or total 0. esbuild compile clean, token utilities in built CSS."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "id": "TASK-007",
+      "title": "Execution breakdown table with sortable headers",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/src/pages/telemetry/components/BreakdownTable.jsx"
+      ],
+      "details": {
+        "goal": "The per-function execution table of the design: function, calls, ok, not found, error, p50, p95 and max, with every column sortable.",
+        "contract": "Props: { functions } — report.execution_summary.functions. Derive rows with functionRows(functions) and order them with sortFunctionRows(rows, key, direction); default key 'calls', direction 'desc'.\nSection heading 'Execution Breakdown' (an <h2> inside a <section aria-labelledby> so it exposes role=region named 'Execution Breakdown') with the caption 'Aggregated counts, status distribution, and latency percentiles per function (click headers to sort)'.\nColumns in this order: Function, Calls, Ok, Not Found, Error, p50, p95, Max. Each th contains a <button> that sets the sort key (same key toggles asc/desc) and the th carries aria-sort=\"ascending\"|\"descending\" for the active column and \"none\" otherwise; the header row is <thead> with scope=\"col\". Numbers are right-aligned and rendered with number(); ok/not_found/error counts are coloured with accent/warning/danger text tokens; the function name is monospace.\nThe Function cell is plain text and will repeat a name the events table also shows — the e2e suite therefore scopes its cell lookups by region, so keep the section's accessible name exactly 'Execution Breakdown' and do not add ids or roles that would change it.\nEmpty state: a single row spanning all columns reading 'No execution events in this window.' Wrap the table in 'min-w-0 overflow-x-auto' so a narrow viewport scrolls instead of squeezing. Function names come from telemetry and must be rendered as text only.",
+        "steps": [
+          "Render the section with aria-labelledby, heading and caption.",
+          "Render the header row with sort buttons and aria-sort.",
+          "Map functionRows through sortFunctionRows into body rows with the aligned numeric cells.",
+          "Add the empty state and the overflow wrapper.",
+          "Check a payload with one row and with zero rows."
+        ],
+        "verify": "npm --prefix webui run build succeeds. Done when clicking a header reorders the rows (state-local, no fetch), aria-sort follows the active column, the section exposes role=region named 'Execution Breakdown', and the component imports only helper.ts exports plus preact/hooks."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:48:45Z",
+          "detail": "Created BreakdownTable.jsx: section aria-labelledby -> h2 'Execution Breakdown' (role=region), table caption, 8 scope=col th with sort buttons and aria-sort, functionRows({functions}) via sortFunctionRows (calls desc), right-aligned number() cells, accent/warning/danger counts, empty row, overflow-x-auto. esbuild exit 0, vite build exit 0. Harness: Calls desc->asc->desc; p95 moves aria-sort."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "id": "TASK-008",
+      "title": "Execution events table with filters, search and row inspector",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "webui/src/pages/telemetry/components/EventsTable.jsx"
+      ],
+      "details": {
+        "goal": "The execution-events table of the design: filter chips, a search box, relative time, status badges and a per-row payload inspector, all client-side over the rows the payload already carries.",
+        "contract": "Props: { executions, total, now } — executions is report.executions (already capped by the server), total is report.totals.execution_records, now is the page clock in milliseconds.\nSection: <section aria-labelledby> with an <h2> exactly 'Execution Events' and the caption 'Latest execution events, newest first · Click any row to inspect payload', plus a disclosure that the rows are the latest 200 of `total` when total exceeds the row count. The accessible region name must be exactly 'Execution Events' — the e2e suite scopes its heading and cell lookups through this region, because the KPI card label and the breakdown table repeat the same function names.\nOrder rows newest first by timestamp (string compare is chronological, the format is fixed-width) — the snapshot arrives oldest first.\nFilter chips from eventCounts(executions): 'All (<n>)', 'Errors &amp; Not Found (<n>)', 'MCP (<n>)', 'WebUI (<n>)', 'CLI (<n>)' — <n> is the count of loaded rows, not of the window; the active chip is a button with aria-pressed; default 'all'.\nSearch input (type=\"search\") filtering through filterExecutions(executions, filter, needle) on function name or on any args name, case-insensitive; no argument value is matched because args carry names only.\nTable columns: Time (UTC), Function, Status, Exit, Error Code, Duration, Args. The time cell shows the HH:MM:SS of the timestamp with relativeTo(timestamp, now) beneath it; Status renders a badge styled by statusClass (accent for ok, warning for not_found, danger for error, muted for other); Exit, Error Code and Duration use number()/text() with '—' for null; Args joins the names with ', ' or '—'.\nRow inspector: each row's first cell holds a <button aria-expanded> that toggles one extra row (colSpan over all columns) showing args, exit_code, error_code and exit_message as labelled text. Nothing in the inspector is built with innerHTML, and an exit_message from a record is rendered as text.\nEmpty state when the filter matches nothing: one row reading 'No execution events match this filter.'. Wrap the table in a scroll container; no fetch in this component.",
+        "steps": [
+          "Sort the incoming rows newest first into a local derivation.",
+          "Render the section (aria-labelledby), heading, caption, chips from eventCounts and the search input.",
+          "Render the table head and body with the seven columns and the status badge.",
+          "Add the row inspector toggle and the expanded detail row.",
+          "Cover the empty-filter state and the args column fallback."
+        ],
+        "verify": "npm --prefix webui run build succeeds. Done when the default view is all rows newest first, each chip narrows the rows and keeps its own count, a needle with no match shows the empty-filter row, the section exposes role=region named 'Execution Events', and clicking a row toggles exactly one detail row without any network request."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:50:05Z",
+          "detail": "EventsTable.jsx: newest-first rows, aria-pressed chips from eventCounts, search via filterExecutions, UTC time + relativeTo, statusClass badges, aria-expanded row inspector with colSpan detail row, empty-filter row, cap disclosure. esbuild OK, vite build exit 0, chromium harness 49/49 checks (order, chips, search, toggle, no network)."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "id": "TASK-009",
+      "title": "Collapsible tools, relations & coverage, index history panel",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/telemetry/components/DetailPanels.jsx",
+        "webui/src/pages/telemetry/components/Table.jsx"
+      ],
+      "details": {
+        "goal": "The collapsible detail panel below the breakdown: per-tool latency, relations and coverage, and index history, each keeping the numbers the page shows today.",
+        "contract": "Props: { report } — the whole report object (tools, relations, coverage, truncation, sessions, index_runs, totals).\nRender one <details> panel whose <summary> reads 'Tools (<n> calls) · Relations &amp; Coverage (<m>) · Index History (<r> runs)' where n = totals.calls, m = relations.eq + relations.gte (the number of calls that reported a total, either exactly or as a lower bound) and r = totals.index_runs; include a chevron and the hint 'Click to expand' / 'Click to collapse'; collapsed by default, keyboard operable through the native summary.\nInside, three cards side by side at lg and stacked below:\n- 'Tools · Per-tool latency': the existing Tools table (calls, statuses, error codes, p50, p95, mean, max, truncated, eq/gte) with the empty text 'No tool calls recorded in this window.' and a footer 'Sessions: <n> · Install IDs: <n>'.\n- 'Relations &amp; Coverage': exact totals, lower bound, exact ratio, stale calls, truncated calls and the truncation rate as label/value pairs plus the session breakdown line.\n- 'Index History': the existing index-run table with the empty text 'No background or manual index runs executed.' and a footer 'Seen: <n> · Indexed: <n> · Failed: <n>' when runs exist.\nKeep every value read from the same report keys the old page used (tools, relations, coverage, truncation, sessions, index_runs) and keep their existing meanings — these describe call records, not execution events. Table.jsx may be adjusted only for spacing/caption behaviour; its API (caption, headers, rows, empty) must stay compatible with the file's only consumer.",
+        "steps": [
+          "Write the <details>/<summary> shell with the three pinned counts.",
+          "Move the Tools table into its card.",
+          "Move the relations/coverage/truncation/sessions values into label/value rows.",
+          "Move the index-run table into its card with the seen/indexed/failed footer.",
+          "Check the zero state renders all three cards with their empty texts."
+        ],
+        "verify": "npm --prefix webui run build succeeds and npm --prefix webui test stays green. Done when the panel starts collapsed, opens on click and on Enter/Space over the summary, and every number it shows equals the value the previous Snapshot rendered for the same report object."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:50:09Z",
+          "detail": "DetailPanels.jsx: native details/summary with counts (calls, eq+gte, index_runs), three lg cards (tools table + sessions footer, relations/coverage label-value pairs, index runs + seen/indexed/failed), collapsed by default; Table.jsx caption optional/text-xs. Enter/Space verified in chromium; vite build + npm test green."
+        }
+      ],
+      "updated_at": "2026-12-09T04:51:13Z"
+    },
+    {
+      "agent": "implement",
+      "files": [
+        "webui/src/pages/telemetry/components/Snapshot.jsx"
+      ],
+      "id": "TASK-010",
+      "pre_request": [
+        "TASK-004",
+        "TASK-005",
+        "TASK-006",
+        "TASK-007",
+        "TASK-008",
+        "TASK-009"
+      ],
+      "size": "S",
+      "title": "Compose the redesigned Snapshot",
+      "details": {
+        "contract": "Props: { snapshot, comparison, now } where snapshot is the full { project_id, recording_enabled, report } payload, comparison is the DOUBLED-window execution total the page fetched (or null), and now is the page clock.\nDerive the previous window's count first: previous = typeof comparison === 'number' && Number.isFinite(comparison) ? comparison - report.totals.execution_records : null — a doubled window of N+N days contains the current window, so the previous period is the difference; a negative difference or null comparison means no baseline. Then delta = deltaPercent(report.totals.execution_records, previous). Never pass `comparison` straight to deltaPercent: that would compare a window with itself plus its predecessor and render a wrong percentage.\nResolve the window's day count from report.window.since ('1d' -> 1, '7d' -> 7, '30d' -> 30, anything else 7) so the composition needs exactly the three declared props.\nLayout order, all inside 'grid min-w-0 gap-6': recording-off banner (unchanged wording), the 'No telemetry records in this window.' note when totals.records is 0, then KpiCards, SurfaceDistribution, BreakdownTable, DetailPanels, EventsTable.\nWire each section to its contract: KpiCards {summary, totals, delta, days, now}; SurfaceDistribution {surfaces, total}; BreakdownTable {functions}; DetailPanels {report}; EventsTable {executions, total, now}. Delete the old Totals / Relations and coverage / Execution events / Tools / Index history sections from this file — their content now lives in the cards and the detail panel.",
+        "goal": "Snapshot becomes the composer of the redesigned page: it keeps the recording-off banner and the no-records note, turns the doubled-window total into the previous period's count, and renders the five sections in the design's order.",
+        "steps": [
+          "Derive previous from comparison minus the current window's execution total, then delta from the two.",
+          "Derive the window day count from report.window.since.",
+          "Render the banner and the no-records note exactly as today.",
+          "Compose the five section components in the design order with their props.",
+          "Delete the superseded sections so no duplicate table remains."
+        ],
+        "verify": "npm --prefix webui run build succeeds with no unresolved import and no leftover reference to a deleted section. Done when a zeroed report renders the banner/empty note plus five sections without throwing, a populated report shows the same window totals the payload carries, and a report of 193 events with a doubled-window total of 193 (empty previous period) renders '—' rather than 0.0% or −50.0%."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:54:52Z",
+          "detail": "Snapshot is now the composer: previous = comparison - totals.execution_records, delta = deltaPercent(current, previous), days from window.since (1/7/30, else 7). Banner and empty note byte-identical. Five sections wired; old Totals/Tools/Coverage/Index/Executions sections and their ids deleted. Build exit 0, 153/153 tests pass, harness: zeroed shows 5 sections, 193 vs 193 renders em dash."
+        }
+      ],
+      "updated_at": "2026-12-09T04:55:17Z"
+    },
+    {
+      "agent": "verify",
+      "files": [],
+      "id": "TASK-011",
+      "pre_request": [
+        "TASK-004",
+        "TASK-005",
+        "TASK-006",
+        "TASK-007",
+        "TASK-008",
+        "TASK-009",
+        "TASK-010"
+      ],
+      "size": "S",
+      "title": "Gate phase 1: build and unit suites",
+      "details": {
+        "contract": "Read-only. Do not edit source, tests, docs or plan files; report failures instead of fixing them.",
+        "goal": "Gate phase 1: the composed page builds and the unit suites still pass before e2e and docs describe it.",
+        "steps": [
+          "Inspect git diff --stat and confirm only the declared files changed and no dependency appeared in webui/package.json.",
+          "Run the machine-hygiene gate, then the two checks below sequentially."
+        ],
+        "verify": "Run `vmstat 1 2 && free -m` first; defer if CPU load >= 85%, wa >= 25%, swap active, or available RAM < 1.5 GB. Then: npm --prefix webui test (all files pass); npm --prefix webui run build (vite build succeeds and dist/ is written); grep the built bundle under webui/dist for 'Execution Breakdown', 'Execution Events' and 'Surface Distribution' to prove the sections are wired. Done when all three pass and the progress records the exact test counts."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:55:28Z",
+          "detail": "Gate run by orchestrator. git diff: 10 modified + 5 new components, all inside plan ownership; webui/package.json unchanged. npm --prefix webui test 153 pass/0 fail (54 suites). npm run build exit 0 (index-rX1_55Wd.js 143.20 kB). Bundle grep: Execution Breakdown 1, Execution Events 2 (KPI h3 + section h2), Surface Distribution 1. No duplicate telemetry-* ids."
+        }
+      ],
+      "updated_at": "2026-12-09T04:55:30Z"
+    }
+  ],
+  "updated_at": "2026-12-09T04:55:30Z"
+}

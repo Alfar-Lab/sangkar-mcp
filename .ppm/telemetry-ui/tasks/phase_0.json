@@ -1,0 +1,104 @@
+{
+  "phase": "phase_0",
+  "title": "Report contract and page helpers",
+  "tasks": [
+    {
+      "id": "TASK-001",
+      "title": "Fold execution aggregates into ReportData",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "rust/crates/sangkar-telemetry/src/report.rs",
+        "rust/crates/sangkar-telemetry/tests/report.rs",
+        "docs/my-product/TELEMETRY.md"
+      ],
+      "details": {
+        "goal": "ReportData gains execution_summary, folded in the same pass over the execution slice the report already receives, so one payload carries whole-window per-function, per-surface, per-day and latency aggregates.",
+        "contract": "In rust/crates/sangkar-telemetry/src/report.rs add, next to DurationStats and serialized with serde as the rest of the file does:\n  pub struct FunctionStats { function: String, surface: String, calls: u64, statuses: BTreeMap<String,u64>, duration_ms: DurationStats }\n  pub struct SurfaceShare { surface: String, calls: u64, share: f64 }\n  pub struct ExecutionDay { date: String, calls: u64, statuses: BTreeMap<String,u64> }\n  pub struct ExecutionSummary { calls: u64, latency_ms: DurationStats, statuses: BTreeMap<String,u64>, functions: Vec<FunctionStats>, surfaces: Vec<SurfaceShare>, days: Vec<ExecutionDay> }\nAdd `pub execution_summary: ExecutionSummary` to ReportData, immediately after `pub executions: Vec<ExecutionRecord>`.\nFold rules, all inside aggregate_with_executions (it already receives `executions: &[ExecutionRecord]`): one entry per distinct `function`; per-function durations pushed to a Vec<f64> of duration_ms as f64 and summarized with the existing percentile/mean_of/max_of (nearest-rank, no interpolation); statuses bumped with the existing bump(); functions ordered by calls descending then function name ascending; surfaces derived by surface_of(function) = text before the first '.' with a non-empty prefix, else \"other\"; surfaces ordered by calls descending then surface ascending; share set with the existing share_or_zero(calls, summary.calls), which already applies round4 — do not round a second time. days keyed by day_of(timestamp) (first ten bytes), ordered ascending by date string, each with calls and a statuses tally. An empty execution slice yields calls 0, a zeroed DurationStats, empty maps and empty vectors — never a panic and never a NaN.\nDo not change totals, executions, tools, status_mix, error_mix, truncation, relations, coverage, arg_names, index_runs, unresolved_trend, sessions or window; do not touch record.rs, execution.rs or the reader. DurationStats is reused as is.\nIn docs/my-product/TELEMETRY.md rewrite the 'dashboard Telemetry page shows an Execution summary' paragraph (line ~28) so it names the new field and its parts: per function (calls, outcome counts, p50/p95/mean/max), the surface share taken from the prefix of `function` with `other` for a name without a dot, and per-UTC-day counts with their outcome tallies; state that the aggregates cover the whole window while the executions array is capped, and keep the ordering rules (functions and surfaces by calls desc then name, days ascending). It must also keep the existing clause that `other` statuses such as `bootstrapping` and `ambiguous` are not treated as errors, and define the page's 'Errors & Not Found' grouping as every status other than `ok` while `busy`, `nothing_to_do`, `bootstrapping` and `ambiguous` stay classed `other` rather than error.",
+        "steps": [
+          "Add the four structs and the ReportData field with doc comments in the file's existing style.",
+          "Fold execution_summary in aggregate_with_executions, reusing bump, day_of, percentile, mean_of, max_of and share_or_zero.",
+          "Build the constructor's new field and keep every other field byte-identical.",
+          "Extend rust/crates/sangkar-telemetry/tests/report.rs with execution rows written through the existing line helpers: two functions across two UTC dates, a not_found and an error status, and an empty window.",
+          "Assert ordering (calls desc then name, surfaces calls desc then name, days ascending), the surface split, the per-day tallies, the latency percentiles for a known duration set, and the empty-window zeros.",
+          "Rewrite the TELEMETRY.md paragraph to describe the shipped field, including the not-an-error clause."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; check `vmstat 1 2 && free -m` first, then run: cargo test --manifest-path rust/Cargo.toml -p sangkar-telemetry (all suites pass, including report.rs and record_sink.rs); cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib (the webui snapshot unit tests still compile against the changed struct); cargo clippy --manifest-path rust/Cargo.toml -p sangkar-telemetry --all-targets -- -D warnings; cargo fmt --manifest-path rust/Cargo.toml --all --check. Done when: the new tests pass, every listed command exits 0, and a serialized report of an empty window shows execution_summary with calls 0 and empty functions/surfaces/days."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:41:10Z",
+          "detail": "report.rs: 4 structs + ReportData.execution_summary folded with bump/day_of/percentile/mean_of/max_of/share_or_zero (functions+surfaces calls desc then name, days asc). tests: 2 cases (ordering, surfaces, day tallies, latency, empty window serialized). TELEMETRY.md rewritten. cargo test -p sangkar-telemetry 54 pass, cli --lib 80 pass, clippy+fmt exit 0."
+        }
+      ],
+      "updated_at": "2026-12-09T04:41:39Z"
+    },
+    {
+      "id": "TASK-002",
+      "title": "Telemetry page helper API and poll refresh deadline",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "webui/src/pages/telemetry/helper.ts",
+        "webui/tests/telemetry-format.test.js",
+        "webui/tests/telemetry-poll.test.js"
+      ],
+      "details": {
+        "goal": "helper.ts exports every pure derivation the redesigned page needs, and the poll emits the instant of the next scheduled refresh, so the page renders numbers instead of inventing them.",
+        "contract": "helper.ts today exports POLL_INTERVAL_MS, TELEMETRY_WINDOWS, windowStartDate, number, percent, text, counts, clock, statusMessage and createTelemetryPoll; keep every one of them unchanged. `isSnapshot` is module-private (helper.ts line ~51) — extend it, do not export it: a snapshot is accepted only when recording_enabled is a boolean, report.totals is an object, and report.executions / report.tools / report.index_runs are arrays and report.execution_summary is an object with an integer `calls` and arrays `functions`, `surfaces`, `days`.\nAdd these exports, plain functions with no DOM and no hidden clock (every time-dependent one takes `now`):\n  comparisonWindow(windowId) -> '1d'->'2d', '7d'->'14d', '30d'->'60d', anything else -> null\n  calendarDays(days, now) -> ascending 'YYYY-MM-DD' covering the WHOLE server window: from windowStartDate(days, now) through today in UTC inclusive, so `7d` yields ONE MORE date than 7. The server floors `now - N days` to UTC midnight (report.rs parse_since), so its window includes the start date; a helper that returned only `days` entries would drop the window's first day and make the sparkline's bars sum to less than the Execution Events total\n  activeDays(summary, days, now) -> one {date, calls, statuses} per calendarDays entry; a day the report does not list gets calls 0 and {} statuses; report order of days is not trusted, the calendar order wins\n  deltaPercent(current, previous) -> (cur - prev) / prev * 100, or null when either value is not a finite number or prev <= 0\n  relativeTo(timestamp, now) -> 'just now' under 5 s, 'Ns ago' under 60 s, 'Nm ago' under 60 min, 'Nh ago' under 24 h, else 'Nd ago'; an unparsable timestamp returns '—'\n  surfaceOf(function) -> text before the first '.' when that prefix is non-empty, else 'other'\n  statusClass(status) -> 'ok' | 'not_found' | 'error' | 'other' — only status 'error' is an error; busy, nothing_to_do, bootstrapping and ambiguous are 'other', never 'error'\n  successRate(statuses) -> ok / sum of all values as a 0..1 float, or null when the sum is 0\n  functionRows(summary) -> [{function, surface, calls, ok, notFound, error, p50, p95, max}] reading statuses['ok'], ['not_found'], ['error'] with 0 fallbacks and duration_ms.p50/p95/max\n  sortFunctionRows(rows, key, direction) -> a new array; key is one of function|calls|ok|notFound|error|p50|p95|max; numeric keys sort numerically, `function` sorts by localeCompare, direction is 'asc'|'desc', and ties fall back to function ascending so the order is total\n  eventCounts(executions) -> {all, problems, mcp, webui, cli} where problems counts every row whose status is not 'ok' (this is the chip's grouping, wider than statusClass's 'error') and the three surface counts use surfaceOf\n  filterExecutions(executions, filter, needle) -> rows matching filter ('all'|'problems'|'mcp'|'webui'|'cli') AND, when needle is non-empty after trimming, a case-insensitive substring of the function name or of any entry of the row's `args` names; an empty needle matches everything\ncreateTelemetryPoll: every emitted state carries `nextRefreshAt` — the millisecond instant the next request is scheduled for (now() + intervalMs) — or null while nothing is scheduled; add it without changing when requests are made, how they overlap, the abort/epoch behaviour or the existing state keys. `start()` emits it as null on the loading state.\nThe existing `snapshot()` factory in webui/tests/telemetry-poll.test.js builds a report with no execution_summary; it must gain a minimal one (calls, zeroed latency_ms {p50,p95,mean,max}, empty statuses/functions/surfaces/days) so the six pre-existing assertions keep their meaning. Do not relax isSnapshot to keep them green.\n.agents/prompts/test-map.md must name the new test file in its webui-unit row: the row that today reads 'npm --prefix webui test, covering webui/tests/telemetry-poll.test.js and webui/tests/tool-form.test.js' now also covers webui/tests/telemetry-format.test.js. Change nothing else in that file.",
+        "steps": [
+          "Add the new pure exports to helper.ts, reusing number/percent/text/counts where they fit.",
+          "Thread nextRefreshAt through createTelemetryPoll's emit paths (loading = null, ready/stale/error = the instant schedule() just set).",
+          "Write webui/tests/telemetry-format.test.js covering each new export: comparisonWindow mapping, calendarDays having N+1 entries and starting on windowStartDate, activeDays zero fill, deltaPercent with prev 0 and non-finite, relativeTo boundaries at 5 s / 60 s / 60 min / 24 h, surfaceOf dotted and bare, statusClass for busy/bootstrapping as 'other', successRate, functionRows, sortFunctionRows tie-break, eventCounts counting a busy row as a problem, filterExecutions by surface/status/needle/empty needle.",
+          "Extend webui/tests/telemetry-poll.test.js: add execution_summary to the snapshot factory and assert a settled tick exposes nextRefreshAt equal to the fake clock plus POLL_INTERVAL_MS while the loading state exposes null.",
+          "Update the test-map.md webui-unit row and run the suite; fix only real failures."
+        ],
+        "verify": "npm --prefix webui test — every file under webui/tests passes, including the new telemetry-format.test.js and the extended telemetry-poll.test.js; no test needs a DOM or the network. Done when the suite reports zero failures, the six pre-existing poll assertions still pass unchanged in intent, and grep shows the test-map.md webui row naming telemetry-format.test.js.",
+        "files": [
+          "webui/src/pages/telemetry/helper.ts",
+          "webui/tests/telemetry-format.test.js",
+          "webui/tests/telemetry-poll.test.js",
+          ".agents/prompts/test-map.md"
+        ]
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:40:37Z",
+          "detail": "helper.ts: added comparisonWindow, calendarDays (N+1), activeDays, deltaPercent, relativeTo, surfaceOf, statusClass, successRate, functionRows, sortFunctionRows, eventCounts, filterExecutions; isSnapshot now needs execution_summary (private); poll emits nextRefreshAt. New telemetry-format.test.js + 2 poll tests; test-map row updated. npm --prefix webui test 153 pass/0 fail (was 120)."
+        }
+      ],
+      "updated_at": "2026-12-09T04:41:52Z"
+    },
+    {
+      "id": "TASK-003",
+      "title": "Gate phase 0: report field and helper API agree",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "TASK-001",
+        "TASK-002"
+      ],
+      "details": {
+        "goal": "Confirm the two phase-0 contracts are shipped, tested and mutually consistent before six component tasks build on them.",
+        "contract": "Read-only. Do not edit source, tests, docs or plan files. Report the exact command output and the field names you observed.",
+        "steps": [
+          "Inspect the actual diff of the two tasks (git diff --stat and the changed hunks) and confirm no file outside their declared ownership changed.",
+          "Run the Rust and webui checks below in one sitting, sequentially, with the machine-hygiene gate first."
+        ],
+        "verify": "export PATH=\"$HOME/.cargo/bin:$PATH\"; run `vmstat 1 2 && free -m` first and defer if CPU load >= 85%, wa >= 25%, swap active, or available RAM < 1.5 GB. Then: cargo test --manifest-path rust/Cargo.toml -p sangkar-telemetry; cargo test --manifest-path rust/Cargo.toml -p sangkar-cli --lib; cargo clippy --manifest-path rust/Cargo.toml -p sangkar-telemetry --all-targets -- -D warnings; npm --prefix webui test. Done when every command exits 0, the counts are recorded in progress, and a grep shows report.rs serializes execution_summary with functions/surfaces/days while helper.ts exports every name the contract lists and the poll state carries nextRefreshAt."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-09T04:43:40Z",
+          "detail": "Gate pass. Diff: 6 declared files only (+.ppm, format test). sangkar-telemetry exit0 54 tests; sangkar-cli --lib exit0 80; clippy -D warnings exit0; npm test 153 pass. report.rs:323 execution_summary after executions; ExecutionSummary L207-215: calls,latency_ms,statuses,functions,surfaces,days. helper.ts 22 exports, isSnapshot L197 unexported, nextRefreshAt L220/261. Fields match. No BLOCKER."
+        }
+      ],
+      "updated_at": "2026-12-09T04:44:06Z"
+    }
+  ],
+  "updated_at": "2026-12-09T04:44:06Z"
+}
