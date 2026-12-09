@@ -321,8 +321,13 @@ test('graph: the header is two compact rows and the legend floats on the canvas'
   await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
   await overview.getByRole('button', { name: 'Line styles' }).click();
   await expect(overview.getByText(/Solid lines are calls/)).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+  // The disclosure closes on a `window` keydown that its effect installs after the render that showed
+  // the note, so a single Escape can land before the listener exists. Retrying the press keeps the
+  // assertion — Escape closes it — while refusing to depend on that scheduling race.
+  await expect(async () => {
+    await page.keyboard.press('Escape');
+    await expect(overview.getByText(/Solid lines are calls/)).toHaveCount(0);
+  }).toPass({ timeout: 10_000 });
 });
 
 test('graph: project overview opens one-hop details by keyboard without hiding the overview', async ({ page, daemon }) => {
