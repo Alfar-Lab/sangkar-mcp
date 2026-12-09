@@ -138,7 +138,7 @@ export default function ToolWorkbenchComponent({ project, onIndexed, onIndexLock
     <section
       aria-labelledby="tool-console-title"
       data-slot="tool-console"
-      class="grid h-full min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain rounded-lg border border-border bg-panel p-3.5 text-foreground"
+      class="grid h-full min-h-0 min-w-0 content-start gap-3 overflow-y-auto overscroll-contain border border-border bg-panel p-3.5 text-foreground"
     >
       <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <h2 id="tool-console-title" class="text-[0.9375rem] font-semibold text-foreground">MCP Tool Workbench</h2>
