@@ -4,8 +4,10 @@
 
 export const POLL_INTERVAL_MS = 5000;
 
-// Presets match the server's `Nd` window. The server floors `now - N days` to UTC midnight, so a window
-// is a calendar range starting on `windowStartDate(days, now)` and including today; it is not rolling.
+// Presets match the server's `Nd` window. The server floors `now - N days` to the daemon host's local
+// midnight, so a window is a calendar range starting on `windowStartDate(days, now)` and including today;
+// it is not rolling. Every date the page derives is local for the same reason: in the supported setup the
+// browser and the daemon are the same machine, so one calendar governs both halves.
 // The page shows that start date next to each preset.
 export const TELEMETRY_WINDOWS = [
   { id: '1d', days: 1, label: '1 day' },
@@ -13,8 +15,29 @@ export const TELEMETRY_WINDOWS = [
   { id: '30d', days: 30, label: '30 days' },
 ];
 
+const pad = value => String(value).padStart(2, '0');
+
+// Local calendar date. `getFullYear`/`getMonth`/`getDate` read the host's calendar, never UTC.
+export function localDate(at) {
+  const date = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Local wall-clock stamp, no zone label: the header and the event rows both sit on this one clock.
+export function localStamp(at) {
+  if (at === null || at === undefined) return '—';
+  const date = at instanceof Date ? at : new Date(at);
+  if (Number.isNaN(date.getTime())) return '—';
+  return `${localDate(date)} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+// Calendar arithmetic, not `now - days * 86_400_000`: a DST week is 167 or 169 hours, so subtracting
+// milliseconds would land on the wrong date. The server steps the calendar the same way.
 export function windowStartDate(days, now) {
-  return new Date(now - days * 86_400_000).toISOString().slice(0, 10);
+  const at = new Date(now);
+  at.setDate(at.getDate() - days);
+  return localDate(at);
 }
 
 // Page-only formatters. Missing or non-finite values render as an em dash.
@@ -36,7 +59,7 @@ export const counts = map => {
   return entries.length ? entries.map(([key, count]) => `${key} ${count}`).join(', ') : '—';
 };
 
-export const clock = time => (time ? new Date(time).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
+export const clock = time => localStamp(time);
 
 // The comparison window doubles the selected one, so the previous period is the difference the page
 // computes from a single extra request. A window without a comparison has no previous period.
@@ -46,14 +69,18 @@ export function comparisonWindow(windowId) {
   return COMPARISON_WINDOWS[windowId] ?? null;
 }
 
-// The server floors `now - N days` to UTC midnight, so its window spans N + 1 UTC dates. Returning only
-// N would drop the first day and make per-day bars sum to less than the Execution Events total.
+// The server floors `now - N days` to the host's local midnight, so its window spans N + 1 local dates.
+// Returning only N would drop the first day and make per-day bars sum to less than the Execution Events
+// total. Steps one calendar day at a time, so a DST change cannot duplicate or skip a date.
 export function calendarDays(days, now) {
-  const start = Date.parse(`${windowStartDate(days, now)}T00:00:00Z`);
-  const today = Date.parse(`${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`);
+  const cursor = new Date(now);
+  cursor.setDate(cursor.getDate() - days);
+  const today = localDate(now);
   const dates = [];
-  for (let at = start; at <= today; at += 86_400_000) {
-    dates.push(new Date(at).toISOString().slice(0, 10));
+  // 'YYYY-MM-DD' compares chronologically as a string, so the end test never depends on the time of day.
+  while (localDate(cursor) <= today) {
+    dates.push(localDate(cursor));
+    cursor.setDate(cursor.getDate() + 1);
   }
   return dates;
 }

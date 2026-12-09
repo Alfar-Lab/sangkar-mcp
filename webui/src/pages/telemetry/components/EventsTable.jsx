@@ -1,9 +1,9 @@
 import { Fragment } from 'preact';
 import { useState } from 'preact/hooks';
 import { ChevronDown } from 'lucide-preact';
-import { eventCounts, filterExecutions, number, relativeTo, statusClass, text } from '../helper.ts';
+import { eventCounts, filterExecutions, localStamp, number, relativeTo, statusClass, text } from '../helper.ts';
 
-const HEADERS = ['Time (UTC)', 'Function', 'Status', 'Exit', 'Error Code', 'Duration', 'Args'];
+const HEADERS = ['Time', 'Function', 'Status', 'Exit', 'Error Code', 'Duration', 'Args'];
 
 const CHIPS = [
   { id: 'all', label: 'All' },
@@ -30,9 +30,11 @@ const newestFirst = rows => [...rows].sort((a, b) => {
   return left < right ? 1 : -1;
 });
 
+// Local clock time only, off the same formatter the header uses; the row's date is the window's, and the
+// second line already says how long ago the event landed.
 const timeOf = timestamp => {
-  const at = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
-  return Number.isFinite(at) ? new Date(at).toISOString().slice(11, 19) : '—';
+  const stamp = localStamp(timestamp);
+  return stamp === '—' ? stamp : stamp.slice(11);
 };
 
 // Execution args carry names only, never values.

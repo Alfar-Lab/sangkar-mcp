@@ -150,7 +150,7 @@ stop a simple form post.
 
 `since` is optional and defaults to `7d` (`webui/src/pages/telemetry/helper.ts`; `rust/crates/sangkar-cli/src/webui/telemetry.rs`).
 It accepts `YYYY-MM-DD` or a positive `Nd`. An invalid value, or any other query key, is `400 invalid_argument`.
-`Nd` is floored to UTC midnight. `recording_enabled` reports the current setting, not whether records exist.
+`Nd` is floored to the host's local midnight. `recording_enabled` reports the current setting, not whether records exist.
 `report` carries aggregates for the window; execution and index-run detail rows are capped at the latest 200 each.
 
 The tree route takes `?file=<path>` to list one file's symbols; without it, it lists files. Both modes take
@@ -258,18 +258,19 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
 - **Telemetry page.** Polls `GET /webui/api/projects/:id/telemetry?since=<window>` every 5000 ms
   (`POLL_INTERVAL_MS`, `webui/src/pages/telemetry/helper.ts`). One request is in flight at a time; the next
   is scheduled after the previous settles, and the header's "Refreshes in Ns" counts down to that instant
-  from the poll's `nextRefreshAt`. Windows are 1 day, 7 days (default) and 30 days, each a UTC calendar
-  range starting at midnight, and each preset prints the `since` date the window floors to. A failed poll
+  from the poll's `nextRefreshAt`. Windows are 1 day, 7 days (default) and 30 days, each a local
+  calendar range starting at midnight (the daemon host's zone, which is where the buckets are folded),
+  and each preset prints the `since` date the window floors to. A failed poll
   keeps the last snapshot and marks it stale instead of blanking the page; errors show "Retrying every
   5 seconds." (`webui/src/pages/telemetry/telemetry.jsx`). The page only reads the JSONL files (see
   [TELEMETRY.md](TELEMETRY.md)); it does not change recording consent.
   The page owns a wide container of its own (`max-w-[100rem]`) instead of the shared 6xl dashboard frame
   (`webui/src/main.jsx:70`). Its header carries the project's initial, the "Telemetry" title, a "Live"
   badge while the poll is `ready` or `stale`, the three presets with their `since` dates, and — once a
-  snapshot exists — `Updated <UTC clock>` beside the countdown. Four KPI cards follow: **Execution
+  snapshot exists — `Updated <local clock>` beside the countdown. Four KPI cards follow: **Execution
   Events** (`totals.execution_records` for the whole window, with a parsed/unparsed line count and a delta
   chip), **Success Rate** (`ok` over every execution status, with `ok` / `not_found` / `error` chips),
-  **Median Latency (p50)** with p95 and max in its footer, and **Active Days**, the number of UTC days
+  **Median Latency (p50)** with p95 and max in its footer, and **Active Days**, the number of local days
   with execution calls over the days the window spans, drawn as a per-day sparkline. **Surface
   Distribution** splits the window's execution calls by the prefix before the first `.` of the recorded
   function name (`other` when a name has none — the rule the recorder applies), and **Execution
@@ -278,7 +279,7 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   function name. A collapsed **Tools · Relations & Coverage · Index History** panel holds the call-record
   detail the cards do not — per-tool calls, statuses, error codes and latency with the truncated count and
   the `eq`/`gte` split, the relation totals with coverage and truncation rates, and the index runs.
-  **Execution Events** is the execution log: newest first, one row per event with time (UTC), function,
+  **Execution Events** is the execution log: newest first, one row per event with time (local), function,
   status, exit code, error code, duration and argument names, chips for All / Errors & Not Found / MCP /
   WebUI / CLI with their counts, a search over function and argument names, and a row click that opens the
   args, exit code, error code and exit message. With recording off the page says so above the cards and

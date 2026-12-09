@@ -13,11 +13,14 @@ sangkar-core = { path = "../sangkar-core" }
 # `sangkar-core` already carries.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-# `--since` needs a calendar, not a clock: UTC midnight of a day, and a day count subtracted from an
-# injected `now`. `chrono` is already a package in `Cargo.lock` (pulled by `rmcp`), so this edge adds
-# no `[[package]]` block — only the line that records the edge; the default features stay off so
-# nothing here can read a clock or a local time zone.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The report's days are the host's own days, so `--since` needs both a calendar and the clock that
+# resolves the host's zone: `clock` is what makes `chrono::Local` answer, and a window that spans a DST
+# change depends on it. `chrono` is already a package in `Cargo.lock` (pulled by `rmcp`) and the
+# `iana-time-zone` it reads the zone through is already locked and already in the registry cache, so
+# this edge adds no `[[package]]` block — only the line that records the edge. `std` stays on for the
+# `DateTime`/`NaiveDate` arithmetic; `wasmbind` and `serde` stay off because nothing here builds for a
+# browser and the report's own structs carry the serialisation.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [lints]
 workspace = true

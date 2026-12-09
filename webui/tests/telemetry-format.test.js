@@ -3,11 +3,14 @@ import { describe, it } from 'node:test';
 import {
   activeDays,
   calendarDays,
+  clock,
   comparisonWindow,
   deltaPercent,
   eventCounts,
   filterExecutions,
   functionRows,
+  localDate,
+  localStamp,
   relativeTo,
   sortFunctionRows,
   statusClass,
@@ -16,8 +19,59 @@ import {
   windowStartDate,
 } from '../src/pages/telemetry/helper.ts';
 
-// Fixed UTC clock: 2026-12-02 13:45. Synthetic records only; nothing here reads the wall clock or a DOM.
-const NOW = Date.UTC(2026, 11, 2, 13, 45);
+// A fixed local instant: 2026-12-02 13:45 on the host's calendar. Built with local constructors and
+// asserted against local dates, so every expectation below holds in any zone. Synthetic records only;
+// nothing here reads the wall clock or a DOM.
+const NOW = new Date(2026, 11, 2, 13, 45);
+const NOW_MS = NOW.getTime();
+
+// The date `days` back, derived with calendar arithmetic the way the page does it.
+const back = (days, from = NOW) => {
+  const at = new Date(from);
+  at.setDate(at.getDate() - days);
+  return localDate(at);
+};
+
+describe('localDate', () => {
+  it('reads the local calendar from a Date and from a millisecond reading', () => {
+    assert.equal(localDate(new Date(2026, 11, 2, 13, 45)), '2026-12-02');
+    assert.equal(localDate(NOW_MS), '2026-12-02');
+  });
+
+  it('keeps the instant\'s own date at the edges of the local day', () => {
+    assert.equal(localDate(new Date(2026, 11, 2, 23, 59, 59)), '2026-12-02');
+    assert.equal(localDate(new Date(2026, 11, 2, 0, 0, 0)), '2026-12-02');
+    assert.equal(localDate(new Date(2026, 0, 1, 0, 0, 1)), '2026-01-01');
+  });
+});
+
+describe('localStamp', () => {
+  it('zero-pads every field and carries no zone label', () => {
+    assert.equal(localStamp(new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02 03:04:05');
+    assert.equal(localStamp(new Date(2026, 9, 2, 3, 4, 5).getTime()), '2026-10-02 03:04:05');
+    assert.equal(localStamp(NOW).includes('UTC'), false);
+  });
+
+  it('renders a missing or unparsable instant as an em dash', () => {
+    assert.equal(localStamp(null), '—');
+    assert.equal(localStamp(undefined), '—');
+    assert.equal(localStamp('not a date'), '—');
+  });
+});
+
+describe('clock', () => {
+  it('is the local stamp, with no zone label', () => {
+    const at = new Date(2026, 11, 2, 13, 45, 9).getTime();
+    assert.equal(clock(at), localStamp(at));
+    assert.equal(clock(at), '2026-12-02 13:45:09');
+    assert.equal(clock(at).includes('UTC'), false);
+  });
+
+  it('renders a missing instant as an em dash', () => {
+    assert.equal(clock(null), '—');
+    assert.equal(clock(undefined), '—');
+  });
+});
 
 describe('comparisonWindow', () => {
   it('doubles each preset so the previous period is the difference', () => {
@@ -36,13 +90,13 @@ describe('comparisonWindow', () => {
 describe('calendarDays', () => {
   it('covers the whole server window: N days plus today', () => {
     const days = calendarDays(7, NOW);
-    assert.equal(days.length, 8, 'a 7d window spans eight UTC dates');
+    assert.equal(days.length, 8, 'a 7d window spans eight local dates');
     assert.equal(days[0], windowStartDate(7, NOW));
-    assert.equal(days[0], '2026-11-25');
-    assert.equal(days.at(-1), '2026-12-02');
+    assert.equal(days[0], back(7));
+    assert.equal(days.at(-1), localDate(NOW));
   });
 
-  it('returns ascending dates a day apart', () => {
+  it('returns ascending, consecutive, duplicate-free local dates', () => {
     const days = calendarDays(7, NOW);
     assert.deepEqual(days, [
       '2026-11-25',
@@ -54,48 +108,73 @@ describe('calendarDays', () => {
       '2026-12-01',
       '2026-12-02',
     ]);
+    for (let index = 1; index < days.length; index += 1) {
+      const [year, month, day] = days[index - 1].split('-').map(Number);
+      const next = new Date(year, month - 1, day, 12);
+      next.setDate(next.getDate() + 1);
+      assert.equal(days[index], localDate(next), `${days[index - 1]} plus one calendar day`);
+      assert.ok(days[index] > days[index - 1], 'strictly ascending');
+    }
+    assert.equal(new Set(days).size, days.length, 'no duplicate date');
     assert.equal(calendarDays(1, NOW).length, 2);
     assert.equal(calendarDays(30, NOW).length, 31);
   });
 
-  it('floors the start at UTC midnight, not at the current time of day', () => {
-    const late = Date.UTC(2026, 11, 2, 23, 59, 59);
+  it('steps the calendar rather than 86 400 000 ms, so a DST change cannot shift a date', () => {
+    // January and December windows bracket the transition of either hemisphere, and a zone with a
+    // 30-minute shift (Lord Howe) lands mid-hour: adding milliseconds would duplicate or skip a date.
+    for (const start of [new Date(2026, 0, 15, 13, 45), new Date(2026, 11, 15, 13, 45)]) {
+      const days = calendarDays(30, start);
+      assert.equal(days.length, 31);
+      assert.equal(days[0], back(30, start));
+      assert.equal(days.at(-1), localDate(start));
+      assert.equal(new Set(days).size, days.length, 'no duplicate across the shift');
+      for (let index = 1; index < days.length; index += 1) assert.ok(days[index] > days[index - 1]);
+    }
+  });
+
+  it('floors the start at local midnight, not at the current time of day', () => {
+    const late = new Date(2026, 11, 2, 23, 59, 59);
+    assert.equal(calendarDays(1, late).at(-1), localDate(late));
     assert.equal(calendarDays(1, late).at(-1), '2026-12-02');
+    assert.equal(calendarDays(1, late)[0], windowStartDate(1, late));
     assert.equal(calendarDays(1, late)[0], '2026-12-01');
   });
 });
 
 describe('activeDays', () => {
   it('fills a day the report omits with zero calls and no statuses', () => {
-    const summary = { days: [{ date: '2026-12-01', calls: 4, statuses: { ok: 3, busy: 1 } }] };
+    const dates = calendarDays(7, NOW);
+    const recorded = dates.at(-2);
+    const omitted = dates[1];
+    const summary = { days: [{ date: recorded, calls: 4, statuses: { ok: 3, busy: 1 } }] };
     const days = activeDays(summary, 7, NOW);
     assert.equal(days.length, 8);
-    assert.deepEqual(days.find(day => day.date === '2026-12-01'), {
-      date: '2026-12-01',
+    assert.deepEqual(days.find(day => day.date === recorded), {
+      date: recorded,
       calls: 4,
       statuses: { ok: 3, busy: 1 },
     });
-    assert.deepEqual(days.find(day => day.date === '2026-11-26'), { date: '2026-11-26', calls: 0, statuses: {} });
+    assert.deepEqual(days.find(day => day.date === omitted), { date: omitted, calls: 0, statuses: {} });
   });
 
   it('orders by the calendar even when the report lists days out of order', () => {
+    const dates = calendarDays(7, NOW);
     const summary = {
       days: [
-        { date: '2026-12-02', calls: 2, statuses: { ok: 2 } },
-        { date: '2026-11-30', calls: 5, statuses: { ok: 5 } },
+        { date: dates[7], calls: 2, statuses: { ok: 2 } },
+        { date: dates[5], calls: 5, statuses: { ok: 5 } },
       ],
     };
     const days = activeDays(summary, 7, NOW);
-    assert.deepEqual(days.map(day => day.date), calendarDays(7, NOW));
+    assert.deepEqual(days.map(day => day.date), dates);
     assert.deepEqual(days.map(day => day.calls), [0, 0, 0, 0, 0, 5, 0, 2]);
   });
 
   it('survives a summary without a days array', () => {
     const days = activeDays({}, 1, NOW);
-    assert.deepEqual(days, [
-      { date: '2026-12-01', calls: 0, statuses: {} },
-      { date: '2026-12-02', calls: 0, statuses: {} },
-    ]);
+    assert.deepEqual(days, calendarDays(1, NOW).map(date => ({ date, calls: 0, statuses: {} })));
+    assert.deepEqual(days.map(day => day.date), ['2026-12-01', '2026-12-02']);
   });
 });
 
@@ -118,7 +197,7 @@ describe('deltaPercent', () => {
 });
 
 describe('relativeTo', () => {
-  const ago = ms => relativeTo(new Date(NOW - ms).toISOString(), NOW);
+  const ago = ms => relativeTo(new Date(NOW_MS - ms).toISOString(), NOW_MS);
 
   it('crosses the five second, minute, hour and day boundaries exactly', () => {
     assert.equal(ago(0), 'just now');
@@ -134,13 +213,13 @@ describe('relativeTo', () => {
   });
 
   it('accepts a millisecond reading as well as a timestamp string', () => {
-    assert.equal(relativeTo(NOW - 120_000, NOW), '2m ago');
+    assert.equal(relativeTo(NOW_MS - 120_000, NOW_MS), '2m ago');
   });
 
   it('renders an unparsable timestamp as an em dash', () => {
-    assert.equal(relativeTo('not a date', NOW), '—');
-    assert.equal(relativeTo(null, NOW), '—');
-    assert.equal(relativeTo(undefined, NOW), '—');
+    assert.equal(relativeTo('not a date', NOW_MS), '—');
+    assert.equal(relativeTo(null, NOW_MS), '—');
+    assert.equal(relativeTo(undefined, NOW_MS), '—');
   });
 });
 

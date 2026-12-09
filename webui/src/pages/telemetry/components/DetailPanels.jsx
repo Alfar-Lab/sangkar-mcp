@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { ChevronDown } from 'lucide-preact';
-import { counts, number, percent, text } from '../helper.ts';
+import { counts, localStamp, number, percent, text } from '../helper.ts';
 import Table from './Table.jsx';
 
 const CARD = 'grid min-w-0 content-start gap-2 rounded-md border border-border bg-panel p-3';
@@ -89,7 +89,7 @@ export default function DetailPanels({ report }) {
             caption="Index runs, oldest first (latest 200)"
             headers={['Time', 'Mode', 'Exit', 'Duration ms', 'Seen', 'Indexed', 'Skipped', 'Failed', 'Changed', 'Unresolved', 'DB bytes', 'Advanced']}
             rows={indexRuns.map(run => [
-              text(run?.ts),
+              localStamp(run?.ts),
               text(run?.mode),
               number(run?.exit_code),
               number(run?.duration_ms),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POLL_INTERVAL_MS, TELEMETRY_WINDOWS, createTelemetryPoll, windowStartDate } from '../src/pages/telemetry/helper.ts';
+import { POLL_INTERVAL_MS, TELEMETRY_WINDOWS, createTelemetryPoll, localDate, windowStartDate } from '../src/pages/telemetry/helper.ts';
 
 // Synthetic snapshot with the ReportData keys the page reads. No real telemetry is used.
 const snapshot = (records = 1) => ({
@@ -279,8 +279,18 @@ describe('telemetry windows', () => {
     assert.deepEqual(TELEMETRY_WINDOWS.map(({ days }) => days), [1, 7, 30]);
   });
 
-  it('labels a window with its UTC calendar start date', () => {
-    const now = Date.UTC(2026, 11, 2, 13, 45);
+  it('labels a window with its local calendar start date', () => {
+    // A local instant, and the expectation is the local calendar date `days` back: neither side reads UTC,
+    // so every host zone agrees. Calendar arithmetic also keeps this true across a DST change.
+    const now = new Date(2026, 11, 2, 13, 45);
+    const back = days => {
+      const at = new Date(now);
+      at.setDate(at.getDate() - days);
+      return localDate(at);
+    };
+    assert.equal(windowStartDate(1, now), back(1));
+    assert.equal(windowStartDate(7, now), back(7));
+    assert.equal(windowStartDate(30, now), back(30));
     assert.equal(windowStartDate(1, now), '2026-12-01');
     assert.equal(windowStartDate(7, now), '2026-11-25');
     assert.equal(windowStartDate(30, now), '2026-11-02');

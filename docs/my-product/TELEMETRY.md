@@ -10,8 +10,11 @@ fallback without overriding an explicit project setting.
 A CLI tool call, `sangkar index` run, or MCP tool call with a selected repository appends one line
 on completion, including failed operations. Calls refused before repository selection, internal
 workers, and the report itself don't record. No session, buffer, or registration check is needed.
-The destination is `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, using the UTC date at completion. Write
-errors are logged without changing the operation's result. No records are uploaded.
+The destination is `<dataDir>/telemetry/YYYY-MM-DD.jsonl`, using the UTC date at completion. The file
+name is a partition rather than a calendar: only the record's own timestamp decides which day it
+belongs to, so the host's timezone cannot split one day's lines across two files. Every report day
+below is read in the host's timezone instead. Write errors are logged without changing the
+operation's result. No records are uploaded.
 
 ```jsonl
 {"timestamp":"2026-11-30T08:00:01.000Z","function":"mcp.search","args":["query","limit"],"status":"error","exit_code":1,"error_code":"budget_too_large","exit_message":"Result does not fit the output budget","duration_ms":18}
@@ -36,9 +39,10 @@ array, and it carries four parts:
 - **Per surface** (`surfaces`): the `calls` a surface carried and its `share` of the window. A surface
   is the prefix of `function` before the first `.`; a name without a dot, or one that starts with
   it, is the surface `other`. Surfaces are ordered by call count, most first, then by name.
-- **Per UTC day** (`days`): the `calls` of each date and that date's outcome counts (`statuses`),
-  ordered ascending by date. The date is the first ten bytes of a record's `timestamp`, so it is the
-  UTC day the record was written on.
+- **Per day** (`days`): the `calls` of each date and that date's outcome counts (`statuses`),
+  ordered ascending by date. The date is the record's `timestamp` read in the host's local timezone,
+  so a record written just after local midnight belongs to that local day even when its UTC date has
+  not turned over yet.
 - **The window's own numbers**: `calls`, a `latency_ms` over every execution record, and a `statuses`
   tally across every function.
 
@@ -362,8 +366,8 @@ sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since
 | relative `--out` | resolved against the repo root, not the process cwd — the same rule `--data-dir` follows, because a relative path is the caller's spelling of "inside this tree" |
 | `--out` with no value, or `--out=` | usage error |
 | `--since` default | all records |
-| `--since YYYY-MM-DD` | include records from that date's UTC midnight onward; a date that does not exist (`2026-02-31`) is malformed |
-| `--since Nd` | N days before now, floored to UTC midnight; `N` an integer ≥ 1 (`0d` is refused rather than read as "today") |
+| `--since YYYY-MM-DD` | include records from that date's local midnight onward; a date that does not exist (`2026-02-31`) is malformed |
+| `--since Nd` | N local calendar days before today, floored to that day's local midnight; `N` an integer ≥ 1 (`0d` is refused rather than read as "today") |
 | malformed `--since` | usage error: exit `2`, usage on stderr, no file written |
 | zero records | the report is still written, with its empty-state panel, and the process exits `0` |
 | a corrupt or partial line | skipped, counted as unparsed, and reported in both the report's `unparsed lines` total and the stdout line |
@@ -371,8 +375,12 @@ sangkar telemetry [--out <path>] [--serve] [--port <n>] [--host <addr>] [--since
 | success | exactly one stdout line (`wrote <path> (<n> records, <m> unparsed lines)`) and exit `0` |
 | write failure | the reason on stderr and exit `1` |
 
-UTC is the calendar of the whole feature: the daily file name, the day boundary and `--since` all turn
-at UTC midnight, so a host's timezone cannot split one day's records across two files.
+Two calendars coexist on purpose. The daily file name is a UTC date, because a file name is a
+partition: it keeps one day's lines in one file no matter what zone the host is in. The day boundary
+that a report folds on — `days`, `unresolved_trend`, the per-day counts of a window, and where
+`--since` starts — is the host's local midnight, so the numbers a reader sees match the clock on the
+wall beside them. The window start is stepped on the calendar rather than on the instant, so a window
+that spans a DST change still starts on the date it names.
 
 The verb reads the telemetry directory and nothing else — no graph, no store, no kernel — so it
 answers on a tree that was never indexed; `--serve` additionally reads the registry, which is a file.

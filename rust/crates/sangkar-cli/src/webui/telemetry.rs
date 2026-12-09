@@ -4,7 +4,7 @@ use super::api::ApiError;
 use sangkar_core::config::AppConfig;
 use sangkar_telemetry::{
     execution::system_now,
-    report::{parse_since, read_records},
+    report::{Calendar, parse_since, read_records},
 };
 use serde_json::{Value, json};
 
@@ -17,10 +17,22 @@ pub(super) fn snapshot(
     project_id: &str,
     since: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let since =
-        parse_since(since.unwrap_or("7d"), system_now()).map_err(|_| ApiError::InvalidArgument)?;
+    // The operator reads this page on the daemon's own machine, so its days are that machine's days.
+    snapshot_in(config, project_id, since, &Calendar::Local)
+}
+
+/// The same snapshot over a stated calendar: production passes [`Calendar::Local`], and a test pins an
+/// offset so a date-shaped assertion cannot depend on the machine the suite runs on.
+fn snapshot_in(
+    config: &AppConfig,
+    project_id: &str,
+    since: Option<&str>,
+    calendar: &Calendar,
+) -> Result<Value, ApiError> {
+    let since = parse_since(since.unwrap_or("7d"), system_now(), calendar)
+        .map_err(|_| ApiError::InvalidArgument)?;
     // Fold before capping detail rows so totals and trends still cover the whole window.
-    let mut report = read_records(&config.telemetry.dir, Some(since)).data;
+    let mut report = read_records(&config.telemetry.dir, Some(since), calendar).data;
     // The fold already orders index runs; execution append order need not match UTC timestamps.
     report
         .executions
@@ -41,10 +53,11 @@ pub(super) fn snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::snapshot;
+    use super::snapshot_in;
     use crate::webui::api::{ApiError, Response};
     use sangkar_core::config::{AppConfig, load_config};
     use sangkar_telemetry::execution::system_now;
+    use sangkar_telemetry::report::Calendar;
     use serde_json::{Value, json};
     use std::{fs, path::PathBuf, time::Duration};
 
@@ -116,7 +129,7 @@ mod tests {
     fn missing_directory_returns_empty_report_without_creating_it() {
         let temp = TempDir::new();
         let config = temp.config(true);
-        let result = snapshot(&config, "selected", None).unwrap();
+        let result = snapshot_in(&config, "selected", None, &Calendar::utc()).unwrap();
 
         assert_eq!(result["project_id"], "selected");
         assert_eq!(result["recording_enabled"], true);
@@ -166,7 +179,7 @@ mod tests {
             &[execution(&format!("{today}T08:00:00.000Z"))],
         );
 
-        let result = snapshot(&config, "selected", None).unwrap();
+        let result = snapshot_in(&config, "selected", None, &Calendar::utc()).unwrap();
         assert_eq!(result["recording_enabled"], false);
         let report = &result["report"];
         assert_eq!(
@@ -180,7 +193,7 @@ mod tests {
         assert!(report["executions"][0].get("ignored_field").is_none());
         assert!(report["index_runs"][0].get("install_id").is_none());
 
-        let result = snapshot(&config, "selected", Some(&today)).unwrap();
+        let result = snapshot_in(&config, "selected", Some(&today), &Calendar::utc()).unwrap();
         assert_eq!(result["report"]["window"]["since"], today);
         assert_eq!(result["report"]["totals"]["records"], 0);
     }
@@ -190,7 +203,8 @@ mod tests {
         let temp = TempDir::new();
         let config = temp.config(true);
         for since in ["", "24h", "2026-02-30", "4294967295d"] {
-            let error = snapshot(&config, "selected", Some(since)).unwrap_err();
+            let error =
+                snapshot_in(&config, "selected", Some(since), &Calendar::utc()).unwrap_err();
             assert_eq!(error, ApiError::InvalidArgument);
             assert_eq!(Response::error(error).status, 400);
         }
@@ -211,7 +225,7 @@ mod tests {
             .collect();
         write_records(&config.telemetry.dir, &day, &records);
 
-        let result = snapshot(&config, "selected", Some("1d")).unwrap();
+        let result = snapshot_in(&config, "selected", Some("1d"), &Calendar::utc()).unwrap();
         let report = &result["report"];
         assert_eq!(report["totals"]["records"], 410);
         assert_eq!(report["totals"]["execution_records"], 205);

@@ -88,7 +88,7 @@ export default function Telemetry({ project }) {
                 </span>
               )}
             </div>
-            <p class="text-xs text-muted">Window (UTC calendar days) · Sangkar-MCP Execution &amp; Latency Observability</p>
+            <p class="text-xs text-muted">Window (local calendar days) · Sangkar-MCP Execution &amp; Latency Observability</p>
           </div>
         </div>
 

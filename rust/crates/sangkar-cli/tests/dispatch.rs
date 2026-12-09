@@ -30,7 +30,7 @@ use sangkar_core::instructions::TOOL_NAMES;
 use sangkar_store::migrate::migrate;
 use sangkar_store::migrations::schema_version;
 use sangkar_store::publish::{begin_write, with_stage};
-use sangkar_telemetry::report::read_records;
+use sangkar_telemetry::report::{Calendar, read_records};
 use sangkar_tools::registry::TOOLS;
 use serde_json::Value;
 
@@ -225,7 +225,9 @@ fn cli_recording_uses_project_settings_then_global_and_writes_one_record() {
 
     // The retired report is replaced by the reader it used: the same daily file, read back through
     // `report::read_records`, still shows the completed call and its consent.
-    let read = read_records(&logs, None);
+    // A pinned zero offset: this case asserts counts and one record, not a date, but a test must
+    // never lean on the host's zone.
+    let read = read_records(&logs, None, &Calendar::utc());
     assert_eq!(read.files, 1);
     assert_eq!(read.unparsed, 0, "the line is a complete execution record");
     assert!(read.records.is_empty(), "no legacy call record was written");

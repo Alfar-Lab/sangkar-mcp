@@ -4,7 +4,9 @@
 //! Ported from `src/shared/telemetry/report.ts`. Both halves are pure in the sense a report needs:
 //! [`read_records`] touches the disk and nothing else, and [`aggregate`] takes records that are
 //! already in memory, with no clock, no environment and no injection point. The one clock reading
-//! the whole feature takes is `now`, a parameter of [`parse_since`].
+//! the whole feature takes is `now`, a parameter of [`parse_since`]; whose midnight a day turns over
+//! at is a [`Calendar`] parameter beside it, so [`Calendar::Local`] is a value a caller passes into
+//! the fold and never a zone this module reads for itself.
 //!
 //! Two failures are expected here and neither is fatal. A process killed between two lines of an
 //! append leaves a torn final line, so an unparseable line costs one counter and nothing else; and
@@ -20,7 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Days, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -185,11 +187,11 @@ pub struct SurfaceShare {
     pub share: f64,
 }
 
-/// One UTC day of execution records. `days` is ordered ascending by `date`, the sort key and the
-/// label at once.
+/// One calendar day of execution records, in the report's [`Calendar`]. `days` is ordered ascending
+/// by `date`, the sort key and the label at once.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ExecutionDay {
-    /// The first ten bytes of the record's `timestamp`, which is its UTC date.
+    /// The day the record's `timestamp` falls on in that calendar, `YYYY-MM-DD`.
     pub date: String,
     pub calls: u64,
     /// Status counts, ordered by key.
@@ -334,10 +336,13 @@ pub struct ReportData {
     pub window: Window,
 }
 
-/// A `--since` window: the value the caller typed, and the UTC midnight it floored to.
+/// A `--since` window: the value the caller typed, and the start of the day it floored to in the
+/// calendar it was parsed with.
 ///
-/// Every date in telemetry turns over at UTC midnight (`identity::utc_date_of`), so the bound is a
-/// day rather than an instant, and a record stamped inside that day is in the window.
+/// The bound is a day rather than an instant, and a record stamped inside that day is in the window.
+/// Which day turns over when is the host's own: the page is read by the operator of this machine, so
+/// its days are that machine's days. The daily file name stays a UTC date — `identity::utc_date_of`
+/// is a storage partition, and a file written under the old rule must keep reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Since {
     raw: String,
@@ -351,10 +356,56 @@ impl Since {
         &self.raw
     }
 
-    /// The bound itself: UTC midnight of the day the window starts on.
+    /// The bound itself: the first instant of the day the window starts on, as an instant a record's
+    /// timestamp is compared against.
     #[must_use]
     pub fn at(&self) -> DateTime<Utc> {
         self.at
+    }
+}
+
+/// The day boundary the report aggregates on: the host's own timezone, resolved per instant so a
+/// DST change inside a window is honoured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Calendar {
+    Local,
+    /// A pinned offset, so a test's dates cannot depend on the machine it runs on.
+    Fixed(FixedOffset),
+}
+
+impl Calendar {
+    /// The zero offset: the UTC day every date-shaped fixture in this tree was written against.
+    #[must_use]
+    pub fn utc() -> Self {
+        Self::Fixed(FixedOffset::east_opt(0).expect("a zero offset is a valid offset"))
+    }
+
+    /// The day `at` falls on in this calendar.
+    #[must_use]
+    pub fn date_of(&self, at: DateTime<Utc>) -> NaiveDate {
+        match self {
+            Self::Local => at.with_timezone(&Local).date_naive(),
+            Self::Fixed(offset) => at.with_timezone(offset).date_naive(),
+        }
+    }
+
+    /// The first instant of `date` in this calendar, as the instant a timestamp is compared against.
+    ///
+    /// `Local` resolves the zone per instant rather than pinning one for the window, so a window that
+    /// spans a DST change keeps its own days on both sides of it. One zone has no local midnight on
+    /// one date a year — the hour a spring-forward skips — and `earliest()` is `None` there; the
+    /// fallback is that date's UTC midnight, which starts the window on the day that was named rather
+    /// than a day later.
+    #[must_use]
+    pub fn start_of_day(&self, date: NaiveDate) -> DateTime<Utc> {
+        let naive = date.and_time(NaiveTime::MIN);
+        match self {
+            Self::Local => Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map_or_else(|| naive.and_utc(), |at| at.to_utc()),
+            Self::Fixed(offset) => naive.and_utc() - *offset,
+        }
     }
 }
 
@@ -390,41 +441,48 @@ impl std::error::Error for SinceError {}
 
 const DATE_LENGTH: usize = 10;
 
-/// `YYYY-MM-DD` is a calendar day, `Nd` is "N days before `now`", and both floor to UTC midnight.
+/// `YYYY-MM-DD` is a calendar day, `Nd` is "N days before `now`", and both floor to the start of a
+/// day in `calendar`.
 ///
 /// The two forms are the whole set: the verb's help offers `--since <YYYY-MM-DD|Nd>` and nothing
 /// else, so `24h`, `7` and `1w` are refused rather than guessed at.
-pub fn parse_since(raw: &str, now: DateTime<Utc>) -> Result<Since, SinceError> {
-    if let Some(at) = utc_midnight_of(raw) {
+pub fn parse_since(
+    raw: &str,
+    now: DateTime<Utc>,
+    calendar: &Calendar,
+) -> Result<Since, SinceError> {
+    if let Some(date) = date_of_literal(raw) {
         return Ok(Since {
             raw: raw.to_owned(),
-            at,
+            at: calendar.start_of_day(date),
         });
     }
     let refusal = || SinceError {
         raw: raw.to_owned(),
     };
     let days = days_of(raw).ok_or_else(refusal)?;
-    // The offset is applied to the instant and the result floored to the UTC day, so `7d` at 13:45
-    // reaches back seven days and then to that morning: the window is whole days, not a rolling one.
-    let shifted = now
+    // The count is subtracted on the calendar, not on the instant, and the result floored there: a
+    // page that reads `setDate(-N)` reaches back N local days across a DST week, and subtracting N
+    // times 24 hours from the clock reading would land a day early or a day late there.
+    let today = calendar.date_of(now);
+    let date = today
         .checked_sub_days(Days::new(u64::from(days)))
         .ok_or_else(refusal)?;
     Ok(Since {
         raw: raw.to_owned(),
-        at: start_of_utc_day(shifted),
+        at: calendar.start_of_day(date),
     })
 }
 
 /// The shape test the CLI runs before any IO, so a refusal leaves no directory touched.
 #[must_use]
 pub fn is_since_literal(raw: &str) -> bool {
-    utc_midnight_of(raw).is_some() || days_of(raw).is_some()
+    date_of_literal(raw).is_some() || days_of(raw).is_some()
 }
 
-/// The turn of the day is UTC everywhere else in telemetry, so it is here. A `--since` date is read
-/// as a calendar day, not as an instant: there is no time of day to supply.
-fn utc_midnight_of(raw: &str) -> Option<DateTime<Utc>> {
+/// The day a `--since` date names. It is read as a calendar day, not as an instant: there is no time
+/// of day to supply, and the zone the day starts in is [`Calendar`]'s to decide.
+fn date_of_literal(raw: &str) -> Option<NaiveDate> {
     if !is_date_literal(raw) {
         return None;
     }
@@ -437,8 +495,7 @@ fn utc_midnight_of(raw: &str) -> Option<DateTime<Utc>> {
     if year < 100 {
         return None;
     }
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
-    Some(date.and_time(NaiveTime::MIN).and_utc())
+    NaiveDate::from_ymd_opt(year, month, day)
 }
 
 /// `^\d{4}-\d{2}-\d{2}$`: four digits, a dash, two digits, a dash, two digits, ASCII only.
@@ -461,16 +518,12 @@ fn days_of(raw: &str) -> Option<u32> {
     digits.parse::<u32>().ok().filter(|days| *days >= 1)
 }
 
-fn start_of_utc_day(at: DateTime<Utc>) -> DateTime<Utc> {
-    at.date_naive().and_time(NaiveTime::MIN).and_utc()
-}
-
 /// The `<dir>/<date>.jsonl` layout the sink writes, read back and folded.
 ///
 /// Only daily files are records, and the name is the file's date rather than the line's, so the read
 /// order below is a stable starting order only — nothing aggregated depends on it.
 #[must_use]
-pub fn read_records(dir: &Path, since: Option<Since>) -> TelemetryReadResult {
+pub fn read_records(dir: &Path, since: Option<Since>, calendar: &Calendar) -> TelemetryReadResult {
     let files = jsonl_files_of(dir);
     let window = since.as_ref();
     let mut records: Vec<TelemetryRecord> = Vec::new();
@@ -508,6 +561,7 @@ pub fn read_records(dir: &Path, since: Option<Since>) -> TelemetryReadResult {
         &executions,
         unparsed,
         since.as_ref().map(Since::raw),
+        calendar,
     );
     TelemetryReadResult {
         files: files.len(),
@@ -685,8 +739,8 @@ fn has_type(value: Option<&Value>, kind: FieldType) -> bool {
 /// The reader's own result carries the other two facts, so it calls [`aggregate_with`] instead; both
 /// produce the same numbers for the same records.
 #[must_use]
-pub fn aggregate(records: &[TelemetryRecord]) -> ReportData {
-    aggregate_with(records, 0, None)
+pub fn aggregate(records: &[TelemetryRecord], calendar: &Calendar) -> ReportData {
+    aggregate_with(records, 0, None, calendar)
 }
 
 /// The fold. Everything that leaves here is ordered by its own keys — `tools` by name, every mix by
@@ -695,14 +749,17 @@ pub fn aggregate(records: &[TelemetryRecord]) -> ReportData {
 /// A run row's `unresolved_ratio` is the one ratio copied as recorded, not re-rounded.
 ///
 /// `unparsed` and `since` are the two facts a record list does not carry: a section of the
-/// machine-wide page sums the first over its directories and labels itself with the second.
+/// machine-wide page sums the first over its directories and labels itself with the second. `calendar`
+/// is the third: the days `totals.days`, `unresolved_trend` and `execution_summary.days` group on are
+/// that calendar's days, so two callers folding the same records in two zones disagree on purpose.
 #[must_use]
 pub fn aggregate_with(
     records: &[TelemetryRecord],
     unparsed: usize,
     since: Option<&str>,
+    calendar: &Calendar,
 ) -> ReportData {
-    aggregate_with_executions(records, &[], unparsed, since)
+    aggregate_with_executions(records, &[], unparsed, since, calendar)
 }
 
 #[must_use]
@@ -711,6 +768,7 @@ pub fn aggregate_with_executions(
     executions: &[ExecutionRecord],
     unparsed: usize,
     since: Option<&str>,
+    calendar: &Calendar,
 ) -> ReportData {
     let mut by_tool: BTreeMap<String, ToolAccumulator> = BTreeMap::new();
     let mut status_mix: Tally = BTreeMap::new();
@@ -781,9 +839,14 @@ pub fn aggregate_with_executions(
         .collect();
     runs.sort_by(|left, right| compare_runs(left, right));
 
-    let mut trend_by_day: BTreeMap<&str, TrendAccumulator> = BTreeMap::new();
+    let mut trend_by_day: BTreeMap<String, TrendAccumulator> = BTreeMap::new();
     for run in &runs {
-        let entry = trend_by_day.entry(day_of(&run.ts)).or_default();
+        // A run whose `ts` will not parse has no day: it leaves the trend, and still counts in
+        // `totals.index_runs` and in the run table below.
+        let Some(day) = day_of(&run.ts, calendar) else {
+            continue;
+        };
+        let entry = trend_by_day.entry(day).or_default();
         entry.total += run.unresolved_ratio;
         entry.runs += 1;
     }
@@ -803,14 +866,18 @@ pub fn aggregate_with_executions(
     }
 
     // `install_id` groups records from one host-day without being kept: only the count leaves here.
+    // A record whose `ts` will not parse is still counted by `totals.records` and in every mix; it
+    // only drops out of the day-keyed structures, so `totals.days` counts the days it could date.
     let mut install_ids: HashSet<&str> = HashSet::new();
-    let mut record_days: HashSet<&str> = HashSet::new();
+    let mut record_days: HashSet<String> = HashSet::new();
     let mut first_ts: Option<&str> = None;
     let mut last_ts: Option<&str> = None;
     for record in records {
         install_ids.insert(record.install_id());
         let ts = record.ts();
-        record_days.insert(day_of(ts));
+        if let Some(day) = day_of(ts, calendar) {
+            record_days.insert(day);
+        }
         if first_ts.is_none_or(|first| ts < first) {
             first_ts = Some(ts);
         }
@@ -820,7 +887,9 @@ pub fn aggregate_with_executions(
     }
     for execution in executions {
         let ts = execution.timestamp.as_str();
-        record_days.insert(day_of(ts));
+        if let Some(day) = day_of(ts, calendar) {
+            record_days.insert(day);
+        }
         if first_ts.is_none_or(|first| ts < first) {
             first_ts = Some(ts);
         }
@@ -843,7 +912,7 @@ pub fn aggregate_with_executions(
     let unresolved_trend: Vec<TrendPoint> = trend_by_day
         .into_iter()
         .map(|(date, entry)| TrendPoint {
-            date: date.to_owned(),
+            date,
             ratio: round4(entry.total / entry.runs as f64),
             runs: entry.runs,
         })
@@ -857,7 +926,7 @@ pub fn aggregate_with_executions(
     let mut execution_statuses: Tally = BTreeMap::new();
     let mut functions_by_name: BTreeMap<&str, FunctionAccumulator> = BTreeMap::new();
     let mut surface_calls: Tally = BTreeMap::new();
-    let mut execution_days: BTreeMap<&str, ExecutionDayAccumulator> = BTreeMap::new();
+    let mut execution_days: BTreeMap<String, ExecutionDayAccumulator> = BTreeMap::new();
     for execution in executions {
         let duration = execution.duration_ms as f64;
         execution_durations.push(duration);
@@ -868,9 +937,12 @@ pub fn aggregate_with_executions(
         function.durations.push(duration);
         bump(&mut function.statuses, &execution.status);
         bump(&mut surface_calls, surface_of(&execution.function));
-        let day = execution_days
-            .entry(day_of(&execution.timestamp))
-            .or_default();
+        // Same rule as the legacy records: an unreadable `timestamp` stays in every count above and
+        // in `totals.execution_records`, and only the per-day row is the one it cannot join.
+        let Some(day) = day_of(&execution.timestamp, calendar) else {
+            continue;
+        };
+        let day = execution_days.entry(day).or_default();
         day.calls += 1;
         bump(&mut day.statuses, &execution.status);
     }
@@ -913,7 +985,7 @@ pub fn aggregate_with_executions(
     let days: Vec<ExecutionDay> = execution_days
         .into_iter()
         .map(|(date, accumulator)| ExecutionDay {
-            date: date.to_owned(),
+            date,
             calls: accumulator.calls,
             statuses: accumulator.statuses,
         })
@@ -1121,9 +1193,14 @@ fn bump(tally: &mut Tally, key: &str) {
     *tally.entry(key.to_owned()).or_insert(0) += 1;
 }
 
-/// ISO-8601 in UTC puts the UTC date in the first ten bytes, which is the whole group key.
-fn day_of(ts: &str) -> &str {
-    ts.get(..10).unwrap_or(ts)
+/// The calendar day a timestamp falls on, as `YYYY-MM-DD`; `None` when the stamp will not parse.
+///
+/// `ISO-8601` day strings sort chronologically, so one string is both the group key and the sort key.
+/// An unparsable stamp used to be read as its first ten bytes — the UTC date, which is now the wrong
+/// date — so the conversion goes through [`Calendar`] and every caller handles the `None`.
+fn day_of(ts: &str, calendar: &Calendar) -> Option<String> {
+    let at = DateTime::parse_from_rfc3339(ts).ok()?;
+    Some(calendar.date_of(at.to_utc()).format("%Y-%m-%d").to_string())
 }
 
 /// Four decimals is the report's precision; more would only describe float noise.

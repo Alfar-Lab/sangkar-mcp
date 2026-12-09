@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 
 use sangkar_core::errors::ErrorCode;
@@ -23,8 +23,9 @@ use sangkar_telemetry::record::{
     SessionMode, call_record_of, session_record_of,
 };
 use sangkar_telemetry::report::{
-    ArgNameCount, Coverage, DurationStats, IndexRunRow, Relations, ReportData, TelemetryRecord,
-    ToolStats, Totals, TruncationSummary, aggregate, is_since_literal, parse_since, read_records,
+    ArgNameCount, Calendar, Coverage, DurationStats, IndexRunRow, Relations, ReportData,
+    TelemetryRecord, ToolStats, Totals, TruncationSummary, aggregate, is_since_literal,
+    parse_since, read_records,
 };
 
 /// The fixture stamp the TypeScript suite uses.
@@ -213,7 +214,7 @@ fn three_tools_produce_the_exact_counts_and_mixes() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.files, 1);
     assert_eq!(read.unparsed, 0);
     assert_eq!(
@@ -283,7 +284,7 @@ fn duration_ms_one_to_a_hundred_gives_p50_50_p95_95_mean_50_5_and_max_100() {
         .collect();
     write_jsonl(dir.path(), "2026-11-18.jsonl", &lines);
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.data.tools.len(), 1);
     assert_eq!(read.data.tools[0].calls, 100);
     assert_eq!(
@@ -312,7 +313,7 @@ fn the_percentile_is_nearest_rank_and_never_interpolated() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(
         read.data.tools[0].duration_ms,
         DurationStats {
@@ -340,7 +341,7 @@ fn two_tools_report_their_own_p50_and_p95() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(sorted_tools(&read.data), ["search", "trace"]);
     let search = &read.data.tools[0];
     assert_eq!(search.duration_ms.p50, 5.0);
@@ -381,7 +382,7 @@ fn two_truncated_of_four_calls_is_rate_half_and_the_eq_ratio_matches_the_fixture
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(
         read.data.truncation,
         TruncationSummary {
@@ -418,7 +419,7 @@ fn two_truncated_of_four_calls_is_rate_half_and_the_eq_ratio_matches_the_fixture
 // -------------------------------------------------------------------------------------------
 
 #[test]
-fn two_utc_dates_give_two_trend_points_in_chronological_order() {
+fn two_local_days_give_two_trend_points_in_chronological_order() {
     let dir = TempDir::new("report-trend");
     write_jsonl(
         dir.path(),
@@ -439,7 +440,7 @@ fn two_utc_dates_give_two_trend_points_in_chronological_order() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.data.unresolved_trend.len(), 2);
     assert_eq!(read.data.unresolved_trend[0].date, "2026-11-17");
     assert_eq!(read.data.unresolved_trend[0].ratio, 0.25);
@@ -485,7 +486,7 @@ fn the_run_table_is_chronological_and_carries_the_file_counters() {
     // Read order is the reverse of recorded order: only `ts` may decide the table.
     write_jsonl(dir.path(), "2026-11-19.jsonl", &[later, earlier]);
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(
         read.data.index_runs,
         vec![
@@ -539,7 +540,11 @@ fn compact_execution_lines_are_read_filtered_counted_and_not_misclassified() {
         &[before.to_string(), legacy.to_string(), current.to_string()],
     );
 
-    let read = read_records(dir.path(), Some(parse_since("2026-11-18", now()).unwrap()));
+    let read = read_records(
+        dir.path(),
+        Some(parse_since("2026-11-18", now(), &Calendar::utc()).unwrap()),
+        &Calendar::utc(),
+    );
     assert_eq!(read.records.len(), 0);
     assert_eq!(read.executions.len(), 2);
     assert_eq!(read.executions[0].function, "cli.status");
@@ -579,7 +584,7 @@ fn three_good_and_one_malformed_line_reports_three_records_and_one_unparsed() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.files, 1);
     assert_eq!(read.records.len(), 3);
     assert_eq!(read.unparsed, 1);
@@ -603,7 +608,7 @@ fn torn_non_object_and_mistyped_lines_cost_one_unparsed_count_each_and_nothing_e
         ],
     );
 
-    let first = read_records(dir.path(), None);
+    let first = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(first.files, 1);
     assert_eq!(first.records.len(), 2);
     assert_eq!(first.unparsed, 2);
@@ -623,7 +628,7 @@ fn torn_non_object_and_mistyped_lines_cost_one_unparsed_count_each_and_nothing_e
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.files, 2);
     assert_eq!(read.records.len(), 2);
     assert_eq!(read.unparsed, 5);
@@ -651,7 +656,7 @@ fn torn_non_object_and_mistyped_lines_cost_one_unparsed_count_each_and_nothing_e
 #[test]
 fn a_missing_directory_is_an_empty_window_and_never_an_error() {
     let dir = TempDir::new("report-empty");
-    let read = read_records(&dir.path().join("rotated-away"), None);
+    let read = read_records(&dir.path().join("rotated-away"), None, &Calendar::utc());
 
     assert_eq!(read.files, 0);
     assert!(read.records.is_empty());
@@ -661,7 +666,7 @@ fn a_missing_directory_is_an_empty_window_and_never_an_error() {
     assert!(read.data.status_mix.is_empty());
     assert_eq!(read.data.window.first_ts, None);
     assert_eq!(read.data.window.last_ts, None);
-    assert_eq!(read.data, aggregate(&[]));
+    assert_eq!(read.data, aggregate(&[], &Calendar::utc()));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -715,7 +720,7 @@ fn execution_summary_folds_functions_surfaces_and_days_in_their_orders() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.unparsed, 0);
     let summary = &read.data.execution_summary;
     assert_eq!(summary.calls, 5);
@@ -808,7 +813,7 @@ fn a_window_without_executions_folds_to_zeros_and_serialises_empty_vectors() {
     let dir = TempDir::new("report-execution-empty");
     write_jsonl(dir.path(), "2026-11-18.jsonl", &[call_line(json!({}))]);
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     let summary = &read.data.execution_summary;
     assert_eq!(summary.calls, 0);
     assert_eq!(
@@ -826,7 +831,7 @@ fn a_window_without_executions_folds_to_zeros_and_serialises_empty_vectors() {
     assert!(summary.days.is_empty());
     // The one-argument fold passes no executions at all, so it carries the same zeroed summary.
     assert_eq!(
-        aggregate(&[]).execution_summary,
+        aggregate(&[], &Calendar::utc()).execution_summary,
         read.data.execution_summary
     );
 
@@ -852,6 +857,14 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// A pinned whole-hour offset: `7` is `+07:00`, `-5` is `-05:00`. Every case below that cares which
+/// day a stamp lands on names its calendar this way, so no test depends on the host's zone.
+fn calendar_of(hours: i32) -> Calendar {
+    Calendar::Fixed(
+        FixedOffset::east_opt(hours * 3_600).expect("a whole-hour offset is inside the range"),
+    )
+}
+
 #[test]
 fn only_a_calendar_day_or_nd_with_n_at_least_one_is_a_literal() {
     assert!(is_since_literal("2026-11-01"));
@@ -873,15 +886,15 @@ fn only_a_calendar_day_or_nd_with_n_at_least_one_is_a_literal() {
             "{rejected} is not a since literal"
         );
         assert!(
-            parse_since(rejected, now()).is_err(),
+            parse_since(rejected, now(), &Calendar::utc()).is_err(),
             "{rejected} must be refused"
         );
     }
 }
 
 #[test]
-fn seven_d_is_now_minus_seven_days_floored_to_the_utc_day() {
-    let since = parse_since("7d", now()).expect("7d is a literal");
+fn seven_d_is_now_minus_seven_days_floored_to_the_local_day() {
+    let since = parse_since("7d", now(), &Calendar::utc()).expect("7d is a literal");
 
     assert_eq!(since.raw(), "7d");
     assert_eq!(iso(since.at()), "2026-11-11T00:00:00.000Z");
@@ -892,14 +905,15 @@ fn seven_d_is_now_minus_seven_days_floored_to_the_utc_day() {
         TimeDelta::days(7) + TimeDelta::milliseconds((13 * 3_600 + 45 * 60 + 23) * 1_000)
     );
 
-    let day = parse_since("2026-11-01", now()).expect("a calendar day is a literal");
+    let day =
+        parse_since("2026-11-01", now(), &Calendar::utc()).expect("a calendar day is a literal");
     assert_eq!(iso(day.at()), "2026-11-01T00:00:00.000Z");
     assert_eq!(day.raw(), "2026-11-01");
 }
 
 #[test]
 fn a_refused_since_value_says_which_forms_are_accepted() {
-    let refusal = parse_since("24h", now()).expect_err("24h is refused");
+    let refusal = parse_since("24h", now(), &Calendar::utc()).expect_err("24h is refused");
     assert_eq!(refusal.raw(), "24h");
     assert_eq!(
         refusal.to_string(),
@@ -920,11 +934,11 @@ fn since_filters_by_the_records_own_ts() {
         ],
     );
 
-    let unfiltered = read_records(dir.path(), None);
+    let unfiltered = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(unfiltered.records.len(), 3);
 
-    let since = parse_since("7d", now()).expect("7d is a literal");
-    let read = read_records(dir.path(), Some(since));
+    let since = parse_since("7d", now(), &Calendar::utc()).expect("7d is a literal");
+    let read = read_records(dir.path(), Some(since), &Calendar::utc());
     assert_eq!(read.files, 1);
     assert_eq!(read.unparsed, 0);
     assert_eq!(
@@ -961,7 +975,7 @@ fn argument_names_are_ordered_by_count_then_by_name() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     // Two calls each for `depth` and `query`, so the tie is broken by name, not by read order.
     assert_eq!(
         read.data.arg_names,
@@ -1000,7 +1014,7 @@ fn sessions_are_broken_down_three_ways_and_the_window_spans_every_kind() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.data.totals.records, 3);
     assert_eq!(read.data.totals.sessions, 2);
     assert_eq!(read.data.totals.calls, 1);
@@ -1072,7 +1086,7 @@ fn a_line_the_recorder_writes_is_a_record_the_report_reads() {
         ],
     );
 
-    let read = read_records(dir.path(), None);
+    let read = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(read.unparsed, 0);
     assert_eq!(read.records.len(), 2);
     assert_eq!(read.records[0].kind(), Kind::Call);
@@ -1106,11 +1120,149 @@ fn two_folds_of_one_window_agree_with_the_one_argument_aggregate() {
         ],
     );
 
-    let first = read_records(dir.path(), None);
-    let second = read_records(dir.path(), None);
+    let first = read_records(dir.path(), None, &Calendar::utc());
+    let second = read_records(dir.path(), None, &Calendar::utc());
     assert_eq!(first.data, second.data);
     // A clean window with no `since` carries no fact the records do not: the two entry points agree.
-    assert_eq!(aggregate(&first.records), first.data);
+    assert_eq!(aggregate(&first.records, &Calendar::utc()), first.data);
+}
+
+// -------------------------------------------------------------------------------------------
+// The calendar the days turn over in
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn the_local_calendar_starts_its_day_within_a_timezone_of_utc_midnight() {
+    // The host's own zone is never pinned, so this is the one assertion about it that can hold
+    // anywhere: every real offset is between UTC-12:00 and UTC+14:00. It exercises the `Local` arm —
+    // the zone lookup and the skipped-midnight fallback — which no other case here can.
+    let date = NaiveDate::from_ymd_opt(2026, 11, 18).expect("a real date");
+    let utc = Calendar::utc().start_of_day(date);
+    let local = Calendar::Local.start_of_day(date);
+    let drift = local.signed_duration_since(utc).num_hours().abs();
+    assert!(
+        drift <= 26,
+        "the host zone is a real one, not {drift}h from UTC"
+    );
+}
+
+#[test]
+fn a_plus_seven_calendar_puts_a_late_utc_execution_on_the_next_local_day() {
+    let dir = TempDir::new("report-calendar-east");
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        &[execution_line(json!({
+            "timestamp": "2026-11-18T17:30:00.000Z",
+            "function": "mcp.search",
+            "status": "ok",
+        }))],
+    );
+
+    // The same stamp is still the 18th in UTC, which is what makes the next assertion the offset's.
+    let utc = read_records(dir.path(), None, &Calendar::utc());
+    assert_eq!(utc.data.execution_summary.days[0].date, "2026-11-18");
+
+    // 17:30Z is 00:30 on the 19th at +07:00, so that is the day the row belongs to.
+    let local = read_records(dir.path(), None, &calendar_of(7));
+    let days = &local.data.execution_summary.days;
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0].date, "2026-11-19");
+    assert_eq!(days[0].calls, 1);
+    assert_eq!(days[0].statuses, tally(&[("ok", 1)]));
+    // `totals.days` counts the same local date, so the header and the panel cannot disagree.
+    assert_eq!(local.data.totals.days, 1);
+    assert_eq!(local.data.totals.execution_records, 1);
+}
+
+#[test]
+fn a_minus_five_calendar_keeps_an_early_utc_execution_on_the_previous_local_day() {
+    let dir = TempDir::new("report-calendar-west");
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        // 22:00 on the 17th at -05:00: the evening before its own UTC date.
+        &[execution_line(
+            json!({ "timestamp": "2026-11-18T03:00:00.000Z" }),
+        )],
+    );
+
+    let read = read_records(dir.path(), None, &calendar_of(-5));
+    assert_eq!(read.data.execution_summary.days[0].date, "2026-11-17");
+    assert_eq!(read.data.execution_summary.days[0].calls, 1);
+    assert_eq!(read.data.totals.days, 1);
+}
+
+#[test]
+fn seven_d_reaches_back_seven_local_days_not_seven_times_twenty_four_hours() {
+    let since = parse_since("7d", now(), &calendar_of(7)).expect("7d is a literal");
+
+    // 13:45Z is 20:45 on the 18th at +07:00, so the window starts at that day's local midnight seven
+    // days back, which is 17:00Z on the 10th. An instant subtraction would have answered midnight of
+    // the 11th in UTC.
+    assert_eq!(since.raw(), "7d");
+    assert_eq!(iso(since.at()), "2026-11-10T17:00:00.000Z");
+}
+
+#[test]
+fn a_date_literal_floors_to_that_day_s_local_midnight() {
+    let since =
+        parse_since("2026-11-01", now(), &calendar_of(7)).expect("a calendar day is a literal");
+
+    assert_eq!(since.raw(), "2026-11-01");
+    assert_eq!(iso(since.at()), "2026-10-31T17:00:00.000Z");
+}
+
+#[test]
+fn an_unresolved_trend_date_moves_with_the_calendar() {
+    let dir = TempDir::new("report-calendar-trend");
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        // Just after local midnight at +07:00, and still the evening of the 18th in UTC.
+        &[index_run_line(json!({
+            "ts": "2026-11-18T17:30:00.000Z",
+            "unresolved_ratio": 0.5,
+        }))],
+    );
+
+    let utc = read_records(dir.path(), None, &Calendar::utc());
+    assert_eq!(utc.data.unresolved_trend[0].date, "2026-11-18");
+
+    let local = read_records(dir.path(), None, &calendar_of(7));
+    assert_eq!(local.data.unresolved_trend.len(), 1);
+    assert_eq!(local.data.unresolved_trend[0].date, "2026-11-19");
+    assert_eq!(local.data.unresolved_trend[0].runs, 1);
+    assert_eq!(local.data.totals.days, 1);
+}
+
+#[test]
+fn a_run_whose_ts_will_not_parse_stays_counted_and_leaves_the_trend() {
+    let dir = TempDir::new("report-calendar-unreadable");
+    write_jsonl(
+        dir.path(),
+        "2026-11-18.jsonl",
+        &[
+            // `ts` is a string, so the required-field table accepts the line; it is not a stamp, so
+            // it has no day. It must still be a record, and must not fail the fold.
+            index_run_line(json!({ "ts": "not-a-timestamp", "unresolved_ratio": 0.9 })),
+            index_run_line(json!({ "ts": "2026-11-18T12:00:00.000Z", "unresolved_ratio": 0.5 })),
+        ],
+    );
+
+    let read = read_records(dir.path(), None, &Calendar::utc());
+    assert_eq!(read.unparsed, 0);
+    assert_eq!(read.records.len(), 2);
+    assert_eq!(read.data.totals.records, 2);
+    assert_eq!(read.data.totals.index_runs, 2);
+    // The run table keeps both rows: it orders them, it does not date them.
+    assert_eq!(read.data.index_runs.len(), 2);
+    // Only the dated run builds a point, and the undated one is absent rather than zero.
+    assert_eq!(read.data.unresolved_trend.len(), 1);
+    assert_eq!(read.data.unresolved_trend[0].date, "2026-11-18");
+    assert_eq!(read.data.unresolved_trend[0].ratio, 0.5);
+    assert_eq!(read.data.unresolved_trend[0].runs, 1);
+    assert_eq!(read.data.totals.days, 1);
 }
 
 // -------------------------------------------------------------------------------------------
