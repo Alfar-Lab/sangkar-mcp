@@ -46,7 +46,7 @@ export default function DetailPanels({ report }) {
           <h3 id="telemetry-detail-tools" class={HEADING}>Tools · Per-tool latency</h3>
           <Table
             caption="Per-tool counts and latency (ms)"
-            headers={['Tool', 'Calls', 'Statuses', 'Error codes', 'p50', 'p95', 'Mean', 'Max', 'Truncated', 'eq / gte']}
+            headers={['Tool', 'Calls', 'Statuses', 'Error codes', 'p50 (ms)', 'p95 (ms)', 'Mean (ms)', 'Max (ms)', 'Truncated', 'eq / gte']}
             rows={tools.map(tool => [
               text(tool?.tool),
               number(tool?.calls),

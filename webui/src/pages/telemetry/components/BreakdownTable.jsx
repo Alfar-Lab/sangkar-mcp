@@ -7,9 +7,9 @@ const COLUMNS = [
   { key: 'ok', label: 'Ok', numeric: true, tone: 'text-accent' },
   { key: 'notFound', label: 'Not Found', numeric: true, tone: 'text-warning' },
   { key: 'error', label: 'Error', numeric: true, tone: 'text-danger' },
-  { key: 'p50', label: 'p50', numeric: true },
-  { key: 'p95', label: 'p95', numeric: true },
-  { key: 'max', label: 'Max', numeric: true },
+  { key: 'p50', label: 'p50 (ms)', numeric: true },
+  { key: 'p95', label: 'p95 (ms)', numeric: true },
+  { key: 'max', label: 'Max (ms)', numeric: true },
 ];
 
 const INITIAL_SORT = { key: 'calls', direction: 'desc' };

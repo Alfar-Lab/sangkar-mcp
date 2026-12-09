@@ -3,7 +3,7 @@ import { useState } from 'preact/hooks';
 import { ChevronDown } from 'lucide-preact';
 import { eventCounts, filterExecutions, localStamp, number, relativeTo, statusClass, text } from '../helper.ts';
 
-const HEADERS = ['Time', 'Function', 'Status', 'Exit', 'Error Code', 'Duration', 'Args'];
+const HEADERS = ['Time', 'Function', 'Status', 'Exit', 'Error Code', 'Duration (ms)', 'Args'];
 
 const CHIPS = [
   { id: 'all', label: 'All' },

@@ -274,7 +274,8 @@ Errors use `{"error":{"code":"...","message":"..."}}` (`rust/crates/sangkar-cli/
   with execution calls over the days the window spans, drawn as a per-day sparkline. **Surface
   Distribution** splits the window's execution calls by the prefix before the first `.` of the recorded
   function name (`other` when a name has none — the rule the recorder applies), and **Execution
-  Breakdown** is one row per function with calls, ok / not found / error, p50, p95 and max, sorted in the
+  Breakdown** is one row per function with calls, ok / not found / error, and p50, p95 and max duration in
+  milliseconds (each column header carries the unit), sorted in the
   browser: a header click toggles the direction, a new key opens on descending, and ties fall back to the
   function name. Chips above it split the table by the same surface rule — All, WebUI, MCP and CLI, plus
   Other only when a recorded name has a prefix the page has no chip for — and each chip carries how many
