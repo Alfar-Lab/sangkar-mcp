@@ -16,12 +16,17 @@
 //! until it is re-opened (`DATABASE.md` §4).
 
 use std::collections::VecDeque;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use rusqlite::{CachedStatement, Connection, OpenFlags, OptionalExtension};
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::log;
+
+use crate::migrations::{META_SCHEMA_VERSION, schema_version};
+use crate::schema::META_PROJECT_ROOT;
 
 /// `DATABASE.md` §3.7, reader column.
 const READER_CACHE_SIZE: i64 = -16_384;
@@ -434,9 +439,211 @@ fn assert_filesystem_path(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// What a graph file says about its own owner and schema, read without writing to it.
+///
+/// `project_root` is `None` when `meta` has no `project_root` row: the graph never recorded a tree.
+/// That is a fact about the file, not a failure, so a caller can tell "no owner" from "another owner".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphIdentity {
+    pub project_root: Option<String>,
+    pub schema_version: i64,
+}
+
+/// The sidecars SQLite leaves beside a database. A non-empty one can hold writes the main file does
+/// not yet contain.
+const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
+/// The 100-byte database header. Bytes 18 and 19 are the file-format write and read versions:
+/// `1` is a rollback journal, `2` is WAL.
+const HEADER_LEN: usize = 100;
+const SQLITE_MAGIC: [u8; 16] = *b"SQLite format 3\0";
+const ROLLBACK_FORMAT: u8 = 1;
+const WAL_FORMAT: u8 = 2;
+
+/// Reads the owner and schema of a graph file without writing to it, so a writer about to open the
+/// path can be refused before it touches anything.
+///
+/// Checks run in this order and every refusal leaves the directory as it was:
+/// 1. a URI-shaped path is refused, as in [`open_reader`];
+/// 2. an absent file is `Ok(None)`, the only success without a graph;
+/// 3. a non-empty `-wal`, `-shm` or `-journal` is refused, since it may hold writes the main file
+///    lacks; a zero-length one is what a clean close leaves and holds nothing to lose;
+/// 4. a header that is not SQLite, or that says WAL, is refused: the log may sit elsewhere;
+/// 5. `meta` must have a `schema_version` that is an integer from 1 up to [`schema_version`];
+///    above it is `schema_too_new`, and a missing table or row is an error, never `None`.
+///
+/// The file is opened `immutable=1`, which promises SQLite the bytes cannot change under it, so no
+/// hot-journal or WAL recovery runs. It is not `open_reader`: that applies PRAGMAs and can leave a
+/// `-shm` behind. The caller must still hold the path under the writer lock and check it again there;
+/// this only reports what the file says now.
+pub fn inspect_graph_identity(path: &Path) -> Result<Option<GraphIdentity>, AppError> {
+    assert_filesystem_path(path)?;
+    match fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(AppError::internal(format!(
+                "cannot stat {}: {error}",
+                path.display()
+            )));
+        }
+    }
+    refuse_nonempty_sidecar(path)?;
+    refuse_unsealed_header(path)?;
+
+    let flags = OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(immutable_uri(path), flags).map_err(|error| {
+        AppError::internal(format!("cannot open {} read-only: {error}", path.display()))
+    })?;
+    read_identity(&conn, path).map(Some)
+}
+
+fn refuse_nonempty_sidecar(path: &Path) -> Result<(), AppError> {
+    for suffix in SIDECAR_SUFFIXES {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = PathBuf::from(name);
+        match fs::metadata(&sidecar) {
+            Ok(meta) if meta.len() > 0 => {
+                return Err(AppError::internal(format!(
+                    "{} holds {} bytes; the graph may have writes the main file lacks",
+                    sidecar.display(),
+                    meta.len()
+                ))
+                .with_hint(
+                    "let the owning writer checkpoint and close the graph; the probe never repairs or removes it",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(AppError::internal(format!(
+                    "cannot stat {}: {error}",
+                    sidecar.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refuse_unsealed_header(path: &Path) -> Result<(), AppError> {
+    let mut header = [0_u8; HEADER_LEN];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|error| {
+            AppError::internal(format!(
+                "cannot read the header of {}: {error}",
+                path.display()
+            ))
+            .with_hint("the file is truncated or not a sangkar graph")
+        })?;
+    if header[..16] != SQLITE_MAGIC {
+        return Err(
+            AppError::internal(format!("{} is not a SQLite database", path.display())).with_hint(
+                "the graph is corrupt or not a sangkar graph; rebuild it, do not repair it",
+            ),
+        );
+    }
+    let (write, read) = (header[18], header[19]);
+    if write == WAL_FORMAT || read == WAL_FORMAT {
+        return Err(AppError::internal(format!(
+            "{} is in WAL mode; its -wal may hold newer data",
+            path.display()
+        ))
+        .with_hint("let the writer checkpoint and close the graph before it is probed"));
+    }
+    if write != ROLLBACK_FORMAT || read != ROLLBACK_FORMAT {
+        return Err(AppError::internal(format!(
+            "{} has file format {write}/{read}, not {ROLLBACK_FORMAT}/{ROLLBACK_FORMAT}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_identity(conn: &Connection, path: &Path) -> Result<GraphIdentity, AppError> {
+    let read_meta = |key: &str| -> Result<Option<String>, AppError> {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(|error| {
+            AppError::internal(format!(
+                "cannot read meta.{key} in {}: {error}",
+                path.display()
+            ))
+            .with_hint("the file is not a migrated sangkar graph")
+        })
+    };
+
+    let project_root = read_meta(META_PROJECT_ROOT)?;
+    let raw = read_meta(META_SCHEMA_VERSION)?.ok_or_else(|| {
+        AppError::internal(format!(
+            "{} has no meta.{META_SCHEMA_VERSION}",
+            path.display()
+        ))
+        .with_hint("the file is not a migrated sangkar graph")
+    })?;
+    let version: i64 = raw.trim().parse().map_err(|_| {
+        AppError::internal(format!(
+            "meta.{META_SCHEMA_VERSION} of {} is {raw:?}, not an integer",
+            path.display()
+        ))
+    })?;
+    if version < 1 {
+        return Err(AppError::internal(format!(
+            "meta.{META_SCHEMA_VERSION} of {} is {version}, not a migrated version",
+            path.display()
+        )));
+    }
+    let built = schema_version();
+    if version > built {
+        return Err(AppError::new(
+            ErrorCode::SCHEMA_TOO_NEW,
+            format!(
+                "{} schema_version {version} is newer than this build ({built})",
+                path.display()
+            ),
+        )
+        .with_hint("upgrade sangkar; this build will not downgrade the graph"));
+    }
+    Ok(GraphIdentity {
+        project_root,
+        schema_version: version,
+    })
+}
+
+/// The `file:` URI that opens `path` with `immutable=1`, with every byte SQLite would read as URI
+/// syntax percent-encoded.
+///
+/// SQLite parses the URI itself: a raw `?` starts a query, a raw `#` starts a fragment, and a raw
+/// `%` begins an escape. Encoding per byte means `%` becomes `%25` first and is never escaped twice.
+/// Separators stay literal: `/` everywhere, and on Windows `\` becomes `/` and the drive `:` is kept,
+/// so `C:\graph #1.db` becomes `file:C:/graph%20%231.db`. Bytes, not text, are encoded, so a
+/// non-UTF-8 Unix name reaches SQLite unchanged.
+fn immutable_uri(path: &Path) -> String {
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (cfg!(windows) && matches!(byte, b':' | b'\\'));
+        if !keep {
+            uri.push_str(&format!("%{byte:02X}"));
+        } else if cfg!(windows) && byte == b'\\' {
+            uri.push('/');
+        } else {
+            uri.push(char::from(byte));
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ConnMode, pragmas};
+    use super::{ConnMode, immutable_uri, pragmas};
 
     /// The two sets are a contract with `src/shared/store/db.ts`: the order decides whether
     /// `journal_mode` can be refused before `synchronous` is set, so it is pinned byte for byte.
@@ -462,6 +669,15 @@ mod tests {
                 "journal_size_limit = 67108864",
                 "foreign_keys = ON",
             ]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_probe_uri_encodes_reserved_bytes_and_keeps_separators() {
+        assert_eq!(
+            immutable_uri(std::path::Path::new("/srv/a b/#1 100%?.db")),
+            "file:/srv/a%20b/%231%20100%25%3F.db?immutable=1"
         );
     }
 }

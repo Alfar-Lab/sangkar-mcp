@@ -8,6 +8,7 @@
 //! the two reclaim rules (a gone pid and an old mtime), the tear a dead holder leaves behind, and
 //! the release that must refuse to unlink somebody else's lock.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
@@ -15,9 +16,17 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use rusqlite::Connection;
 use sangkar_core::errors::ErrorCode;
-use sangkar_store::db::{Conn, ConnMode, open_reader, open_writer, statement_cache_stats};
+use sangkar_store::db::{
+    Conn, ConnMode, GraphIdentity, inspect_graph_identity, open_reader, open_writer,
+    statement_cache_stats,
+};
 use sangkar_store::lock::{STALE_AFTER_MS, acquire_lock, heartbeat, inspect, lock_path, release};
+use sangkar_store::migrate::migrate;
+use sangkar_store::migrations::schema_version;
+use sangkar_store::publish::seal;
+use sangkar_store::schema::{META_PROJECT_ROOT, META_SCHEMA_VERSION};
 
 /// A temporary directory that removes itself, so the suite leaves no database behind.
 struct TempDir(PathBuf);
@@ -477,6 +486,235 @@ fn heartbeat_touches_the_mtime_that_is_the_liveness_clock() {
 
     fs::remove_file(handle.path()).expect("remove the lock behind the handle");
     heartbeat(&handle).expect("a lock that vanished is a warning, not an error");
+}
+
+/// A name with a space, `#` and `%`: the three bytes that a raw SQLite URI would misread. Every one
+/// is legal on Windows, so the name is portable.
+const AWKWARD_NAME: &str = "graph #1 100% ok.db";
+
+/// A migrated database sealed the way publish seals a stage: rollback journal, header bytes 18/19 at
+/// `1`, no sidecars. `project_root` is recorded only when given.
+fn sealed_graph(path: &Path, project_root: Option<&str>) {
+    let mut writer = open_writer(path).expect("create the graph");
+    migrate(writer.connection_mut()).expect("migrate the graph");
+    if let Some(root) = project_root {
+        writer
+            .connection()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('project_root', ?1)",
+                [root],
+            )
+            .expect("record the project root");
+    }
+    writer.close().expect("close the writer");
+    seal(path).expect("seal the graph");
+}
+
+/// A rollback-journal database whose `meta` table holds exactly `rows`, for the refusals that need a
+/// schema the migrations would never write.
+fn plain_meta_graph(path: &Path, rows: &[(&str, &str)]) {
+    let conn = Connection::open(path).expect("create the plain graph");
+    conn.execute_batch("CREATE TABLE meta (key text PRIMARY KEY NOT NULL, value text NOT NULL);")
+        .expect("create meta");
+    for (key, value) in rows {
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+            [*key, *value],
+        )
+        .expect("insert a meta row");
+    }
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Every entry in the directory with its bytes: what "the probe changed nothing" means, covering the
+/// database, each sidecar's presence, and each sidecar's contents.
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(dir)
+        .expect("list the directory")
+        .map(|entry| {
+            let entry = entry.expect("read a directory entry");
+            let bytes = fs::read(entry.path()).expect("read the entry");
+            (entry.file_name().to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn the_probe_reads_owner_and_schema_from_a_sealed_graph_at_an_awkward_path() {
+    let dir = TempDir::new("probe-awkward");
+    let path = dir.join(AWKWARD_NAME);
+    sealed_graph(&path, Some("/srv/example repo"));
+    let before = snapshot(dir.path());
+
+    let identity = inspect_graph_identity(&path)
+        .expect("probe the sealed graph")
+        .expect("the graph exists");
+    assert_eq!(
+        identity,
+        GraphIdentity {
+            project_root: Some("/srv/example repo".to_owned()),
+            schema_version: schema_version(),
+        }
+    );
+    assert_eq!(
+        snapshot(dir.path()),
+        before,
+        "the probe left the database and every sidecar as it found them"
+    );
+}
+
+#[test]
+fn a_graph_with_no_recorded_root_reports_none_not_an_error() {
+    let dir = TempDir::new("probe-no-root");
+    let path = dir.join(AWKWARD_NAME);
+    sealed_graph(&path, None);
+
+    let identity = inspect_graph_identity(&path)
+        .expect("probe the sealed graph")
+        .expect("the graph exists");
+    assert_eq!(identity.project_root, None, "absence is kept explicit");
+    assert_eq!(identity.schema_version, schema_version());
+}
+
+#[test]
+fn an_absent_graph_is_none_and_the_probe_creates_nothing() {
+    let dir = TempDir::new("probe-absent");
+    let path = dir.join(AWKWARD_NAME);
+
+    assert_eq!(inspect_graph_identity(&path).expect("probe"), None);
+    assert!(
+        snapshot(dir.path()).is_empty(),
+        "the probe created no file and no sidecar"
+    );
+}
+
+#[test]
+fn a_uri_shaped_path_is_refused_before_the_probe_opens_anything() {
+    let error = inspect_graph_identity(Path::new("file:graph.db?immutable=0"))
+        .expect_err("a URI is not a path");
+    assert_eq!(error.code, ErrorCode::INTERNAL);
+    assert!(error.message.contains("URI filename"), "{}", error.message);
+}
+
+#[test]
+fn a_file_that_is_not_sqlite_is_refused_and_left_as_it_was() {
+    let dir = TempDir::new("probe-garbage");
+    let path = dir.join(AWKWARD_NAME);
+    fs::write(&path, vec![b'x'; 4096]).expect("write garbage");
+    let before = snapshot(dir.path());
+
+    let error = inspect_graph_identity(&path).expect_err("garbage is not a graph");
+    assert_eq!(error.code, ErrorCode::INTERNAL);
+    assert!(
+        error.message.contains("is not a SQLite database"),
+        "{}",
+        error.message
+    );
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn a_database_without_meta_is_an_error_not_an_absent_root() {
+    let dir = TempDir::new("probe-no-meta");
+    let path = dir.join(AWKWARD_NAME);
+    Connection::open(&path)
+        .expect("create a plain database")
+        .execute_batch("CREATE TABLE other (id integer); INSERT INTO other VALUES (1);")
+        .expect("create a table");
+    let before = snapshot(dir.path());
+
+    let error = inspect_graph_identity(&path).expect_err("no meta table is not a graph");
+    assert_eq!(error.code, ErrorCode::INTERNAL);
+    assert!(
+        error.message.contains("no such table: meta"),
+        "{}",
+        error.message
+    );
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn a_schema_version_that_is_not_a_migrated_version_is_refused() {
+    let dir = TempDir::new("probe-bad-version");
+    let path = dir.join(AWKWARD_NAME);
+    let cases: [(&str, &str); 3] = [
+        ("0", "not a migrated version"),
+        ("five", "not an integer"),
+        ("6", ""),
+    ];
+    for (raw, expected) in cases {
+        plain_meta_graph(
+            &path,
+            &[(META_PROJECT_ROOT, "/srv/x"), (META_SCHEMA_VERSION, raw)],
+        );
+        let before = snapshot(dir.path());
+        let error = inspect_graph_identity(&path).expect_err("an invalid version is refused");
+        if raw == "6" {
+            assert_eq!(error.code, ErrorCode::SCHEMA_TOO_NEW, "{}", error.message);
+            assert!(error.message.contains("newer than this build (5)"));
+        } else {
+            assert_eq!(error.code, ErrorCode::INTERNAL);
+            assert!(error.message.contains(expected), "{}", error.message);
+        }
+        assert_eq!(snapshot(dir.path()), before);
+        fs::remove_file(&path).expect("remove the fixture");
+    }
+}
+
+#[test]
+fn a_graph_still_in_wal_mode_is_refused_and_left_as_it_was() {
+    let dir = TempDir::new("probe-wal-header");
+    let path = dir.join(AWKWARD_NAME);
+    // An unsealed writer close: the header keeps WAL (bytes 18/19 = 2) after the -wal is gone.
+    let mut writer = open_writer(&path).expect("create the graph");
+    migrate(writer.connection_mut()).expect("migrate the graph");
+    writer.close().expect("close the writer");
+    let before = snapshot(dir.path());
+
+    let error = inspect_graph_identity(&path).expect_err("a WAL header is refused");
+    assert_eq!(error.code, ErrorCode::INTERNAL);
+    assert!(
+        error.message.contains("is in WAL mode"),
+        "{}",
+        error.message
+    );
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn a_nonempty_wal_or_journal_is_refused_and_an_empty_one_is_not() {
+    let dir = TempDir::new("probe-sidecars");
+    let path = dir.join(AWKWARD_NAME);
+    sealed_graph(&path, Some("/srv/x"));
+
+    // A zero-length -wal is what a clean close leaves behind: it holds no writes to lose.
+    let empty_wal = sidecar(&path, "-wal");
+    fs::write(&empty_wal, b"").expect("write an empty -wal");
+    let before = snapshot(dir.path());
+    assert!(
+        inspect_graph_identity(&path)
+            .expect("an empty -wal is not a refusal")
+            .is_some()
+    );
+    assert_eq!(snapshot(dir.path()), before);
+    fs::remove_file(&empty_wal).expect("remove the empty -wal");
+
+    for suffix in ["-wal", "-journal"] {
+        let log = sidecar(&path, suffix);
+        fs::write(&log, b"newer").expect("write a non-empty sidecar");
+        let before = snapshot(dir.path());
+
+        let error = inspect_graph_identity(&path).expect_err("a non-empty sidecar is refused");
+        assert_eq!(error.code, ErrorCode::INTERNAL, "{suffix}");
+        assert!(error.message.contains("holds 5 bytes"), "{}", error.message);
+        assert_eq!(snapshot(dir.path()), before, "{suffix} left in place");
+        fs::remove_file(&log).expect("remove the fixture sidecar");
+    }
 }
 
 fn write_lock_body(data_dir: &Path, body: &str) {
