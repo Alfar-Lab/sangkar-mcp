@@ -409,9 +409,12 @@ fn git_dir(root: &Path, flag: &str) -> Option<PathBuf> {
     fs::canonicalize(path).ok()
 }
 
-/// Git stores this checkout's metadata under `<common>/worktrees/<id>`. Check the backlink
-/// too: a copied gitfile is not a linked worktree.
-fn linked_common_dir(root: &Path) -> Option<PathBuf> {
+/// The common directory of a linked worktree, or `None` for anything else. Git stores this
+/// checkout's metadata under `<common>/worktrees/<id>`, and that admin directory's `gitdir`
+/// backlink must name this checkout's `.git`: a copied gitfile points at someone else's admin
+/// directory and fails the backlink check.
+#[must_use]
+pub fn linked_common_dir(root: &Path) -> Option<PathBuf> {
     let checkout = root.join(".git");
     if !checkout.is_file() {
         return None;
@@ -429,6 +432,38 @@ fn linked_common_dir(root: &Path) -> Option<PathBuf> {
     (strip_verbatim(&fs::canonicalize(path).ok()?) == checkout).then_some(common)
 }
 
+/// The canonical Git common directory of this exact checkout, or `None` when `root` is not one.
+///
+/// Three shapes are accepted, and each proves identity in its own way:
+///
+/// - a primary checkout, where `.git` is a directory;
+/// - a linked worktree, through [`linked_common_dir`]'s backlink check;
+/// - a `--separate-git-dir` checkout, where `.git` is a gitfile whose administrative directory is
+///   the common directory itself. A linked worktree always has `admin != common`, so this shape
+///   is recognised without a backlink.
+///
+/// A gitfile that resolves to a linked admin without its backlink is rejected. Falling back to
+/// the common directory there would let a copied gitfile join the family of the repo it came from.
+///
+/// Known limit: a copied `--separate-git-dir` gitfile has no backlink to check, so Git metadata
+/// cannot tell it from the original. Closing that needs a backlink written by Git itself.
+#[must_use]
+pub fn git_common_dir(root: &Path) -> Option<PathBuf> {
+    let checkout = root.join(".git");
+    if checkout.is_dir() {
+        return git_dir(root, "--git-common-dir");
+    }
+    if !checkout.is_file() {
+        return None;
+    }
+    if let Some(common) = linked_common_dir(root) {
+        return Some(common);
+    }
+    let admin = git_dir(root, "--absolute-git-dir")?;
+    let common = git_dir(root, "--git-common-dir")?;
+    (admin == common).then_some(common)
+}
+
 fn is_registered_linked_worktree(root: &Path, registry: &Registry) -> bool {
     if registry.repos.is_empty() {
         return false;
@@ -442,7 +477,7 @@ fn is_registered_linked_worktree(root: &Path, registry: &Registry) -> bool {
             fs::canonicalize(dot_git).is_ok_and(|path| path == common)
         } else {
             // Another linked checkout or a main checkout using `--separate-git-dir`.
-            dot_git.is_file() && git_dir(registered, "--git-common-dir").as_ref() == Some(&common)
+            git_common_dir(registered).as_ref() == Some(&common)
         }
     })
 }

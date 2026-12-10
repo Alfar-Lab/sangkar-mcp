@@ -27,8 +27,9 @@ use sangkar_core::config::{
 };
 use sangkar_core::errors::{AppError, ErrorCode};
 use sangkar_core::registry::{
-    EMPTY_REGISTRY, REGISTRY_VERSION, Registry, SelectRepoInput, canonical_root, read_registry,
-    read_registry_with, register_repo_with, remove_repo_with, select_repo, write_registry,
+    EMPTY_REGISTRY, REGISTRY_VERSION, Registry, SelectRepoInput, canonical_root, git_common_dir,
+    linked_common_dir, read_registry, read_registry_with, register_repo_with, remove_repo_with,
+    select_repo, write_registry,
 };
 use serde_json::Value;
 
@@ -1785,4 +1786,109 @@ fn several_repos_with_no_cwd_match_refuse_with_ambiguous_and_list_them_all() {
                 .into_owned(),
         ]
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// git_common_dir / linked_common_dir: one identity proof shared by discovery and repair
+// ---------------------------------------------------------------------------------------------
+
+/// Runs `git` in `cwd` with a fixed identity, so the fixtures need no developer configuration.
+fn git(cwd: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=sangkar",
+            "-c",
+            "user.email=sangkar@example.invalid",
+        ])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+}
+
+/// A primary checkout with one commit, so `git worktree add` has something to check out.
+fn primary_checkout(tmp: &TempDir) -> PathBuf {
+    let primary = tmp.dir("main");
+    git(&primary, &["init", "-q"]);
+    git(&primary, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    primary
+}
+
+#[test]
+fn primary_checkout_is_its_own_common_dir() {
+    let tmp = TempDir::new("common-primary");
+    let primary = primary_checkout(&tmp);
+    let expected = fs::canonicalize(primary.join(".git")).expect("the primary .git exists");
+
+    assert_eq!(git_common_dir(&primary), Some(expected));
+    assert_eq!(linked_common_dir(&primary), None);
+}
+
+#[test]
+fn real_linked_worktree_shares_the_primary_common_dir() {
+    let tmp = TempDir::new("common-linked");
+    let primary = primary_checkout(&tmp);
+    let linked = tmp.join("wt");
+    git(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().expect("utf-8 temp path"),
+        ],
+    );
+    let expected = fs::canonicalize(primary.join(".git")).expect("the primary .git exists");
+
+    assert_eq!(linked_common_dir(&linked), Some(expected.clone()));
+    assert_eq!(git_common_dir(&linked), Some(expected));
+}
+
+#[test]
+fn copied_linked_gitfile_is_not_a_member_of_the_family() {
+    let tmp = TempDir::new("common-copied");
+    let primary = primary_checkout(&tmp);
+    let linked = tmp.join("wt");
+    git(
+        &primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().expect("utf-8 temp path"),
+        ],
+    );
+    // The copy names the real admin directory, whose backlink points at `wt`, not at `copy`.
+    let copy = tmp.dir("copy");
+    fs::copy(linked.join(".git"), copy.join(".git")).expect("copy the gitfile");
+
+    assert_eq!(linked_common_dir(&copy), None);
+    assert_eq!(git_common_dir(&copy), None);
+}
+
+#[test]
+fn separate_git_dir_checkout_is_its_own_common_dir() {
+    let tmp = TempDir::new("common-separate");
+    let work = tmp.join("work");
+    let git_dir = tmp.join("gitdata");
+    let status = std::process::Command::new("git")
+        .args(["init", "-q", "--separate-git-dir"])
+        .arg(&git_dir)
+        .arg(&work)
+        .status()
+        .expect("run git init");
+    assert!(status.success(), "git init --separate-git-dir failed");
+    let expected = fs::canonicalize(&git_dir).expect("the separate git dir exists");
+
+    assert_eq!(git_common_dir(&work), Some(expected));
+    assert_eq!(linked_common_dir(&work), None);
 }
