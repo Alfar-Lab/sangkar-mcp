@@ -1,0 +1,20 @@
+{
+  "title": "Automatic linked-worktree indexing",
+  "created-at": "10-12-2026 06:51",
+  "updated-at": "10-12-2026 08:02",
+  "files": {
+    "plan.objective.md": "plan.objective.md",
+    "plan.constraint_invariant.md": "plan.constraint_invariant.md",
+    "plan.approach.md": "plan.approach.md",
+    "plan.risk.md": "plan.risk.md",
+    "phase_0.json": "tasks/phase_0.json",
+    "phase_1.json": "tasks/phase_1.json",
+    "phase_2.json": "tasks/phase_2.json"
+  },
+  "change-log": {
+    "10-12-2026 06:51": "created",
+    "10-12-2026 06:58": "Drafted scope, invariants, approach, and risk.",
+    "10-12-2026 07:02": "Added 20 implementation and verification tasks across three phases."
+  },
+  "base-commit": "42a7799c4d1dfb9c26f3c8867e56bfbe3ab753fd"
+}

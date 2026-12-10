@@ -1,0 +1,199 @@
+{
+  "phase": "phase_0",
+  "title": "Worker ownership and repair",
+  "tasks": [
+    {
+      "id": "WT-001",
+      "title": "Expose verified Git checkout identity",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-core/src/registry.rs",
+        "rust/crates/sangkar-core/tests/config_registry.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Share the existing Git identity proof between discovery and worker repair.",
+        "contract": "Expose git_common_dir(root: &Path) -> Option<PathBuf> for an exact canonical checkout (primary, separate Git dir, or verified linked); expose linked_common_dir(root: &Path) -> Option<PathBuf> with its existing admin and backlink checks. Same-family comparisons use the returned canonical path. Never accept a fake linked gitfile through the primary fallback. Keep explicit registry resolution and CLI/MCP error contracts unchanged.",
+        "steps": [
+          "Refactor the existing marker checks without duplicating Git identity rules.",
+          "Test a primary checkout, a real linked checkout, and a copied gitfile pointing to that linked checkout."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-core --test config_registry\nDone when: valid members share identity, impostor fails, existing registry tests pass."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T07:09:28Z",
+          "detail": "Exposed pub git_common_dir and linked_common_dir in registry.rs; primary, real linked, copied gitfile and separate-git-dir shapes covered. config_registry: 81 passed, 0 failed (4 new tests)."
+        }
+      ],
+      "updated_at": "2026-12-10T07:10:18Z"
+    },
+    {
+      "id": "WT-002",
+      "title": "Prove exclusive filesystem ownership",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-core/src/platform.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Expose a conservative, reusable identity proof for writer-side path checks.",
+        "contract": "Add file_link_info(path: &Path) -> std::io::Result<FileLinkInfo> with Eq-capable identity (Unix device/inode; Windows volume serial and full file index) and hard link count. Use existing Windows handle facilities; do not reinterpret the soft file_identity fingerprint as proof. Unsupported or failed probes return Err. Test a regular file, hard link to it, and independent file; leave symlink/reparse checks to the caller.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-core --lib platform\nDone when: link count and full identity distinguish alias vs copy. Require corresponding native Windows coverage before release."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T07:11:46Z",
+          "detail": "platform.rs: added pub fn file_link_info(&Path) -> io::Result<FileLinkInfo>; FileLinkInfo (Eq) with volume(), file_index(), link_count(). unix st_dev/st_ino/st_nlink; windows GetFileInformationByHandle full index, volume serial, nNumberOfLinks; other targets Err Unsupported. Tests: 4 new, all pass. rustfmt clean. Native Windows not run."
+        }
+      ],
+      "updated_at": "2026-12-10T07:12:30Z"
+    },
+    {
+      "id": "WT-003",
+      "title": "Probe graph owner without mutating its files",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-store/src/db.rs",
+        "rust/crates/sangkar-store/tests/db_lock.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Read existing project identity and schema before a writer is safe to open.",
+        "contract": "Add inspect_graph_identity(path: &Path) -> Result<Option<GraphIdentity>, AppError>; None means absent, Some contains project_root: Option<String> and schema_version: i64. Missing table, corrupt DB, invalid version or ambiguous sidecars are errors; preserve root absence explicitly. Use an internal read-only immutable SQLite URI for the quiescent file after refusing any rollback/WAL state that may hold newer data; percent-encode path data and retain the public open_reader/open_writer URI rejection. Refuse rather than hide nonempty journals or WAL; do not create or remove any sidecar. Callers must already validate paths and worker must recheck under lock. No migration changes.",
+        "steps": [
+          "Add a test for a sealed DB whose path contains spaces, # and %; use portable Windows names.",
+          "Cover absent, invalid, and WAL/journal refusal without changes to any source file."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-store --test db_lock\nDone when: correct owner/schema are returned and DB/sidecar bytes and presence are unchanged on probe success/refusal."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T07:19:13Z",
+          "detail": "Added db::inspect_graph_identity + GraphIdentity in sangkar-store db.rs: read-only immutable URI, refuses URI paths, non-empty -wal/-shm/-journal, non-SQLite or WAL header, missing meta, version <1 or >build. 9 new tests in db_lock.rs; db_lock: 23 passed, 0 failed; rustfmt clean."
+        }
+      ],
+      "updated_at": "2026-12-10T07:19:59Z"
+    },
+    {
+      "id": "WT-004",
+      "title": "Classify safe worker destinations",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-index/src/worker/ownership.rs",
+        "rust/crates/sangkar-index/src/worker.rs"
+      ],
+      "pre_request": [
+        "WT-001",
+        "WT-002",
+        "WT-003"
+      ],
+      "details": {
+        "goal": "Separate trustworthy graph destinations from paths or owners that cannot be proven safe.",
+        "contract": "Expose worker::inspect_destination(repo_root: &Path, data_dir: &Path) -> Result<Destination, AppError>, with Destination::{Missing, Owned, RepairCopy}. Add a path-only precheck callable before create_dir_all or lock; recheck graph paths under lock. Require absolute canonical equality for an owner match. A linked target’s data dir must be strictly within that checkout, not inside another checkout or Git admin dir; reject symlink/reparse directory components below root and indirection or nonexclusive files at graph.db, graph.db-wal/-shm/-journal, write.lock and .gitignore. Check physically shared dir/DB against recorded owner’s standard data dir where applicable, fail closed on unknown proof. For nonlinked targets retain ordinary private custom data dirs. RepairCopy requires a different still-existing verified same-family checkout, exclusive target, and supported schema. Foreign, unrecorded/moved, unsupported or unproven cases must fail closed; prefer existing WRONG_PROJECT_DB for refusal. This task provides classification only, no change to run_worker yet.",
+        "steps": [
+          "Keep type and checks in private worker submodule; re-export only the watcher-facing probe and enum.",
+          "Add module tests for Missing/Owned/RepairCopy/refusal with temporary Git and store fixtures."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --lib ownership\nDone when: classifier distinguishes local same-family copy from independent foreign copy, hard/symlink alias and missing identity; no probe writes."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T07:37:53Z",
+          "detail": "Added worker/ownership.rs: precheck_destination (path-only) and inspect_destination -> Missing/Owned/RepairCopy; refusals use WRONG_PROJECT_DB. worker.rs: mod ownership + pub use. ownership tests 11 passed, 0 failed. rustfmt clean. sangkar-boundary dag 8 passed."
+        }
+      ],
+      "updated_at": "2026-12-10T07:39:48Z"
+    },
+    {
+      "id": "WT-005",
+      "title": "Enforce ownership on worker writes",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-index/src/worker.rs",
+        "rust/crates/sangkar-index/tests/worker.rs"
+      ],
+      "pre_request": [
+        "WT-004"
+      ],
+      "details": {
+        "goal": "Put every worker write behind the destination proof and repair an eligible copy without touching live until publish.",
+        "contract": "Precheck paths before directory/lock writes, then call inspect_destination under HeldLock before .gitignore, migration, diff or failure metadata. Missing and Owned retain existing build paths; RepairCopy skips migrate_live and live generation/diff reads, runs a full forced plan with an empty stage, and publishes with existing seal+rename. Do not write failure notes outside lock or unless the DB was confirmed Owned; do not turn an ownership refusal into a store write. Explicit force does not bypass checks. Existing newer-schema failure test must use a confirmed-own fixture if asserting retained owned failure metadata; add distinct refusal tests for uncertain owner. CLI exit/routing shapes unchanged.",
+        "steps": [
+          "Add cold, independent-copy and no-copy-seed regressions using real Git worktrees.",
+          "Inject repair failure before publish and require identical original and target DB/sidecar bytes.",
+          "Cover forced refusal of foreign DB, symlinked data dir and hard-linked DB plus ordinary worker behavior."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test worker\nDone when: normal CLI worker path builds the worktree-owned graph, primary is intact, refused paths stay untouched, and locks/stages are cleaned up."
+      },
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T08:00:21Z",
+          "detail": "Ownership wired: precheck before lock, inspect_destination under lock, failure note only for Missing/Owned, RepairCopy = full empty-stage rebuild, no migrate or plan read. Worker 18/18 incl refusals, owned 1->2, repair byte identity, cold, copy identity, no-seed. ownership 11/11, boundary green. WAL fix: writers use begin_write/close. Gap: failure injected pre-stage only."
+        },
+        {
+          "time": "2026-12-10T08:02:30Z",
+          "detail": "Orchestrator-verified: precheck before create/lock, inspect under HeldLock before .gitignore; repair skips migrate_live/generation reads, empty stage, full forced publish; failure note only when confirmed Owned. begin_write/close in migrate_through_writer+record_failure keeps the file out of WAL. worker 18 passed; sangkar-index 13 targets green; ownership 11; boundary 8; rustfmt clean."
+        }
+      ],
+      "updated_at": "2026-12-10T08:02:32Z"
+    },
+    {
+      "id": "WT-006",
+      "title": "Verify explicit CLI repair",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/binary_smoke.rs"
+      ],
+      "pre_request": [
+        "WT-005"
+      ],
+      "details": {
+        "goal": "Prove manual sangkar index reaches the same safety and staged repair path.",
+        "contract": "Run real sangkar index without --force and with --no-register on an independently copied same-family graph in a temporary linked checkout. Assert post-run status is fresh and payload.project.root and graph contents match the checkout, original bytes and registry unchanged. Cover a foreign graph refusal even with --force. Existing moved-graph read disclosure remains unchanged.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test binary_smoke\nDone when: CLI repairs only independent eligible copies and existing status compatibility tests remain green."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T06:59:40Z"
+    },
+    {
+      "id": "WT-007",
+      "title": "Gate worker safety",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "WT-001",
+        "WT-002",
+        "WT-003",
+        "WT-004",
+        "WT-005",
+        "WT-006"
+      ],
+      "details": {
+        "goal": "Block daemon work until ownership protections hold through both worker and CLI.",
+        "contract": "Read the integrated diff: no SQLite schema changes or migration files; no mutation of a foreign/copied/refused graph before publication, including failure notes; no regression in owned behavior. Run Cargo sequentially and record precise test results and any skipped native-platform coverage.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test worker && cargo test --locked -j 1 -p sangkar-cli --test binary_smoke --test index_gate\nDone when: all green and review confirms lock/ownership precede live writes."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T06:59:40Z"
+    }
+  ],
+  "updated_at": "2026-12-10T08:02:32Z"
+}

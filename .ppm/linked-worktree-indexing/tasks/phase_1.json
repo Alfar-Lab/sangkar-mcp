@@ -1,0 +1,203 @@
+{
+  "phase": "phase_1",
+  "title": "Discovery and bounded daemon dispatch",
+  "tasks": [
+    {
+      "id": "WT-101",
+      "title": "Discover verified linked checkouts",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-daemon/src/reconcile/worktrees.rs",
+        "rust/crates/sangkar-daemon/src/reconcile.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Produce a verified candidate set per Git repository, not per worktree.",
+        "contract": "Expose internally list_linked(anchor: &Path, common: &Path) -> Result<Vec<PathBuf>, String>. Use git -C <anchor> worktree list --porcelain -z with null stdin and no inherited Git location overrides (GIT_DIR, GIT_COMMON_DIR, GIT_WORK_TREE). Parse NUL-delimited records with OS-path decoding; skip malformed/unsupported rows conservatively, bare, prunable, absent, and non-linked entries. Independently verify canonical linked_common_dir matches the anchor common dir. An unsuccessful command or structurally unparseable listing returns Err, not an authoritative empty set. Dedup in listing order. No registration or watcher changes yet.",
+        "steps": [
+          "Add a parser fixture with spaces and LF in a path on platforms that support it.",
+          "Exercise a fresh real linked checkout, removed/prunable entry and invalid candidate."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib worktrees\nDone when: only verified candidates appear and nonzero/listing failure is distinguishable from successful empty output."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:10Z"
+    },
+    {
+      "id": "WT-102",
+      "title": "Add an optional watcher dispatch gate",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-index/src/watch.rs",
+        "rust/crates/sangkar-index/tests/watch.rs"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Allow daemon watchers to await a cancellable permit without changing standalone watcher behavior.",
+        "contract": "In watch.rs define JobKind::{Bootstrap, Refresh}, trait WorkerPermit: Send and type AcquireWorker = Arc<dyn Fn(&SpawnTarget, JobKind, &dyn Fn() -> bool) -> Option<Box<dyn WorkerPermit>> + Send + Sync>. Add optional WatchOptions::acquire. None result cancels admission without incrementing spawns/failures. Check stop before/after grant, hold permit until real child exits/reaps (including kill) and drop on spawn error, cancellation and no-op. Observe the checkout again after grant before spawn; compare with its baseline and skip reverted changes. Preserve pre-run covered-key semantics and existing lock contention/retry handling. On stop, waiter must be able to exit; callback passed to gate is the watcher stop predicate.",
+        "steps": [
+          "Move spawn counter and notices to actual spawn-attempt path, after grant and admission recheck.",
+          "Extend stubbed watch tests for wait, cancellation, latest signature after grant and permit release."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch\nDone when: waiting or canceled jobs do not count as spawns, and old un-gated watcher tests pass."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:10Z"
+    },
+    {
+      "id": "WT-103",
+      "title": "Implement the daemon worker queue",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-daemon/src/scheduler.rs",
+        "rust/crates/sangkar-daemon/src/lib.rs"
+      ],
+      "pre_request": [
+        "WT-102"
+      ],
+      "details": {
+        "goal": "Enforce one daemon worker slot with deterministic non-preemptive priority.",
+        "contract": "Add daemon-internal Scheduler::default() and cloneable scheduler handle. Expose Scheduler::acquire(&self, target: &SpawnTarget, registered: bool, kind: JobKind, canceled: &dyn Fn() -> bool) -> Option<Box<dyn WorkerPermit>>. Guard active slot plus ordered pending tickets keyed by canonical checkout PathBuf using Mutex/Condvar; registered Refresh first, FIFO otherwise. One pending ticket per checkout; duplicate waiter must not create another or block cancellation. On wait, check cancellation with bounded interruptible condition waits; discard canceled tickets before grant where possible and recheck at spawn. RAII permit releases active slot and wakes waiters only after child exit/reap. No preemption and no process-wide impact on manual commands. No extra timer/service.",
+        "steps": [
+          "Test priority with a held permit and synchronized queued arrivals.",
+          "Test pending dedup, cancellation, spawn-error release via drop, and no two grants overlap."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib scheduler\nDone when: deterministic tests prove one slot, bounded pending per checkout, priority, and wakeup after drop/cancel."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:10Z"
+    },
+    {
+      "id": "WT-104",
+      "title": "Trigger bootstrap through watcher state",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-index/src/watch.rs",
+        "rust/crates/sangkar-index/tests/watch.rs"
+      ],
+      "pre_request": [
+        "WT-102"
+      ],
+      "details": {
+        "goal": "Request a first build or staged repair for a linked checkout without waiting for an edit.",
+        "contract": "Add WatchOptions::bootstrap_linked (default false; daemon sets it only for verified linked targets). Check worker::inspect_destination on first observation; enqueue JobKind::Bootstrap for Missing/RepairCopy even when baseline is unchanged, no cold job for Owned or refused graphs. Recheck under the worker at execution and resample destination after gate grant to let completed manual builds cancel redundant bootstrap. For uncertain/refused state do not spawn, log with existing dedup and re-probe; for failed/busy bootstrap retain intent with existing retries/backoff. Once owned, use ordinary refresh baseline; if state changed during/after admission, do not mark uncovered edits covered. No changes to un-gated default behavior.",
+        "steps": [
+          "Extend watch fixtures with cold, copied, refused and already-owned linked targets.",
+          "Assert a refused path cannot spawn on later file edits while refusal persists."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch\nDone when: unchanged cold worktree requests a bootstrap, a manual build suppresses redundant queued spawn, and locked/failed first builds can retry."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:10Z"
+    },
+    {
+      "id": "WT-105",
+      "title": "Reconcile derived checkout membership",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-daemon/src/reconcile.rs"
+      ],
+      "pre_request": [
+        "WT-101"
+      ],
+      "details": {
+        "goal": "Keep one independently configured watcher per registered or derived checkout.",
+        "contract": "Extend WatcherOptions with registered: bool and bootstrap_linked: bool (verified linked, even if registered); update local test literals. Reconcile canonical explicitly registered roots first; a registered opt-out wins. Scan once per common dir of successfully watched registered anchors; derive defaults from first eligible anchor in registry order, then read each target’s .sangkar/config.json. Successful scans remove missing/prunable candidates; failures retain only independently still-valid targets for still-eligible families. Membership change or retune stops old watcher before replacing it. Keep seen/records() and any persisted rows registered-only; log derived start/stop/refusal. No queue factory wiring in this task.",
+        "steps": [
+          "Add deterministic reconciliation cases for duplicate anchors, opt-outs, local retunes, partial listing failure and authoritative removal.",
+          "Test that a registered linked checkout is not duplicated and still opts into bootstrap."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib reconcile\nDone when: policy changes stop exactly the affected watcher, derived rows never persist, ordinary registry tests remain green."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:35Z"
+    },
+    {
+      "id": "WT-106",
+      "title": "Wire daemon watchers to one scheduler",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-daemon/src/reconcile.rs",
+        "rust/crates/sangkar-daemon/tests/integration.rs"
+      ],
+      "pre_request": [
+        "WT-103",
+        "WT-104",
+        "WT-105"
+      ],
+      "details": {
+        "goal": "Make the production daemon share one dispatch gate across all registered and derived watchers.",
+        "contract": "In worker_watchers instantiate Scheduler once per production factory and pass acquire and bootstrap_linked into start_watch per WatcherOptions; capture registration role for priority. Preserve process-wide lifecycle shutdown order and injected OpenWatcher seam. WatchHandle::stop must join canceled queued work and kill/reap any active child before slot release; no global mutex held during child commands. Keep test harness WatcherOptions literals in sync.",
+        "steps": [
+          "Exercise two production-factory watchers with an injected worker command where available.",
+          "Check stop/retune cannot create duplicate children or retain stale tickets."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --test integration --test lifecycle\nDone when: factory/lifecycle tests pass and scheduler lifetime is exactly the production daemon factory, not per checkout."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:35Z"
+    },
+    {
+      "id": "WT-107",
+      "title": "Prove real daemon worktree isolation",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/worktree_daemon.rs"
+      ],
+      "pre_request": [
+        "WT-106"
+      ],
+      "details": {
+        "goal": "Exercise the automatic lifecycle using real Git, CLI and a temporary foreground daemon.",
+        "contract": "Use temporary primary and linked paths, isolated SANGKAR_HOME, port 0, bounded polling, and child cleanup on panic; no sleeps as positive proof. Add worktree after daemon is ready. Assert automatic publication without an edit or manual index, fresh worktree root, and unchanged registry. Burst-edit only worktree with a parseable new declaration, then require changed worktree generation and declaration plus unchanged primary generation and actual primary spawn count (capture logs/worker observations, not generation alone). Also cover daemon repair of an independent copy with unchanged primary DB and cancellation/removal of queued work via deterministic queue tests where timing cannot be controlled end-to-end. Fixtures must run on Linux and Windows without Unix shell scripts.",
+        "steps": [
+          "Isolate CLI invocations and daemon stderr in the test harness.",
+          "Make post-edit and teardown observations bounded and include useful logs on failure."
+        ],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test worktree_daemon\nDone when: live daemon scenarios pass and cleanup leaves no process, registration or DB outside the fixture."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:35Z"
+    },
+    {
+      "id": "WT-108",
+      "title": "Gate discovery and daemon dispatch",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "WT-101",
+        "WT-102",
+        "WT-103",
+        "WT-104",
+        "WT-105",
+        "WT-106",
+        "WT-107"
+      ],
+      "details": {
+        "goal": "Verify discovery, bootstrap and scheduling as one working system before documentation handoff.",
+        "contract": "Run the watcher, daemon and CLI worktree tests sequentially. Inspect invariants: no priority preemption, queue scoped to daemon, canceled pending jobs do not spawn, stop reaps children, and edited linked graph does not schedule the primary. Record Linux results separately from Windows.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch && cargo test --locked -j 1 -p sangkar-daemon && cargo test --locked -j 1 -p sangkar-cli --test worktree_daemon\nDone when: focused checks pass and native-Windows status is explicit."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:00:35Z"
+    }
+  ],
+  "updated_at": "2026-12-10T07:00:35Z"
+}

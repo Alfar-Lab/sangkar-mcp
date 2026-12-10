@@ -1,0 +1,117 @@
+{
+  "phase": "phase_2",
+  "title": "Contract documentation and release checks",
+  "tasks": [
+    {
+      "id": "WT-201",
+      "title": "Document operator behavior",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "README.md",
+        "docs/my-product/INDEXING-PIPELINE.md",
+        "docs/my-product/DATABASE.md",
+        "CHANGELOG.md"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Describe automatic worktree builds and a safe manual fallback.",
+        "contract": "Explain requirement for an active watched registered anchor, separate .sangkar, local watch overrides, non-persisted derived membership, non-preemptive daemon limit, cold status, and unchanged read routing. Document manual sangkar index --repo-root <path> --no-register if automation is unavailable, and wrong-owner DB policy (only private same-family copies repair; otherwise choose a fresh private data dir where allowed, do not delete or share DBs). Explain pre-write guard and atomic rebuild in DATABASE; do not change README heading structure or imply a schema migration.",
+        "steps": [],
+        "verify": "git diff --check -- README.md docs/my-product/INDEXING-PIPELINE.md docs/my-product/DATABASE.md CHANGELOG.md\nDone when: examples cover daemon-on/off and instructions never bypass ownership with --force."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:01:12Z"
+    },
+    {
+      "id": "WT-202",
+      "title": "Align agent and MCP guidance",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "agent/SKILL.md",
+        "rust/crates/sangkar-core/assets/INSTRUCTIONS.md",
+        "rust/crates/sangkar-core/tests/instructions.rs",
+        "docs/my-product/TOOLS-SPEC.md"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Keep agents from accidentally racing an expected worktree build or routing to the wrong graph.",
+        "contract": "Distinguish a daemon-started watcher from a CLI/MCP read that never starts one. For expected bootstrap retry status on the explicit checkout; otherwise retain the manual index fallback and freshness verification using root, stale status and coverage. Refresh measured instruction bytes/chars and preserve all other pins; add no tool, fields or registration behavior.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-core --test instructions && cargo test --locked -j 1 -p sangkar-cli --test mcp_surface\nDone when: operational docs agree, embedded instructions are pinned, and MCP shapes remain valid."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:01:12Z"
+    },
+    {
+      "id": "WT-203",
+      "title": "Sync architecture and test navigation",
+      "agent": "implement",
+      "size": "M",
+      "files": [
+        "AGENTS.md",
+        ".agents/prompts/rules.md",
+        ".agents/prompts/project-layout.md",
+        ".agents/prompts/test-map.md",
+        "docs/my-product/DESIGN.md"
+      ],
+      "pre_request": [],
+      "details": {
+        "goal": "Keep repository rules, source layout and test navigation synchronized with the implementation.",
+        "contract": "Correct statements that only registered roots can have watchers; keep CLI/MCP watcher-free. Document the native modules and point the test map to worker ownership, daemon scheduler/reconcile, and CLI worktree e2e. Keep crate DAG, stdout, no partial publish, and SQLite invariants unchanged. No measured counts without a run.",
+        "steps": [],
+        "verify": "git diff --check -- AGENTS.md .agents/prompts/rules.md .agents/prompts/project-layout.md .agents/prompts/test-map.md docs/my-product/DESIGN.md\nDone when: docs name real modules/tests and describe same process ownership."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:01:12Z"
+    },
+    {
+      "id": "WT-204",
+      "title": "Verify MCP cold and ready routing",
+      "agent": "implement",
+      "size": "S",
+      "files": [
+        "rust/crates/sangkar-cli/tests/mcp_surface.rs"
+      ],
+      "pre_request": [
+        "WT-202"
+      ],
+      "details": {
+        "goal": "Prove explicit MCP queries never trigger background activity and route to the linked graph once published.",
+        "contract": "Extend a real-worktree MCP fixture with a controlled publication barrier: with no daemon, repeated status/lookup on the linked target are bootstrapping without DB creation, registry changes or worker calls. After an external worker publishes, explicit linked status/search reads only that checkout (same session where supported by the existing pool). Daemon publication is proved by the CLI integration suite. Preserve primary isolation and foreign DB refusal assertions; do not edit MCP dispatch or golden output.",
+        "steps": [],
+        "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test mcp_surface\nDone when: cold reads leave no graph and ready reads use only the linked graph."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:01:12Z"
+    },
+    {
+      "id": "WT-205",
+      "title": "Gate implementation handoff",
+      "agent": "verify",
+      "size": "S",
+      "files": [],
+      "pre_request": [
+        "WT-201",
+        "WT-202",
+        "WT-203",
+        "WT-204"
+      ],
+      "details": {
+        "goal": "Verify the implemented feature, documentation and compatibility before marking the plan complete.",
+        "contract": "Run pinned fmt, clippy, workspace tests and Linux-only goldens in bounded sequential batches, plus install shell syntax per repo DoD. Verify no change to migrations, schema, registry persistence, query output or WebUI. Record per-gate results and native Windows CI evidence for ownership, atomic repair and daemon isolation before release. Do not publish, tag, deploy or hide a skipped check.",
+        "steps": [],
+        "verify": "cd rust && cargo fmt --all -- --check\ncd rust && cargo clippy --locked -j 1 --workspace --all-targets -- -D warnings\ncd rust && cargo test --locked -j 1 --workspace\ncd rust && cargo test --locked -j 1 -p sangkar-cli --test goldens\nsh -n install.sh\ngit diff --check\nDone when: all applicable gates pass; record Windows CI as a separate release condition if unavailable locally."
+      },
+      "status": "todo",
+      "progress": [],
+      "updated_at": "2026-12-10T07:01:12Z"
+    }
+  ],
+  "updated_at": "2026-12-10T07:01:12Z"
+}
