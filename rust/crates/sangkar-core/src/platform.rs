@@ -176,3 +176,199 @@ fn identity(path: &Path) -> u64 {
 fn identity(_path: &Path) -> u64 {
     0
 }
+
+/// The identity and hard link count of the file `path` names, as proof that two paths name one file.
+///
+/// [`file_identity`] is a fingerprint: equal numbers suggest one file, and a collision is possible.
+/// This answer is proof: `volume` and `file_index` are kept whole, never folded, so equal values
+/// mean the same file and unequal values mean different files. A missing path, a handle that cannot
+/// be opened or queried, and a target with no probe all return `Err`. A zeroed identity would compare
+/// equal to another failed probe and prove an alias that does not exist.
+///
+/// Symbolic links are followed, as `std::fs::metadata` and an ordinary `CreateFileW` both do. A
+/// caller that must refuse a link checks the path with `symlink_metadata` or a reparse-point test
+/// first.
+pub fn file_link_info(path: &Path) -> std::io::Result<FileLinkInfo> {
+    link_info(path)
+}
+
+/// The identity and link count of one file. `link_count` is `1` for a file no hard link reaches, and
+/// above `1` for a file shared through a hard link.
+///
+/// The count is exposed rather than reduced to a bool because what sharing means is the caller's
+/// decision: a writer may refuse any `link_count() > 1`, while a reader may accept it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileLinkInfo {
+    volume: u64,
+    file_index: u64,
+    link_count: u64,
+}
+
+impl FileLinkInfo {
+    /// The device number on unix, the volume serial number on Windows.
+    pub fn volume(&self) -> u64 {
+        self.volume
+    }
+
+    /// The inode on unix, the full 64-bit file index on Windows.
+    pub fn file_index(&self) -> u64 {
+        self.file_index
+    }
+
+    /// The hard link count the filesystem reports for this file.
+    pub fn link_count(&self) -> u64 {
+        self.link_count
+    }
+}
+
+/// `st_dev`, `st_ino` and `st_nlink` from one `stat`, all kept at full width.
+///
+/// `st_dev` is what separates two volumes that reuse an inode number, so the pair is the identity;
+/// the inode alone repeats across devices and would prove the wrong alias.
+#[cfg(unix)]
+fn link_info(path: &Path) -> std::io::Result<FileLinkInfo> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::metadata(path)?;
+    Ok(FileLinkInfo {
+        volume: metadata.dev(),
+        file_index: metadata.ino(),
+        link_count: metadata.nlink(),
+    })
+}
+
+/// `GetFileInformationByHandle` on a handle this probe opens, because only the handle reports the
+/// hard link count and the file index together.
+///
+/// The index is assembled from both halves without masking: `nFileIndexLow` alone repeats across
+/// files on a volume large enough to overflow 32 bits. `File::open` uses std's default share mode,
+/// so the handle held for the length of this call never blocks the rename-over publish the
+/// identity check observes. Failure returns the OS error; no identity is invented.
+#[cfg(windows)]
+fn link_info(path: &Path) -> std::io::Result<FileLinkInfo> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let file = std::fs::File::open(path)?;
+
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` owns the handle for the whole call and `information` is a live
+    // `BY_HANDLE_FILE_INFORMATION` for the call to write through. `file` is dropped when this
+    // function returns, which is the only close this handle gets.
+    let queried = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
+    if queried == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    Ok(FileLinkInfo {
+        volume: u64::from(information.dwVolumeSerialNumber),
+        file_index: u64::from(information.nFileIndexHigh) << 32
+            | u64::from(information.nFileIndexLow),
+        link_count: u64::from(information.nNumberOfLinks),
+    })
+}
+
+/// No probe: a target with neither `st_dev` nor a handle query returns `Unsupported`.
+///
+/// Returning `Err` rather than a zeroed `FileLinkInfo` keeps "the platform cannot prove identity"
+/// distinct from a real identity that two callers could share by accident.
+#[cfg(not(any(unix, windows)))]
+fn link_info(_path: &Path) -> std::io::Result<FileLinkInfo> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::file_link_info;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0);
+            let unique = format!(
+                "sangkar-platform-link-{}-{nanos}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(unique);
+            fs::create_dir_all(&path).expect("create the temp directory");
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn regular_file_has_one_link() {
+        let dir = TempDir::new();
+        let file = dir.join("file");
+        fs::write(&file, b"payload").expect("write the file");
+
+        let info = file_link_info(&file).expect("probe the regular file");
+
+        assert_eq!(info.link_count(), 1);
+    }
+
+    #[test]
+    fn hard_link_shares_identity_and_counts_two_links() {
+        let dir = TempDir::new();
+        let original = dir.join("original");
+        let alias = dir.join("alias");
+        fs::write(&original, b"payload").expect("write the file");
+        fs::hard_link(&original, &alias).expect("create the hard link");
+
+        let original_info = file_link_info(&original).expect("probe the original");
+        let alias_info = file_link_info(&alias).expect("probe the alias");
+
+        assert_eq!(alias_info, original_info);
+        assert_eq!(original_info.volume(), alias_info.volume());
+        assert_eq!(original_info.file_index(), alias_info.file_index());
+        assert_eq!(original_info.link_count(), 2);
+        assert_eq!(alias_info.link_count(), 2);
+    }
+
+    #[test]
+    fn independent_copy_has_distinct_identity() {
+        let dir = TempDir::new();
+        let original = dir.join("original");
+        let copy = dir.join("copy");
+        fs::write(&original, b"payload").expect("write the original");
+        fs::write(&copy, b"payload").expect("write the copy");
+
+        let original_info = file_link_info(&original).expect("probe the original");
+        let copy_info = file_link_info(&copy).expect("probe the copy");
+
+        assert_ne!(copy_info, original_info);
+        assert_eq!(copy_info.link_count(), 1);
+    }
+
+    #[test]
+    fn missing_path_is_an_error_not_an_identity() {
+        let dir = TempDir::new();
+
+        let error = file_link_info(&dir.join("absent")).expect_err("a missing path must fail");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+}
