@@ -46,7 +46,7 @@ use sangkar_core::paths::normalize_rel;
 use sangkar_domain::diff::{
     ChangeSet, ChangedSinceOptions, DigestSource, FileDigest, changed_since,
 };
-use sangkar_store::db::{Conn, open_reader, open_writer};
+use sangkar_store::db::{Conn, open_reader};
 use sangkar_store::lock::{self, LockHandle, STALE_AFTER_MS};
 use sangkar_store::migrate::migrate;
 use sangkar_store::migrations::{read_rebuild_required, read_schema_version, schema_version};
@@ -67,6 +67,9 @@ use crate::persist::{
     NotIndexedEntry, NotIndexedReason, PENDING_GENERATION, ParseStatus, PersistUnit, persist_unit,
 };
 use crate::resolve::{BindResult, FileUnit, SymbolIndex, bind, file_unit};
+
+mod ownership;
+pub use ownership::{Destination, inspect_destination, precheck_destination};
 
 /// `DATABASE.md` §3.0: one database per repo, inside the data dir.
 const DATABASE_FILE: &str = "graph.db";
@@ -267,13 +270,16 @@ pub struct IndexRun {
     pub files_changed_in_run: usize,
 }
 
-/// One run's fixed inputs, assembled after the lock is held and the schema is current.
+/// One run's fixed inputs, assembled after the lock is held and the destination is classified.
 struct RunContext {
     repo_root: PathBuf,
     live_path: PathBuf,
     force: bool,
     mode: WorkerMode,
     rebuild_required: bool,
+    /// `true` when the destination is a same-family copy: its rows describe a sibling's tree, so the
+    /// run diffs nothing and publishes a full generation from an empty stage.
+    repair: bool,
     started_at: Instant,
 }
 
@@ -329,6 +335,9 @@ struct Outcome {
     exit: WorkerExit,
     mode: WorkerMode,
     force: bool,
+    /// `true` once the destination is classified `Missing` or `Owned`: the only states in which this
+    /// checkout may write a failure note into the graph.
+    confirmed_own: bool,
 }
 
 /// What [`migrate_live`] had to say: the one fact the run must honour.
@@ -353,15 +362,22 @@ pub fn run_worker(options: &WorkerOptions) -> WorkerExit {
         exit: WorkerExit::Failed,
         mode: options.mode.unwrap_or(WorkerMode::Full),
         force: options.force,
+        confirmed_own: false,
     };
-    if let Err(error) = run_locked(
-        options,
-        &repo_root,
-        &data_dir,
-        started_at,
-        &mut summary,
-        &mut outcome,
-    ) {
+    // The path-only refusal runs before anything is created or locked, so a refused destination sees
+    // no write from this run at all.
+    let attempt = match precheck_destination(&repo_root, &data_dir) {
+        Ok(()) => run_locked(
+            options,
+            &repo_root,
+            &data_dir,
+            started_at,
+            &mut summary,
+            &mut outcome,
+        ),
+        Err(refusal) => Err(refusal),
+    };
+    if let Err(error) = attempt {
         log::error(
             "worker.failed",
             &[
@@ -371,7 +387,11 @@ pub fn run_worker(options: &WorkerOptions) -> WorkerExit {
                 ("code", error.code.as_str().into()),
             ],
         );
-        record_failure(&live_path, &error);
+        // A failure note goes only into a graph this checkout was shown to own. A refusal, or any
+        // failure before the destination was classified, leaves the store exactly as it was.
+        if outcome.confirmed_own {
+            record_failure(&live_path, &error);
+        }
         // The mode and the forced flag keep whatever the attempt had already resolved, so the record
         // describes the run that failed rather than the options it was asked with.
         outcome.exit = WorkerExit::Failed;
@@ -435,26 +455,41 @@ fn run_locked(
         return Ok(());
     };
 
+    // Classified under the lock and before any store read, write or failure note: the probe can say
+    // a file changed since the precheck, and an uncertain owner is refused here, not repaired.
+    let destination = inspect_destination(repo_root, data_dir)?;
+    outcome.confirmed_own = matches!(destination, Destination::Missing | Destination::Owned);
+    let live_path = data_dir.join(DATABASE_FILE);
     ensure_data_dir_ignore_file(data_dir)?;
-    let migrated = migrate_live(&data_dir.join(DATABASE_FILE))?;
-    // A store that never published has nothing to diff against: a "fast" label on a first build
-    // would misdescribe both the generation row and the run's record.
-    let first_build = !has_published_generation(&data_dir.join(DATABASE_FILE))?;
-    let force = options.force || migrated.rebuild_required || first_build;
-    let mode = options.mode.unwrap_or(if force {
-        WorkerMode::Full
-    } else {
-        WorkerMode::Fast
-    });
+
+    let (force, mode, rebuild_required, repair) = match destination {
+        // A copy is rebuilt whole: its schema, rows and generation history belong to a sibling, so it
+        // is neither migrated nor diffed, and the caller's `mode` cannot label it `fast`.
+        Destination::RepairCopy => (true, WorkerMode::Full, false, true),
+        Destination::Missing | Destination::Owned => {
+            let migrated = migrate_live(&live_path)?;
+            // A store that never published has nothing to diff against: a "fast" label on a first build
+            // would misdescribe both the generation row and the run's record.
+            let first_build = !has_published_generation(&live_path)?;
+            let force = options.force || migrated.rebuild_required || first_build;
+            let mode = options.mode.unwrap_or(if force {
+                WorkerMode::Full
+            } else {
+                WorkerMode::Fast
+            });
+            (force, mode, migrated.rebuild_required, false)
+        }
+    };
 
     outcome.mode = mode;
     outcome.force = force;
     let context = RunContext {
         repo_root: repo_root.to_path_buf(),
-        live_path: data_dir.join(DATABASE_FILE),
+        live_path,
         force,
         mode,
-        rebuild_required: migrated.rebuild_required,
+        rebuild_required,
+        repair,
         started_at,
     };
     outcome.exit = index_graph(&context, summary)?;
@@ -655,9 +690,11 @@ fn migrate_live(live_path: &Path) -> Result<Migration, AppError> {
 
 /// The runner on the handle it needs, closed whatever the verdict was.
 fn migrate_through_writer(live_path: &Path) -> Result<Migration, AppError> {
-    let mut live = open_writer(live_path)?;
-    let migrated = migrate(live.connection_mut());
-    let closed = live.close();
+    // A write scope, not a plain writer: its close returns the file to rollback mode, which the
+    // identity probe needs on the next run (a WAL header is refused).
+    let mut scope = begin_write(live_path)?;
+    let migrated = migrate(scope.conn_mut().connection_mut());
+    let closed = scope.close();
     let result = migrated?;
     closed?;
     log::info(
@@ -678,12 +715,26 @@ fn migrate_through_writer(live_path: &Path) -> Result<Migration, AppError> {
 /// Discovers the tree, compares it against the published graph and decides whether to run.
 fn index_graph(context: &RunContext, summary: &mut RunSummary) -> Result<WorkerExit, AppError> {
     let discovered = discover(&context.repo_root, &DiscoverOptions::default());
-    let plan = plan_run(
-        &context.repo_root,
-        &context.live_path,
-        &discovered,
-        context.force,
-    )?;
+    // A repair never opens the copy for reading: its digests and base commit describe the sibling's
+    // tree, so every discovered file is written and nothing is tombstoned.
+    let plan = if context.repair {
+        ChangePlan {
+            nothing_to_do: false,
+            changed: discovered
+                .files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect(),
+            removed: Vec::new(),
+        }
+    } else {
+        plan_run(
+            &context.repo_root,
+            &context.live_path,
+            &discovered,
+            context.force,
+        )?
+    };
 
     if plan.nothing_to_do {
         collect_seen(summary, &discovered, &plan);
@@ -712,7 +763,10 @@ fn index_graph(context: &RunContext, summary: &mut RunSummary) -> Result<WorkerE
     collect_summary(summary, &discovered, &plan, &pass, &resolved);
     let duration_ms = elapsed_millis(context.started_at);
 
-    with_stage(&context.live_path, !context.force, |stage| {
+    // A repair publishes a stage that never saw the copy's bytes: a seed would keep the sibling's
+    // `meta.project_root` and rows, and the stage's own generation history must start empty.
+    let seed_from_live = !context.force && !context.repair;
+    with_stage(&context.live_path, seed_from_live, |stage| {
         let mut scope = begin_write(&stage.path)?;
         // An empty seed carries no schema (a forced rebuild has no live file to copy), so the stage
         // is migrated exactly as a fresh database would be.
@@ -1485,11 +1539,12 @@ fn record_failure(live_path: &Path, error: &AppError) {
         return;
     }
     let noted = (|| -> Result<(), AppError> {
-        // A plain writer handle, not a write scope: this is a two-row `meta` note about the
-        // published file, not a generation. `sangkar_store::db` hands out no other writable handle.
-        let live = open_writer(live_path)?;
-        let written = note_failure(&live);
-        let closed = live.close();
+        // A write scope whose close returns the file to rollback mode: this is a two-row `meta`
+        // note about the published file, not a generation, and a WAL header would make the next
+        // run refuse the graph it just annotated.
+        let mut scope = begin_write(live_path)?;
+        let written = note_failure(scope.conn_mut());
+        let closed = scope.close();
         written?;
         closed
     })();

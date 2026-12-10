@@ -8,7 +8,8 @@
 //! | code | meaning | test |
 //! |---|---|---|
 //! | 0 | published | [`publishes_a_plain_directory_once_then_reports_nothing_to_do`] |
-//! | 1 | failed | [`a_graph_from_a_newer_build_is_failed_and_recorded`], [`an_unusable_data_dir_is_failed`] |
+//! | 1 | failed, owned: failure note written | [`an_owned_failure_is_recorded_once_per_failed_run`] |
+//! | 1 | failed, refused: nothing written | [`a_graph_from_a_newer_build_is_refused_without_writing`], [`a_foreign_graph_is_refused_even_when_forced`], [`an_unusable_data_dir_is_failed`] |
 //! | 2 | nothing to do | [`publishes_a_plain_directory_once_then_reports_nothing_to_do`] |
 //! | 75 | another indexer holds the lock | [`a_held_lock_is_locked_and_writes_nothing`] |
 //!
@@ -24,14 +25,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_domain::diff::sha256_hex;
 use sangkar_index::worker::{WorkerExit, WorkerMode, WorkerOptions, run_worker};
-use sangkar_store::db::{Conn, open_reader, open_writer};
+use sangkar_store::db::{Conn, open_reader};
 use sangkar_store::lock::{acquire_lock, inspect, lock_path, release};
 use sangkar_store::migrate::migrate;
+use sangkar_store::publish::begin_write;
 use sangkar_store::{OptionalExtension, params};
 
 const CALLER: &str = "src/caller.py";
@@ -175,9 +178,13 @@ fn meta(live: &Path, key: &str) -> Option<String> {
 }
 
 /// Writes one `meta` row, the way a migration would before a run.
+///
+/// A write scope, not a plain writer: its close returns the file to rollback mode, which the
+/// identity probe needs on the next run.
 fn set_meta(live: &Path, key: &str, value: &str) {
-    let writer = open_writer(live).expect("open the published graph for writing");
-    writer
+    let mut scope = begin_write(live).expect("open the published graph for writing");
+    scope
+        .conn_mut()
         .connection()
         .execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2) \
@@ -185,7 +192,7 @@ fn set_meta(live: &Path, key: &str, value: &str) {
             params![key, value],
         )
         .expect("write a meta value");
-    writer.close().expect("close the writer");
+    scope.close().expect("close the write scope");
 }
 
 /// The newest `generation` row, which is the one a reader is served.
@@ -612,52 +619,32 @@ fn coverage(live: &Path) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_graph_from_a_newer_build_is_failed_and_recorded() {
+fn a_graph_from_a_newer_build_is_refused_without_writing() {
     let repo = Repo::new("newer", &[]);
     fs::create_dir_all(repo.data_dir()).expect("create the data directory");
     // A graph written by a newer build: current schema, but the ledger says a higher version. The
     // runner must refuse it rather than let this build overwrite a graph it cannot read.
     {
-        let mut writer = open_writer(repo.live()).expect("open the live graph");
-        migrate(writer.connection_mut()).expect("migrate the fixture graph");
-        writer.close().expect("close the writer");
+        let mut scope = begin_write(&repo.live()).expect("open the live graph");
+        migrate(scope.conn_mut().connection_mut()).expect("migrate the fixture graph");
+        scope.close().expect("close the write scope");
     }
-    {
-        let writer = open_writer(repo.live()).expect("reopen the live graph");
-        writer
-            .connection()
-            .execute(
-                "UPDATE meta SET value = ?1 WHERE key = ?2",
-                params!["99", "schema_version"],
-            )
-            .expect("bump the recorded schema version");
-        writer.close().expect("close the writer");
-    }
+    set_meta(&repo.live(), "schema_version", "99");
     let nodes = count(&repo.live(), "node");
+    let digest = live_digest(&repo.live());
 
     assert_eq!(run_worker(&repo.options()), WorkerExit::Failed);
 
-    // No generation was published, and the failure is the fact `status.health` reports.
+    // Refused, not failed: the graph is one this build cannot read, so the run writes nothing into
+    // it, not even the failure note an owned graph would receive.
+    assert_eq!(meta(&repo.live(), "schema_version").as_deref(), Some("99"));
     assert_eq!(generation_count(&repo.live()), 0);
     assert_eq!(count(&repo.live(), "node"), nodes);
-    assert_eq!(
-        meta(&repo.live(), "indexer_state").as_deref(),
-        Some("failed")
-    );
-    assert_eq!(
-        meta(&repo.live(), "consecutive_failures").as_deref(),
-        Some("1")
-    );
-    // The lock is released on the failure path too, and no stage survives it.
+    assert_eq!(live_digest(&repo.live()), digest);
+    assert_eq!(meta(&repo.live(), "indexer_state"), None);
+    assert_eq!(meta(&repo.live(), "consecutive_failures"), None);
     assert!(!lock_is_held(&repo.data_dir()));
     assert_eq!(stage_files(&repo.data_dir()), Vec::<String>::new());
-
-    // A second failure counts as a second consecutive one, not a reset.
-    assert_eq!(run_worker(&repo.options()), WorkerExit::Failed);
-    assert_eq!(
-        meta(&repo.live(), "consecutive_failures").as_deref(),
-        Some("2")
-    );
 }
 
 #[test]
@@ -675,4 +662,356 @@ fn an_unusable_data_dir_is_failed() {
         mode: None,
     });
     assert_eq!(outcome, WorkerExit::Failed);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_owned_failure_is_recorded_once_per_failed_run() {
+    let repo = Repo::new("owned-failure", &[]);
+    assert_eq!(run_worker(&repo.options()), WorkerExit::Published);
+    let published = latest_generation(&repo.live()).id;
+    let nodes = count(&repo.live(), "node");
+    // Failure is injected in the data-dir ignore refresh, which runs after classification. The graph
+    // is Owned after the first publish, so the failure note is written. Root ignores mode bits: skip.
+    if !wall_off_ignore_file(&repo.data_dir()) {
+        return;
+    }
+
+    assert_eq!(run_worker(&repo.options()), WorkerExit::Failed);
+    assert_eq!(
+        meta(&repo.live(), "indexer_state").as_deref(),
+        Some("failed")
+    );
+    assert_eq!(
+        meta(&repo.live(), "consecutive_failures").as_deref(),
+        Some("1")
+    );
+    // The published generation is still the one a reader is served.
+    assert_eq!(latest_generation(&repo.live()).id, published);
+    assert_eq!(count(&repo.live(), "node"), nodes);
+    assert!(!lock_is_held(&repo.data_dir()));
+    assert_eq!(stage_files(&repo.data_dir()), Vec::<String>::new());
+
+    assert_eq!(run_worker(&repo.options()), WorkerExit::Failed);
+    assert_eq!(
+        meta(&repo.live(), "consecutive_failures").as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn a_linked_worktree_builds_its_own_graph_cold() {
+    let (_tmp, primary, worktree) = linked_worktree("cold");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    let primary_live = primary.join(".sangkar").join("graph.db");
+    let primary_digest = live_digest(&primary_live);
+    // Committed, so the worktree's tree is clean: untracked sources would be reported changed by git
+    // on every run, and the second run could never be idle.
+    write_source(&worktree);
+    commit_all(&worktree);
+
+    // No data dir in the worktree yet: a first build of its own tree.
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::Published);
+    let live = worktree.join(".sangkar").join("graph.db");
+    assert_eq!(meta(&live, "project_root"), Some(canonical(&worktree)));
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::NothingToDo);
+    assert_eq!(live_digest(&primary_live), primary_digest);
+}
+
+#[test]
+fn a_copied_graph_is_repaired_into_the_worktree_identity() {
+    let (_tmp, primary, worktree) = linked_worktree("copy");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    let primary_live = primary.join(".sangkar").join("graph.db");
+    let primary_digest = live_digest(&primary_live);
+    write_source(&worktree);
+    // A file only the worktree has, so the rows must describe the worktree tree, not the copy's.
+    fs::write(worktree.join(EXTRA), EXTRA_SOURCE).expect("write the worktree-only file");
+    let copy = copy_graph_into(&primary, &worktree);
+
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::Published);
+    // The repair publishes a full generation from an empty stage: one generation, its own root.
+    assert_eq!(latest_generation(&copy).mode, "full");
+    assert_eq!(generation_count(&copy), 1);
+    assert_eq!(meta(&copy, "project_root"), Some(canonical(&worktree)));
+    let paths: Vec<String> = file_rows(&copy).into_iter().map(|file| file.path).collect();
+    assert_eq!(
+        paths,
+        vec![CALLER.to_owned(), EXTRA.to_owned(), WIDGET.to_owned()]
+    );
+    assert_eq!(live_digest(&primary_live), primary_digest);
+}
+
+#[test]
+fn a_repair_never_seeds_its_stage_from_the_copy() {
+    let (_tmp, primary, worktree) = linked_worktree("no-seed");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    write_source(&worktree);
+    let copy = copy_graph_into(&primary, &worktree);
+    // Poison the copy with a row and a failure count that only a seeded stage would carry forward.
+    insert_ghost_file(&copy);
+    set_meta(&copy, "consecutive_failures", "7");
+
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::Published);
+    assert!(file_rows(&copy).iter().all(|file| file.path != "ghost.py"));
+    assert_eq!(
+        scalar(
+            &copy,
+            "SELECT count(*) FROM tombstone WHERE qn LIKE '%ghost%'"
+        ),
+        0
+    );
+    assert_eq!(meta(&copy, "consecutive_failures").as_deref(), Some("0"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_failure_leaves_the_copy_byte_identical() {
+    // The injected failure fires in `ensure_data_dir_ignore_file`: after `inspect_destination` and
+    // before any stage. It proves the copy is not written ahead of the stage. It does NOT exercise a
+    // failure inside `with_stage`.
+    let (_tmp, primary, worktree) = linked_worktree("repair-failure");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    write_source(&worktree);
+    let copy = copy_graph_into(&primary, &worktree);
+    let data_dir = worktree.join(".sangkar");
+    let bytes_before = snapshot(&copy);
+    let digest_before = live_digest(&copy);
+    let state_before = (
+        meta(&copy, "indexer_state"),
+        meta(&copy, "consecutive_failures"),
+    );
+    if !wall_off_ignore_file(&data_dir) {
+        return;
+    }
+
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::Failed);
+    assert_eq!(snapshot(&copy), bytes_before);
+    assert_eq!(live_digest(&copy), digest_before);
+    // Not a confirmed-own graph, so the copy carries no failure note.
+    assert_eq!(
+        (
+            meta(&copy, "indexer_state"),
+            meta(&copy, "consecutive_failures"),
+        ),
+        state_before
+    );
+    assert_eq!(stage_files(&data_dir), Vec::<String>::new());
+    assert!(!lock_is_held(&data_dir));
+}
+
+#[test]
+fn a_foreign_graph_is_refused_even_when_forced() {
+    let repo = Repo::new("foreign", &[]);
+    let foreign = TempDir::new("foreign-owner");
+    git(foreign.path(), &["init", "-q"]);
+    git(
+        foreign.path(),
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    );
+    write_source(foreign.path());
+    assert_eq!(
+        run_worker(&options_for(foreign.path())),
+        WorkerExit::Published
+    );
+    // The copied graph records an unrelated repository as its root.
+    fs::create_dir_all(repo.data_dir()).expect("create the data directory");
+    fs::copy(
+        foreign.path().join(".sangkar").join("graph.db"),
+        repo.live(),
+    )
+    .expect("copy the foreign graph");
+    let digest = live_digest(&repo.live());
+
+    let forced = WorkerOptions {
+        repo_root: repo.root().to_path_buf(),
+        data_dir: repo.data_dir(),
+        force: true,
+        mode: None,
+    };
+    assert_eq!(run_worker(&forced), WorkerExit::Failed);
+    assert_eq!(live_digest(&repo.live()), digest);
+    assert_eq!(stage_files(&repo.data_dir()), Vec::<String>::new());
+    assert!(!lock_is_held(&repo.data_dir()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_dir_through_a_symlink_is_refused_without_writing() {
+    let (_tmp, primary, worktree) = linked_worktree("symlinked");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    let real = worktree.join("real").join(".sangkar");
+    fs::create_dir_all(&real).expect("create the real data directory");
+    let graph = real.join("graph.db");
+    fs::copy(primary.join(".sangkar").join("graph.db"), &graph).expect("copy the graph");
+    std::os::unix::fs::symlink(worktree.join("real"), worktree.join("link"))
+        .expect("symlink a component below the checkout");
+    let digest = live_digest(&graph);
+
+    let outcome = run_worker(&WorkerOptions {
+        repo_root: worktree.clone(),
+        data_dir: worktree.join("link").join(".sangkar"),
+        force: true,
+        mode: None,
+    });
+    assert_eq!(outcome, WorkerExit::Failed);
+    assert_eq!(live_digest(&graph), digest);
+    assert_eq!(stage_files(&real), Vec::<String>::new());
+    assert!(!lock_is_held(&real));
+}
+
+#[test]
+fn a_hard_linked_graph_is_refused_without_writing() {
+    let (_tmp, primary, worktree) = linked_worktree("hard-linked");
+    write_source(&primary);
+    assert_eq!(run_worker(&options_for(&primary)), WorkerExit::Published);
+    let primary_live = primary.join(".sangkar").join("graph.db");
+    let data_dir = worktree.join(".sangkar");
+    fs::create_dir_all(&data_dir).expect("create the data directory");
+    let aliased = data_dir.join("graph.db");
+    fs::hard_link(&primary_live, &aliased).expect("hard-link the primary graph");
+    let digest = live_digest(&primary_live);
+
+    assert_eq!(run_worker(&options_for(&worktree)), WorkerExit::Failed);
+    assert_eq!(live_digest(&primary_live), digest);
+    assert_eq!(live_digest(&aliased), digest);
+    assert_eq!(stage_files(&data_dir), Vec::<String>::new());
+    assert!(!lock_is_held(&data_dir));
+}
+
+const EXTRA: &str = "src/extra.py";
+const EXTRA_SOURCE: &str = "def extra():\n    return 1\n";
+
+/// A primary checkout with one commit and one detached linked worktree, under a fresh temp dir.
+fn linked_worktree(label: &str) -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new(label);
+    let primary = tmp.path().join("main");
+    fs::create_dir_all(&primary).expect("create the primary checkout");
+    git(&primary, &["init", "-q"]);
+    git(&primary, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let worktree = tmp.path().join("wt");
+    let worktree_arg = worktree.to_string_lossy().into_owned();
+    git(
+        &primary,
+        &["worktree", "add", "-q", "--detach", worktree_arg.as_str()],
+    );
+    (tmp, primary, worktree)
+}
+
+/// Runs `git` in `cwd` with a fixed identity, so the fixtures need no developer configuration.
+fn git(cwd: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=sangkar",
+            "-c",
+            "user.email=sangkar@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+}
+
+/// Commits everything in `root`, so the checkout is clean and git reports no pending change.
+fn commit_all(root: &Path) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "sources"]);
+}
+
+/// Writes the two fixture sources under `root`.
+fn write_source(root: &Path) {
+    for (relative, content) in [(CALLER, CALLER_SOURCE), (WIDGET, WIDGET_SOURCE)] {
+        let absolute = root.join(relative);
+        fs::create_dir_all(absolute.parent().expect("a fixture file has a directory"))
+            .expect("create the fixture's directory");
+        fs::write(&absolute, content).expect("write the fixture file");
+    }
+}
+
+fn options_for(root: &Path) -> WorkerOptions {
+    WorkerOptions {
+        repo_root: root.to_path_buf(),
+        data_dir: root.join(".sangkar"),
+        force: false,
+        mode: Some(WorkerMode::Fast),
+    }
+}
+
+/// Copies a published graph into `checkout`'s data dir, the way a copied-in graph arrives.
+fn copy_graph_into(from: &Path, checkout: &Path) -> PathBuf {
+    let data_dir = checkout.join(".sangkar");
+    fs::create_dir_all(&data_dir).expect("create the copy's data directory");
+    let to = data_dir.join("graph.db");
+    fs::copy(from.join(".sangkar").join("graph.db"), &to).expect("copy the graph");
+    to
+}
+
+/// Makes `<data_dir>/.gitignore` stale and read-only, so the ignore refresh fails. Returns `false`
+/// when the process can still write the file (root ignores mode bits): the caller then returns early.
+#[cfg(unix)]
+fn wall_off_ignore_file(data_dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(data_dir).expect("create the data directory");
+    let path = data_dir.join(".gitignore");
+    fs::write(&path, "stale\n").expect("write the stale ignore file");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400))
+        .expect("make the ignore file read-only");
+    fs::OpenOptions::new().write(true).open(&path).is_err()
+}
+
+fn insert_ghost_file(live: &Path) {
+    let mut scope = begin_write(live).expect("open the copy for writing");
+    scope
+        .conn_mut()
+        .connection()
+        .execute(
+            "INSERT INTO file (path, language, sha256, size, line_count, parse_status, \
+             parse_error_ranges, indexed_generation) \
+             VALUES ('ghost.py', 'python', 'ghost', 0, 0, 'ok', NULL, 'ghost-generation')",
+            [],
+        )
+        .expect("insert the poison file row");
+    scope.close().expect("close the write scope");
+}
+
+fn scalar(live: &Path, sql: &str) -> i64 {
+    let conn = reader(live);
+    let value = conn
+        .connection()
+        .query_row(sql, [], |row| row.get::<_, i64>(0))
+        .expect("run the count query");
+    conn.close().expect("close the reader");
+    value
+}
+
+fn canonical(path: &Path) -> String {
+    fs::canonicalize(path)
+        .expect("canonicalize a fixture checkout")
+        .display()
+        .to_string()
+}
+
+/// The bytes of the file and each SQLite sidecar, `None` where absent.
+fn snapshot(live: &Path) -> Vec<Option<Vec<u8>>> {
+    ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = live.as_os_str().to_owned();
+            name.push(suffix);
+            fs::read(PathBuf::from(name)).ok()
+        })
+        .collect()
 }
