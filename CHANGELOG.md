@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.0-beta.3] — 2026-12-10
+
+- **A linked worktree builds itself.** While the daemon runs, every Git repository family with at least one registered checkout that is watched and reachable is asked once — `git worktree list --porcelain -z`, at the first watched anchor in registry order, whose interval becomes the family's default — which linked checkouts it has, and each verified one is watched with its own `<checkout>/.sangkar`. Such a checkout is asked for a first run without waiting for an edit, so a missing graph, or a private copy of a same-family checkout's graph that may be repaired, is built on its first observation. The derived set is memory only: never in `sangkar.json`, never in `daemon.state.json`. Its own `config.json` still decides the interval and `watch: false` there opts it out, a registered opt-out wins over the listing, and a family with no watched registered anchor derives nothing. A listing that cannot be read keeps what the last good answer justified; a destination this checkout may not write is one note on stderr and no run at all, even when a file changes meanwhile.
+- **One index child at a time.** Every watcher of one daemon — registered and derived — shares a single slot: refreshes of registered trees first, then arrival order, one pending ticket per checkout, and a second request for a queued checkout declined until the next poll. Waits are cancelable, so a daemon stop never hangs on a queued job, and the slot is released only after the spawned child has been killed and reaped. Nothing is preempted, and `sangkar index` and the `index` tool do not queue behind it: they run their own worker against the same per-checkout `write.lock`, which is what serialises two writers.
+- **A graph another checkout owns is not written.** The worker classifies its data dir before it creates the directory and takes the lock, and again under the held `write.lock` before `.gitignore`, migration, the diff or failure metadata: missing, this checkout's own, or a private copy of a same-family checkout's graph that may be repaired. A repair rebuilds every row from this checkout's own tree into an empty stage and renames the sealed file over the copy, which is never migrated from, seeded from, mutated or deleted on the way. A foreign, shared, symlinked or hard-linked graph, an unsealed one and a newer schema are refused and left untouched, `--force` included; the way out is `--data-dir` pointing at a fresh private directory inside the checkout, never a deleted or shared database. No schema, table, column or migration changed.
+
 ## [0.13.0-beta.2] — 2026-12-09
 
 - **The one-hop panel folds away.** The right column's relationship body is a disclosure now: its heading is the button, `aria-expanded` and `aria-controls` state what it owns, and closing it hands that half of the column to the MCP tool workbench while the heading stays as the column's last row. Both states keep the same three grid tracks in the same kinds, so the browser animates the rows instead of snapping; reduced motion drops the tween, and a closed body is `inert` and out of the accessibility tree. This costs the workbench and the relationship body a heading's height between them — they now share the column less that heading, rather than exactly half each.
@@ -57,6 +63,7 @@
 
 See the [client migration guide](docs/my-product/TOOLS-SPEC.md#0-consumer-migration-compact-output-cutover) for field mappings. To roll back, reinstall `0.7.0-beta.4` using `sh install.sh --version 0.7.0-beta.4`. No database migration is needed.
 
+[0.13.0-beta.3]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.3
 [0.13.0-beta.2]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.2
 [0.13.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.13.0-beta.1
 [0.12.0-beta.1]: https://github.com/Alfar-Lab/sangkar-mcp/releases/tag/v0.12.0-beta.1
