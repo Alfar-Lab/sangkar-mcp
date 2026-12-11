@@ -1005,6 +1005,7 @@ fn canonical(path: &Path) -> String {
 }
 
 /// The bytes of the file and each SQLite sidecar, `None` where absent.
+#[cfg(unix)]
 fn snapshot(live: &Path) -> Vec<Option<Vec<u8>>> {
     ["", "-wal", "-shm", "-journal"]
         .iter()

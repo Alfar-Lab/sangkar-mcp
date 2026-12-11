@@ -2,12 +2,14 @@
 
 The server serves every registered repository: pass `repo` to answer from another one. A bare name
 must match one registered basename (`ambiguous` when two share it). A path (absolute, containing a
-slash, or `.` or `..`) matches a registered checkout exactly, or a Git linked worktree of one; it
-never falls back to a basename match. A linked worktree answers from its own graph and is not
-registered or watched. Omit `repo` and the working directory's repository, or the only registered
-one, is used. Anything else fails with `not_found` and a hint listing the registry. A background
-daemon watches registered repositories and this server does not, so an answer is only as fresh as
-its `read_status` generation. Check that before you trust it.
+slash, or `.` or `..`) matches a registered checkout exactly, or a verified Git linked worktree of
+one; it never falls back to a basename match, and never answers from another checkout's graph. Omit
+`repo` and the working directory's repository, or the only registered one, is used. Anything else
+fails with `not_found` and a hint listing the registry. A read never starts a watcher and never
+indexes: the background daemon watches registered repositories and, without registering them, the
+linked worktrees it derives from one. So an answer is only as fresh as its `read_status`
+generation, and a checkout the daemon may still be building is not one to rebuild. Check before you
+trust an answer.
 
 Every answer carries `status`, `summary`, `read_status`, `coverage`, `totals`, `truncated`,
 `truncation_reason`, `next` and `payload`. The envelope `status` is the outcome: `ok`, `ambiguous`
@@ -18,7 +20,8 @@ tool `status` is different: it reports what is indexed.
 
 Call `status` when freshness or coverage decides the claim. It takes `paths` (default: the
 repository root) and reports the index for those paths. Read `read_status` for the generation and
-`coverage` for what could not be indexed. Call it before you claim that nothing exists, and before
+`coverage` for what could not be indexed. On a checkout with no graph it reports the cold
+`bootstrapping` state and builds nothing. Call it before you claim that nothing exists, and before
 you trust an answer from a generation that is stale.
 
 ## 2. Start a task with `summary`
@@ -57,15 +60,23 @@ question into a large answer.
 
 ## 6. `index` repairs the graph; it does not answer questions
 
-Call `index` only when `status` says the graph is broken, then call `status` again. An `index`
-answer reports the run's own accounting in `payload.files`. Its top-level `coverage` is not graph
-coverage: it is `null` after the wire cutover and `complete: false` before it. Read freshness and
-coverage from `status`, not from `index`.
+Call `index` only when `status` says the graph is broken, then call `status` again. A read never
+indexes: no query creates a graph or starts a watcher, so a checkout with none waits as
+`bootstrapping`. When that checkout is a verified linked worktree of a watched repository, the
+daemon builds it on its first pass; retry `status` on the explicit checkout (`repo`, or
+`--repo-root`/`--data-dir`) instead of racing it with `index`. With no daemon running, fall back to
+`sangkar index --repo-root <path> --no-register`, then verify what landed. An `index` answer reports
+the run's own accounting in `payload.files`. Its top-level `coverage` is not graph coverage: it is
+`null` after the wire cutover and `complete: false` before it. Read freshness and coverage from
+`status`, not from `index`.
 
 ## Reading exactness
 
 Judge an answer in this order:
 
+- `payload.project.root`: the checkout you meant. A recorded root that moved is served, disclosed as
+  `stale_reason: root_mismatch`; a graph belonging to a different checkout that still exists is
+  refused as `wrong_project_db`.
 - `read_status.stale`: `true` means the generation predates the working tree. Treat its
   relationships as old.
 - `coverage.complete` and `coverage.unresolved_edges`: `false`, or any unresolved edge, means
@@ -96,5 +107,7 @@ code.
   checkout is served without registration. Add any other repository with `sangkar repo add <path>`,
   and the next answer can name it.
 - **Do not use `index` as a query.** A rebuild is a repair.
+- **Do not run `index` to hurry a linked worktree.** The daemon's first pass builds it; retry
+  `status` on the explicit checkout instead, then verify what landed before you query it.
 
 The surface is seven tools: `status`, `summary`, `trace`, `search`, `impact`, `expand` and `index`.

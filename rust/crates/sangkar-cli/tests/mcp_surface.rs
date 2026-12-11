@@ -19,6 +19,7 @@
 //! The server runs as a real child process with real pipes, because that is the claim: not "the
 //! handler returned this string" but "the process put exactly these bytes on stdout".
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 // The signal case is the one that reads a drained `stderr` in this process.
@@ -144,6 +145,54 @@ impl Machine {
             .args(&argv)
             .env("SANGKAR_HOME", self.home())
             .env("HOME", self.home())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn the server");
+        {
+            let mut pipe = child.stdin.take().expect("stdin is piped");
+            pipe.write_all(stdin.as_bytes()).expect("write the session");
+            // Closed, not flushed: EOF is the client-gone signal this server shuts down on.
+        }
+        let output = child.wait_with_output().expect("wait for the server");
+        Session {
+            code: output.status.code(),
+            stdout: output.stdout,
+            stderr: String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+        }
+    }
+
+    /// One session on an explicit `--repo-root`/`--data-dir` pair the machine's own globals do not
+    /// name, with an environment this test owns entirely: the two home variables, the caller's
+    /// variables, and nothing inherited. An inherited `SANGKAR_WORKER_CMD` would make "no worker
+    /// was called" untestable, so the child gets no host environment at all.
+    fn session_on(
+        &self,
+        tree: &Path,
+        data_dir: &Path,
+        extra_globals: &[&str],
+        env: &[(&str, &OsStr)],
+        stdin: &str,
+    ) -> Session {
+        let mut argv: Vec<OsString> = vec![
+            OsString::from("mcp"),
+            OsString::from("--repo-root"),
+            tree.as_os_str().to_owned(),
+            OsString::from("--data-dir"),
+            data_dir.as_os_str().to_owned(),
+        ];
+        argv.extend(extra_globals.iter().map(|arg| OsString::from(*arg)));
+        let mut command = Command::new(SANGGAR);
+        command
+            .args(&argv)
+            .env_clear()
+            .env("SANGKAR_HOME", self.home())
+            .env("HOME", self.home());
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -870,6 +919,617 @@ fn an_unregistered_linked_worktree_answers_only_from_its_own_index() {
     let registry: Value =
         serde_json::from_slice(&fs::read(machine.home().join("sangkar.json")).unwrap()).unwrap();
     assert_eq!(registry["repos"], serde_json::json!([main_root]));
+}
+
+// -------------------------------------------------------------------------------------------
+// Explicit routing on a real linked worktree: a cold read leaves no graph, an external publish is
+// the barrier that makes the same pair answer, and a graph recorded elsewhere is refused.
+// -------------------------------------------------------------------------------------------
+
+/// The one file both checkouts carry, one only the primary carries, and one only the worktree
+/// carries. Each symbol is a single token for the reason `binary_smoke.rs` states: the index
+/// echoes the caller's phrase, so a name that tokenises onto another row could answer a question
+/// about a row it does not describe.
+const SHARED_FILE: &str = "src/shared.py";
+const SHARED_SOURCE: &str = "def sharedanchor():\n    return 1\n";
+const PRIMARY_FILE: &str = "src/primary_side.py";
+const PRIMARY_SOURCE: &str = "def primaryanchor():\n    return 2\n";
+const WORKTREE_FILE: &str = "src/worktree_side.py";
+const WORKTREE_SOURCE: &str = "def worktreeanchor():\n    return 3\n";
+const FOREIGN_FILE: &str = "src/foreign_side.py";
+const FOREIGN_SOURCE: &str = "def foreignanchor():\n    return 4\n";
+
+/// Whether this host has the `git` these fixtures drive, stating the skip when it does not. A
+/// linked worktree is not a directory a test can fake: the identity these cases exercise is the
+/// one Git recorded, so a host with no Git has nothing for them to say.
+fn git_ready(case: &str) -> bool {
+    let name = if cfg!(windows) { "git.exe" } else { "git" };
+    let found = std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()));
+    if !found {
+        println!(
+            "mcp_surface: SKIP {case}: no {name} on this host's PATH; the linked-worktree fixtures \
+             need one"
+        );
+    }
+    found
+}
+
+/// Runs `git` in `cwd` with a fixed identity, so no developer configuration is read, and with the
+/// three variables that would otherwise point a `git -C` at some other repository removed.
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=sangkar",
+            "-c",
+            "user.email=sangkar@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed in {}: {}",
+        cwd.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("git stdout is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// Writes one source per `(relative path, content)` pair under `tree`.
+fn write_sources(tree: &Path, files: &[(&str, &str)]) {
+    for (relative, body) in files {
+        let path = tree.join(relative);
+        fs::create_dir_all(path.parent().expect("a source file has a directory"))
+            .expect("create the source's directory");
+        fs::write(&path, body).expect("write the source");
+    }
+}
+
+/// A primary checkout and a detached linked worktree of it, both inside the machine's home so the
+/// temp dir that owns them removes itself. The primary's own file is never committed, so the
+/// linked worktree cannot carry it; the worktree's file is committed there alone.
+fn checkout_pair(machine: &Machine) -> (PathBuf, PathBuf) {
+    let primary = machine.home().join("primary");
+    fs::create_dir_all(&primary).expect("create the primary checkout");
+    git(&primary, &["init", "-q"]);
+    git(&primary, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    write_sources(
+        &primary,
+        &[(SHARED_FILE, SHARED_SOURCE), (PRIMARY_FILE, PRIMARY_SOURCE)],
+    );
+    let worktree = machine.home().join("worktree");
+    let spelled = worktree.to_str().expect("a UTF-8 temp path").to_owned();
+    git(
+        &primary,
+        &["worktree", "add", "-q", "--detach", spelled.as_str()],
+    );
+    write_sources(
+        &worktree,
+        &[
+            (SHARED_FILE, SHARED_SOURCE),
+            (WORKTREE_FILE, WORKTREE_SOURCE),
+        ],
+    );
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "worktree sources"]);
+    (primary, worktree)
+}
+
+/// One `sangkar index --repo-root <tree> --no-register` run: the external worker these cases
+/// publish with, as a child that shares the machine's home. `SANGKAR_WORKER_CMD` is removed from
+/// the child's environment so it runs its own worker however the developer's shell is set.
+fn publish_externally(machine: &Machine, tree: &Path) {
+    let output = Command::new(SANGGAR)
+        .arg("index")
+        .arg("--repo-root")
+        .arg(tree)
+        .arg("--no-register")
+        .env("SANGKAR_HOME", machine.home())
+        .env("HOME", machine.home())
+        .env("SANGKAR_TELEMETRY", "off")
+        .env_remove("SANGKAR_WORKER_CMD")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run sangkar index");
+    assert!(
+        output.status.success(),
+        "sangkar index on {} failed: {}",
+        tree.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "the worker reports on stderr, not stdout: {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        tree.join(".sangkar").join("graph.db").is_file(),
+        "the publish wrote no graph under {}",
+        tree.display()
+    );
+}
+
+/// The CLI's own JSON envelope for one explicit pair: a second reader that proves the MCP session
+/// and the CLI answer from the same published graph.
+fn cli_status(machine: &Machine, tree: &Path) -> Value {
+    let output = Command::new(SANGGAR)
+        .arg("status")
+        .arg("--repo-root")
+        .arg(tree)
+        .arg("--data-dir")
+        .arg(tree.join(".sangkar"))
+        .arg("--json")
+        .env("SANGKAR_HOME", machine.home())
+        .env("HOME", machine.home())
+        .env("SANGKAR_TELEMETRY", "off")
+        .output()
+        .expect("run sangkar status");
+    assert!(
+        output.status.success(),
+        "sangkar status on {} failed: {}",
+        tree.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("one JSON envelope line")
+}
+
+/// A graph's bytes and each SQLite sidecar's, `None` where the file is absent.
+fn snapshot(graph: &Path) -> Vec<Option<Vec<u8>>> {
+    ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = graph.as_os_str().to_owned();
+            name.push(suffix);
+            fs::read(PathBuf::from(name)).ok()
+        })
+        .collect()
+}
+
+/// The machine-level registry at `<SANGKAR_HOME>/sangkar.json`, `None` while no run has written one.
+fn registry_snapshot(machine: &Machine) -> Option<Vec<u8>> {
+    fs::read(machine.home().join("sangkar.json")).ok()
+}
+
+/// Every name a data dir holds, sorted; empty when the dir was never created. The files a reading
+/// session must not leave are all in here: a graph, the data dir's `.gitignore`, `write.lock`, a
+/// stage or a sidecar.
+fn data_dir_entries(data_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| {
+            entry
+                .expect("read a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The stage files and the write lock a publish would leave behind; a read leaves neither.
+fn stage_or_lock(data_dir: &Path) -> Vec<String> {
+    data_dir_entries(data_dir)
+        .into_iter()
+        .filter(|name| name.contains(".stage.") || name == "write.lock")
+        .collect()
+}
+
+/// The path a publish records as a checkout's root: canonical, with no verbatim prefix.
+fn canonical(root: &Path) -> String {
+    fs::canonicalize(root)
+        .unwrap_or_else(|error| panic!("cannot canonicalize {}: {error}", root.display()))
+        .display()
+        .to_string()
+}
+
+/// The JSON envelope inside one `tools/call` answer of a session.
+fn json_envelope(session: &Session, id: u64) -> Value {
+    serde_json::from_str(&text_of(&session.answer(id))).expect("a JSON envelope")
+}
+
+#[test]
+fn a_cold_linked_worktree_answers_bootstrapping_without_creating_a_graph() {
+    if !git_ready("the cold linked-target case") {
+        return;
+    }
+    let machine = Machine::new("cold-linked");
+    let (primary, worktree) = checkout_pair(&machine);
+
+    // The primary's own graph, published: a read that fell back to the family would answer from it
+    // instead of bootstrapping, so its silence is part of what the cold answers prove.
+    publish_externally(&machine, &primary);
+    let primary_graph = primary.join(".sangkar").join("graph.db");
+    let primary_before = snapshot(&primary_graph);
+    assert!(
+        registry_snapshot(&machine).is_none(),
+        "--no-register wrote the machine registry"
+    );
+
+    // The linked target, named by its own pair. The worker command is a name no host carries: a
+    // read that spawned one would answer the spawn's failure, not `bootstrapping`, and the name
+    // has no path separator so a temp directory with a space cannot split it in two.
+    let data_dir = worktree.join(".sangkar");
+    let absent_worker = format!("sangkar-absent-worker-{}", std::process::id());
+    let search = serde_json::json!({ "query": "worktreeanchor" }).to_string();
+    let frames = session_frames(&[
+        tool_call(2, "status", "{}"),
+        tool_call(3, "search", &search),
+        tool_call(4, "status", "{}"),
+        tool_call(5, "search", &search),
+    ]);
+    let cold = machine.session_on(
+        &worktree,
+        &data_dir,
+        &["--json"],
+        &[
+            ("SANGKAR_TELEMETRY", OsStr::new("off")),
+            ("SANGKAR_WORKER_CMD", OsStr::new(&absent_worker)),
+        ],
+        &frames,
+    );
+    assert_eq!(
+        cold.code,
+        Some(0),
+        "a cold session ends cleanly; stderr was: {}",
+        cold.stderr
+    );
+
+    for id in [2u64, 3, 4, 5] {
+        let answer = cold.answer(id);
+        assert!(
+            answer.get("error").is_none(),
+            "a cold read is a JSON-RPC result, not a protocol error: {answer}"
+        );
+        assert_eq!(
+            answer["result"]["isError"],
+            Value::Bool(true),
+            "answer {id}"
+        );
+        let envelope = json_envelope(&cold, id);
+        assert_eq!(
+            envelope["status"], "bootstrapping",
+            "answer {id}: {envelope}"
+        );
+        assert_eq!(envelope["error"]["code"], "bootstrapping", "answer {id}");
+        assert_eq!(
+            envelope["read_status"]["stale_reason"], "nothing has been indexed yet",
+            "a cold answer names the missing index, not a generation that went stale: {envelope}"
+        );
+        assert_eq!(
+            envelope["read_status"]["generation"], "",
+            "a cold answer claims no generation: {envelope}"
+        );
+        assert_eq!(
+            envelope["payload"],
+            Value::Null,
+            "a cold answer carries no rows: {envelope}"
+        );
+        assert_eq!(envelope["coverage"]["complete"], Value::Bool(false));
+        // The tripwire again, in the answer itself: a read that tried to start the absent worker
+        // would answer an `internal` naming it (`could not start the index worker <name> ...`),
+        // which no cold envelope does.
+        assert!(
+            !text_of(&cold.answer(id)).contains("index worker"),
+            "a cold read tried to start a worker: {envelope}"
+        );
+    }
+    // The second ask in the same session is the same cold answer: nothing was published between
+    // them, and nothing was cached from an earlier generation.
+    assert_eq!(text_of(&cold.answer(2)), text_of(&cold.answer(4)));
+    assert_eq!(text_of(&cold.answer(3)), text_of(&cold.answer(5)));
+
+    // No worker was called. A spawn would have failed against the absent command and said so on
+    // stderr, and the answers above would have been `internal`.
+    for line in ["cannot spawn the worker", "index worker failed"] {
+        assert!(
+            !cold.stderr.contains(line),
+            "the cold session tried to run a worker ({line}): {}",
+            cold.stderr
+        );
+    }
+
+    // What the two reads left behind: nothing. No graph, no data dir's `.gitignore`, no lock, no
+    // stage — the data dir does not exist at all.
+    for name in ["graph.db", ".gitignore", "write.lock"] {
+        assert!(
+            !data_dir.join(name).exists(),
+            "a cold read created {name} in {}",
+            data_dir.display()
+        );
+    }
+    assert_eq!(
+        data_dir_entries(&data_dir),
+        Vec::<String>::new(),
+        "a cold read left files in {}",
+        data_dir.display()
+    );
+    assert!(
+        registry_snapshot(&machine).is_none(),
+        "a cold read wrote the machine registry"
+    );
+    assert_eq!(
+        snapshot(&primary_graph),
+        primary_before,
+        "a cold read on the linked target wrote the primary's graph"
+    );
+}
+
+#[test]
+fn an_external_publish_makes_the_linked_target_ready_and_isolated() {
+    if !git_ready("the publication-barrier case") {
+        return;
+    }
+    let machine = Machine::new("linked-ready");
+    let (primary, worktree) = checkout_pair(&machine);
+    publish_externally(&machine, &primary);
+    let primary_graph = primary.join(".sangkar").join("graph.db");
+    let primary_before = snapshot(&primary_graph);
+    let registry_before = registry_snapshot(&machine);
+
+    // The barrier: the linked target has no graph, so a read of it can only be cold.
+    let worktree_data = worktree.join(".sangkar");
+    assert!(
+        !worktree_data.join("graph.db").exists(),
+        "the fixture published the linked target before the barrier"
+    );
+
+    // The external worker publishes — the real CLI, as a child with the same home — and nothing
+    // else does.
+    publish_externally(&machine, &worktree);
+    assert_eq!(
+        stage_or_lock(&worktree_data),
+        Vec::<String>::new(),
+        "the publish left a stage or the write lock behind"
+    );
+    let published = cli_status(&machine, &worktree);
+    assert_eq!(
+        published["status"], "ok",
+        "the CLI's own read of the new graph: {published}"
+    );
+    let generation = published["read_status"]["generation"]
+        .as_str()
+        .expect("a published generation")
+        .to_owned();
+
+    // A fresh session on the same explicit pair reads the published graph and only it.
+    let worktree_symbol = serde_json::json!({ "query": "worktreeanchor" }).to_string();
+    let primary_symbol = serde_json::json!({ "query": "primaryanchor" }).to_string();
+    let frames = session_frames(&[
+        tool_call(2, "status", "{}"),
+        tool_call(3, "search", &worktree_symbol),
+        tool_call(4, "search", &primary_symbol),
+    ]);
+    let ready = machine.session_on(
+        &worktree,
+        &worktree_data,
+        &["--json"],
+        &[("SANGKAR_TELEMETRY", OsStr::new("off"))],
+        &frames,
+    );
+    assert_eq!(
+        ready.code,
+        Some(0),
+        "a ready session ends cleanly; stderr was: {}",
+        ready.stderr
+    );
+
+    let status = json_envelope(&ready, 2);
+    assert_eq!(status["status"], "ok", "{status}");
+    assert_eq!(status["read_status"]["generation"], generation.as_str());
+    assert_eq!(status["read_status"]["stale"], Value::Bool(false));
+    assert!(
+        status["read_status"]
+            .get("stale_reason")
+            .is_none_or(Value::is_null),
+        "a fresh answer carries no stale_reason: {status}"
+    );
+    assert_eq!(
+        status["payload"]["project"]["root"],
+        canonical(&worktree),
+        "the answer serves another checkout's graph: {status}"
+    );
+
+    let found = json_envelope(&ready, 3);
+    assert_eq!(found["status"], "ok", "{found}");
+    assert_eq!(found["read_status"]["stale"], Value::Bool(false));
+    let rows = found["payload"]["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("search answered no results list: {found}"));
+    assert!(
+        rows.iter().any(|row| row["file"] == WORKTREE_FILE),
+        "the worktree's own file is not in its graph: {found}"
+    );
+    assert!(
+        rows.iter().all(|row| row["file"] != PRIMARY_FILE),
+        "the linked target answered the primary's file: {found}"
+    );
+
+    let absent = json_envelope(&ready, 4);
+    assert_eq!(
+        absent["status"], "not_found",
+        "the primary's file answered from the linked target: {absent}"
+    );
+    assert_eq!(absent["payload"]["results"], serde_json::json!([]));
+
+    // The other direction: the primary's own session answers its own symbol and not the worktree's.
+    let own_frames = session_frames(&[
+        tool_call(2, "search", &primary_symbol),
+        tool_call(3, "search", &worktree_symbol),
+    ]);
+    let own = machine.session_on(
+        &primary,
+        &primary.join(".sangkar"),
+        &["--json"],
+        &[("SANGKAR_TELEMETRY", OsStr::new("off"))],
+        &own_frames,
+    );
+    assert_eq!(own.code, Some(0), "stderr was: {}", own.stderr);
+    let own_found = json_envelope(&own, 2);
+    assert_eq!(own_found["status"], "ok", "{own_found}");
+    assert!(
+        own_found["payload"]["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["file"] == PRIMARY_FILE)),
+        "the primary's own graph does not answer its own file: {own_found}"
+    );
+    let own_absent = json_envelope(&own, 3);
+    assert_eq!(
+        own_absent["status"], "not_found",
+        "the primary answered the worktree's file: {own_absent}"
+    );
+
+    // The publication wrote neither the primary's graph nor the registry.
+    assert_eq!(
+        snapshot(&primary_graph),
+        primary_before,
+        "the linked publish wrote the primary's graph"
+    );
+    assert_eq!(
+        registry_snapshot(&machine),
+        registry_before,
+        "an index run with --no-register wrote the registry"
+    );
+}
+
+#[test]
+fn a_graph_recorded_for_another_checkout_is_refused_through_mcp() {
+    if !git_ready("the foreign-graph case") {
+        return;
+    }
+    let machine = Machine::new("foreign-graph");
+    let (primary, worktree) = checkout_pair(&machine);
+    publish_externally(&machine, &primary);
+    let primary_graph = primary.join(".sangkar").join("graph.db");
+    let primary_before = snapshot(&primary_graph);
+    let primary_generation = cli_status(&machine, &primary)["read_status"]["generation"]
+        .as_str()
+        .expect("the primary's generation")
+        .to_owned();
+
+    // A real checkout outside the family, published by the same binary: the graph's recorded root
+    // still exists, so the identity guard refuses rather than serving it with a `root_mismatch`.
+    let foreign = machine.home().join("foreign");
+    fs::create_dir_all(&foreign).expect("create the foreign checkout");
+    git(&foreign, &["init", "-q"]);
+    git(&foreign, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    write_sources(&foreign, &[(FOREIGN_FILE, FOREIGN_SOURCE)]);
+    publish_externally(&machine, &foreign);
+    let foreign_status = cli_status(&machine, &foreign);
+    assert_eq!(
+        foreign_status["payload"]["project"]["root"],
+        canonical(&foreign).as_str(),
+        "the foreign graph records the wrong checkout: {foreign_status}"
+    );
+
+    // The copy arrives in the linked target's data dir, the way a copied-in graph arrives.
+    let worktree_data = worktree.join(".sangkar");
+    fs::create_dir_all(&worktree_data).expect("create the target's data directory");
+    let copied = worktree_data.join("graph.db");
+    fs::copy(foreign.join(".sangkar").join("graph.db"), &copied).expect("copy the foreign graph");
+    let copied_before = snapshot(&copied);
+
+    let foreign_symbol = serde_json::json!({ "query": "foreignanchor" }).to_string();
+    let frames = session_frames(&[
+        tool_call(2, "status", "{}"),
+        tool_call(3, "search", &foreign_symbol),
+        tool_call(4, "status", "{}"),
+    ]);
+    let refused = machine.session_on(
+        &worktree,
+        &worktree_data,
+        &["--json"],
+        &[("SANGKAR_TELEMETRY", OsStr::new("off"))],
+        &frames,
+    );
+    assert_eq!(
+        refused.code,
+        Some(0),
+        "a refused graph is an in-band answer, not a dead session; stderr was: {}",
+        refused.stderr
+    );
+
+    for id in [2u64, 3, 4] {
+        let answer = refused.answer(id);
+        assert!(
+            answer.get("error").is_none(),
+            "the refusal is a JSON-RPC result, not a protocol error: {answer}"
+        );
+        assert_eq!(
+            answer["result"]["isError"],
+            Value::Bool(true),
+            "answer {id}"
+        );
+        let envelope = json_envelope(&refused, id);
+        assert_eq!(envelope["status"], "error", "answer {id}: {envelope}");
+        assert_eq!(envelope["error"]["code"], "wrong_project_db", "answer {id}");
+        let message = envelope["error"]["message"]
+            .as_str()
+            .expect("the refusal's message");
+        assert!(
+            message.contains("belongs to") && message.contains(canonical(&foreign).as_str()),
+            "the refusal names the checkout the graph records: {message}"
+        );
+        assert!(
+            message.contains(copied.to_str().expect("a UTF-8 data dir")),
+            "the refusal names the file it refused: {message}"
+        );
+        assert_eq!(envelope["read_status"]["stale"], Value::Bool(true));
+        assert_eq!(
+            envelope["read_status"]["stale_reason"], "the graph was refused at startup",
+            "answer {id}"
+        );
+        assert_eq!(
+            envelope["payload"],
+            Value::Null,
+            "a refusal serves no rows of any graph: {envelope}"
+        );
+        assert_eq!(envelope["coverage"]["complete"], Value::Bool(false));
+        assert_eq!(envelope["totals"]["total_relation"], "gte");
+        // No session-level fallback. The refusal's `read_status` names the file it refused — its
+        // generation, with `stale: true` and the startup refusal, which is `route::boundary_spec`'s
+        // honest fact rather than a served answer. What must never happen is a *read* of another
+        // graph: no rows, no payload, and never the primary's generation.
+        assert_ne!(
+            envelope["read_status"]["generation"].as_str(),
+            Some(primary_generation.as_str()),
+            "answer {id} was answered from the primary's graph"
+        );
+    }
+    // The second ask is the same refusal: no fallback happens after the first one.
+    assert_eq!(text_of(&refused.answer(2)), text_of(&refused.answer(4)));
+
+    // The copy is bytes the session must not have written, and the dir holds nothing but it.
+    assert_eq!(
+        snapshot(&copied),
+        copied_before,
+        "the refused read wrote the graph it refused"
+    );
+    assert_eq!(
+        data_dir_entries(&worktree_data),
+        vec!["graph.db".to_owned()],
+        "the refused read left a file beside the copy"
+    );
+    assert_eq!(
+        snapshot(&primary_graph),
+        primary_before,
+        "the refused session wrote the primary's graph"
+    );
 }
 
 /// One graph answered on both surfaces: every envelope decodes to the same shape, key sets, key order,

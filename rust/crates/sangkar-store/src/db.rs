@@ -643,7 +643,11 @@ fn immutable_uri(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnMode, immutable_uri, pragmas};
+    use super::{ConnMode, pragmas};
+    // The URI encoder's test is the one case a file name cannot express on Windows, so the import is
+    // gated with it: an ungated `use` is an unused import under `-D warnings` on that target.
+    #[cfg(not(windows))]
+    use super::immutable_uri;
 
     /// The two sets are a contract with `src/shared/store/db.ts`: the order decides whether
     /// `journal_mode` can be refused before `synchronous` is set, so it is pinned byte for byte.

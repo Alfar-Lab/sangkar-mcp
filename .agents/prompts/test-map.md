@@ -2,8 +2,9 @@
 
 Which tests guard which change. Entry point: [`AGENTS.md`](../../AGENTS.md).
 
-`cargo test --locked --workspace` measured on the current workspace: 1,218 passed, 0 failed, one ignored (the log
-subprocess in `rust/crates/sangkar-core/tests/kernel.rs`). Integration tests live in `rust/crates/*/tests/`;
+`cargo test --locked --workspace` is the whole suite. The count is measured from a full run, never estimated
+or copied forward: the last run recorded in this file was 1,324 passed, 0 failed, one ignored (the log
+subprocess in `rust/crates/sangkar-core/tests/kernel.rs`), across 78 suites. Integration tests live in `rust/crates/*/tests/`;
 a unit test sits in the `#[cfg(test)]` module at the bottom of the module it covers, so a change to that
 module moves its own test with it. The oracle is the committed goldens under `rust/tests/golden/`:
 `scripts/parity/` captured them and cannot run now, because it imported the deleted TypeScript tree, and a
@@ -52,7 +53,9 @@ payload that moves on purpose moves its golden in the same commit.
 | one file's rows, and every row a removal records | `rust/crates/sangkar-index/tests/persist_unit.rs` |
 | the whole-graph derivations: degrees, `tested_by`, `tested_depth`, the FTS delta, the generation row, weighted layout, R-Tree viewport, and the health pass — `ca`/`ce`, `scc_id`, `in_cycle`, a three-member ring, a self-loop, containment that is not coupling, and a cycle only a later publish closes | `rust/crates/sangkar-index/tests/persist_finalize.rs` |
 | the worker's process contract: four exit codes, an untouched stdout, `meta` rows on failure | `rust/crates/sangkar-index/tests/worker.rs` |
+| who owns the graph at a data dir: a missing destination, this checkout's own, or a same-family copy rebuilt whole from an empty stage, the re-classification under the held `write.lock`, and a refusal (`wrong_project_db`, a newer schema, a hard link, a symlinked data dir) that migrates nothing, touches no sidecar, writes no failure note and publishes nothing — `--force` included | `rust/crates/sangkar-index/src/worker/ownership.rs` (unit tests beside the classifier) and `rust/crates/sangkar-index/tests/worker.rs` (`a_copied_graph_is_repaired_into_the_worktree_identity`, `a_repair_never_seeds_its_stage_from_the_copy`, `a_foreign_graph_is_refused_even_when_forced`) |
 | the watch loop's timing, debounce and single-spawn rule | `rust/crates/sangkar-index/tests/watch.rs` |
+| the watcher's gate and cold start: the worker permit it waits for, the re-observation after the grant, a linked checkout's bootstrap, and a refusal that ends the job instead of looping | `rust/crates/sangkar-index/tests/watch.rs`; the decision in `rust/crates/sangkar-index/src/watch.rs` over `rust/crates/sangkar-index/src/worker/ownership.rs` |
 | the graph the writer produces, against the TypeScript indexer's census of the same corpus | `rust/crates/sangkar-index/tests/census.rs`, over `rust/tests/golden/census/polyglot.ts.json` and `rust/tests/golden/census/broken.ts.json` |
 | the telemetry record's bytes, the install id's rotation, the sink's failure path | `rust/crates/sangkar-telemetry/tests/record_sink.rs`; `rust/crates/sangkar-telemetry/src/record.rs` |
 | the recorder: its flush triggers, the per-session `seq`, the consent gate | `rust/crates/sangkar-telemetry/tests/recorder.rs` |
@@ -69,6 +72,8 @@ payload that moves on purpose moves its golden in the same commit.
 | `SANGKAR_PASSWORD` itself: read once, empty means unset, and never printed by any `Debug` render | `rust/crates/sangkar-core/tests/config_registry.rs` (`the_webui_password_is_read_once_and_an_empty_value_is_unset`, `the_webui_password_never_reaches_a_debug_render`) |
 | the daemon's pid lock, start, stop, status against real processes | `rust/crates/sangkar-daemon/tests/lifecycle.rs` |
 | one reconcile pass: missing, unwatched, retuned, forgotten | `rust/crates/sangkar-daemon/src/reconcile.rs`; the registry walk end to end in `rust/crates/sangkar-daemon/tests/integration.rs` |
+| a derived linked checkout: one Git listing per family defaulted from its first watched anchor, each candidate re-verified by its `gitdir` backlink, a listing that failed treated as unknown rather than empty, a per-checkout `.sangkar/config.json` interval and opt-out, and a membership that never reaches the registry or a state row | `rust/crates/sangkar-daemon/src/reconcile/worktrees.rs` (`reconcile::worktrees::tests`) and `rust/crates/sangkar-daemon/src/reconcile.rs` |
+| the one worker slot: a registered `Refresh` ahead of the FIFO, one pending ticket per canonical checkout, a cancelable wait, a permit held from spawn to reap and no preemption | `rust/crates/sangkar-daemon/src/scheduler.rs` (unit tests); one slot across two watchers of one factory, a stop that reaps and starts no successor, and a retune that leaves no second child in `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the daemon's composition order, and the four `daemon` CLI answers | `rust/crates/sangkar-daemon/tests/integration.rs` |
 | the `status` object an operator reads, and its nullability | `rust/crates/sangkar-daemon/src/types.rs` |
 | the argument parser, both renderings of one envelope, and the dashboard payload in TOON | `rust/crates/sangkar-cli/tests/args_render.rs` (TOON decoded back to the same value, one-line JSON under `--json`, `exit_code_of`) |
@@ -87,6 +92,8 @@ payload that moves on purpose moves its golden in the same commit.
 | Project graph node sizing: filtered edge counts, logarithmic growth and cap, and proportional radius scaling above and below fit zoom | `webui/tests/graph-scale.test.js` (counts and multiplier), `webui/e2e/dashboard.spec.js` (fit radius and zoom) |
 | the health drawer's browser helpers: the three payload validators against a measured, an unmeasured and a mangled payload, `blastDerived`'s closure edges oriented to the seed, `cycleEdgeKeys`, `instabilityText` judging against the 0.30 hub bound, `hopCaption`, `orphanMatches`, and `CLOSURE_KINDS` as the two relations the walk follows | `npm --prefix webui test`, covering `webui/tests/graph-health.test.js` |
 | the shipped artifact: a binary that answers, indexes and serves with no interpreter on `PATH` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` |
+| the CLI on a real linked worktree: a graph copied from the primary repaired into that checkout's own identity, and a foreign graph refused even under `--force` | `rust/crates/sangkar-cli/tests/binary_smoke.rs` (`a_copied_graph_is_repaired_by_the_cli_into_the_worktree_identity`, `a_foreign_graph_is_refused_by_the_cli_even_when_forced`) |
+| the daemon's automatic worktree lifecycle over real Git: a checkout added after the daemon is watching is adopted and published, a burst edit confined to it moves only its generation, a planted same-family copy is repaired, and a removed checkout stops without touching the primary | `rust/crates/sangkar-cli/tests/worktree_daemon.rs` |
 | a Windows-specific code path: a `#[cfg(windows)]` arm, a path that folds case, the publish retry's share-mode wait | the portable suites, `cargo test --workspace` minus the files the map above names as POSIX-gated, **plus** the `windows` CI job, which is where they actually run (clippy, `cargo test --workspace`, the dashboard unit suite, and the two installer steps). `rust/crates/sangkar-core/tests/platform.rs` and `rust/crates/sangkar-core/tests/paths.rs` are the two that name an arm directly: their `#[cfg(windows)]` cases compile under `cargo check --target x86_64-pc-windows-gnu` on this checkout and run on that job |
 | a release installer and the service it registers — the systemd user unit or the `Sangkar` logon task | `sh scripts/test-install.sh` (59 checks, a simulated user manager, a local release fixture) and `pwsh -NoProfile -File scripts/test-install.ps1` (57 checks, a `schtasks` shim); the installers themselves in `install.sh` and `install.ps1` |
 

@@ -597,6 +597,54 @@ Delete-on-re-parse is file-scoped, never wholesale: `ON DELETE CASCADE` from `fi
 but a file row survives re-parsing (it is the staleness manifest), so rows are deleted explicitly by
 `file_id`. The cascade is the safety net for rows that outlive their file (deleted files, `index` repair).
 
+### 5.1 Who may write: the pre-write guard and the atomic rebuild
+
+The protocol above is only safe if the file it publishes into is this checkout's own. Two checkouts
+that write one `graph.db` interleave generations, and a graph copied from a sibling carries the
+sibling's identity, so the worker classifies its destination before it writes anything — twice, and
+the second classification is the one that decides:
+
+```
+precheck   path metadata only, before create_dir_all and before write.lock is taken
+  refused  a relative path; a linked checkout's data dir outside that checkout; a
+           symlink or reparse component below it; a `.git` component; a nested checkout
+           -> wrong_project_db, and nothing is created
+
+inspect    under the held write.lock, before .gitignore, migration, the diff and any
+           failure metadata
+  refused  graph.db, its -wal/-shm/-journal, write.lock or .gitignore being a link,
+           not a regular file, or a file with more than one name -> wrong_project_db
+  refused  a non-empty sidecar, a header not in rollback format, or a newer
+           schema_version -> the store's own error code, unchanged
+  owned    meta.project_root is this checkout
+  refused  no recorded project_root, or a root that no longer resolves
+           -> wrong_project_db, the owner cannot be proven
+  refused  another checkout of another Git family -> wrong_project_db, foreign graph
+  repair   another checkout of the same family, in a directory that is not that
+           checkout's own store and not a second name of it
+```
+
+The second pass is not redundant. A file can appear between the precheck and the take, and the
+classification that decides the write has to be made under the lock that excludes the other writer.
+`--force` is a mode, not a permission: it is read after the classification, so it cannot turn a
+refusal into a run.
+
+A repair copy is rebuilt, never resumed. The stage is seeded empty — no `VACUUM INTO` from the live
+file — so nothing of the sibling's rows, digests, `meta.project_root` or generation history travels
+with it, and every row is written from this checkout's own tree. The rest is the protocol of §5
+unchanged: an empty stage carries no schema and is migrated exactly as a fresh database is, the write
+transaction sets `meta.generation` and the four `project_*` identity keys (§3.1), `seal` checkpoints
+the WAL, sets `journal_mode = DELETE` with `synchronous = FULL` and reads every value back,
+`quick_check(1)` must answer `ok`, and only then is the sealed file renamed over the copy. The copied
+live file is not migrated from, seeded from, mutated or deleted on the way, and a failure before the
+rename leaves it byte-for-byte as it was. The `-wal`/`-shm`/`-journal` of the previous generation are
+removed after the swap, so the next probe reads a header in rollback format instead of refusing a
+file that is still in WAL mode; the seal's read-back is what guarantees that state.
+
+None of this is a schema change. No table, column, index or migration was added or renumbered for
+linked checkouts: `schema_version`, the DDL of §3 and the migration policy of §10 are exactly what
+they were, and a data dir that predates this feature is owned, missing or refused by the same rules.
+
 ---
 
 ## 6. Query patterns — the proof that the schema is sufficient

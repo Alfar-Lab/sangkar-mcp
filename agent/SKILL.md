@@ -1,6 +1,6 @@
 ---
 name: use-sangkar-mcp
-description: Use Sangkar MCP or CLI to inspect callers, callees, dependencies, change impact, and test gaps. Use it to check claims that code is absent or unused, or to index a new Git worktree before querying it.
+description: Use Sangkar MCP or CLI to inspect callers, callees, dependencies, change impact, and test gaps. Use it to check claims that code is absent or unused, or to prepare a new Git linked worktree for queries.
 license: MIT
 compatibility: Requires the Sangkar MCP server or the sangkar CLI. Native builds support Linux x64 (glibc 2.35+) and Windows 10/11 x64. No native macOS build. Only the launcher shim requires Node.js 18+.
 ---
@@ -14,26 +14,26 @@ Use the graph to find relationships. Read the original files before editing or m
 1. Target the checkout that contains the code you are working on. Keep the same target for every call.
    - **MCP:** Pass `repo` as the registered checkout's absolute path, its unique registered basename, or the absolute path of a linked worktree of a registered checkout. With no `repo`, the server uses its configured `--repo-root`, an exact match for its working directory, or the sole registered checkout, in that order. An explicit `repo` that cannot be resolved never falls back. Do not pass `project`.
    - **CLI:** Pass `--repo-root <path>` to target the checkout directly, even if it is not registered. Do not combine it with `--repo`; the latter takes precedence on queries.
-2. Call `status` for that checkout before the first graph query. Verify `status: ok`, `payload.project.root` matches the intended checkout, and `read_status.stale: false`. Recheck after edits before using graph results for final verification.
+2. Call `status` for that checkout before the first graph query. Verify `status: ok`, `payload.project.root` matches the intended checkout, `read_status.stale: false` with no `stale_reason`, and `coverage.complete: true` when the answer must be exact. Recheck after edits before using graph results for final verification.
 3. If the graph is missing or stale, follow [Prepare a missing or stale index](#prepare-a-missing-or-stale-index). For other failures, see [Handle errors](#4-handle-errors).
 
 ### Prepare a missing or stale index
 
-A linked Git worktree has its own graph. Never copy, symlink, or query another checkout's index as a substitute. A daemon watches registered checkouts; queries read the published graph without waiting for the daemon.
+A linked Git worktree has its own graph. Never copy, symlink, or query another checkout's index as a substitute. A read is answered only from the target checkout's own graph: it never starts a watcher, never indexes, and never falls back to a relative's graph. The daemon watches registered checkouts and, without registering them, the verified linked worktrees it derives from a watched checkout. On a checkout with no graph, `status` reports the cold `bootstrapping` state and builds nothing.
 
 | Result from `status` | Action |
 |---|---|
-| `status: bootstrapping` or `read_status.stale: true`, with a watcher expected to publish or an index run known to be active | Check again when the run should be done. Honor `error.retry_after_ms` if present; the hint alone does not prove a watcher exists. |
-| `status: bootstrapping` or `read_status.stale: true`, with no refresh expected | Run `index` for that checkout, then call `status` again. Use `index` for a missing graph, refresh, or repair, not for routine queries. |
+| `status: bootstrapping` or `read_status.stale: true`, with a daemon-started watcher expected to publish or an index run known to be active | Retry `status` on that explicit checkout (`repo`, `--repo-root`, `--data-dir`) while the run finishes. Do not start `index` to hurry it: that duplicates the daemon's run, or meets its writer lock (`index_locked`). Honor `error.retry_after_ms` if present; the hint alone does not prove a watcher exists. |
+| `status: bootstrapping` or `read_status.stale: true`, with no daemon or refresh expected | Run `index` for that checkout, then call `status` again. Use `index` for a missing graph, refresh, or repair, not for routine queries. |
 
-For a temporary worktree, call MCP `index` with `{"repo":"<absolute worktree path>","register":false}`. If MCP cannot resolve it, use `--repo-root` on the CLI for both indexing and queries. Set `worktree` to the worktree's absolute path:
+With no daemon running or no automation, a temporary worktree still indexes manually: call MCP `index` with `{"repo":"<absolute worktree path>","register":false}`. If MCP cannot resolve it, use `--repo-root` on the CLI for both indexing and queries. Set `worktree` to the worktree's absolute path:
 
 ```sh
 sangkar index --repo-root "$worktree" --no-register
 sangkar status --repo-root "$worktree" --json
 ```
 
-`register` defaults to `true`. Leave registration enabled only if the checkout should stay in the registry for daemon watching. If the graph remains unavailable or stale, read the source directly and state that graph verification was unavailable or not current.
+`register` defaults to `true`. Leave registration enabled only if the checkout should stay in the registry for daemon watching. After any run, call `status` on the same checkout and require `payload.project.root` to be that checkout, `read_status.stale: false` with no `stale_reason`, and `coverage.complete: true` for an exact answer; `totals.total_relation: "gte"` is a lower bound, not a count. If the graph remains unavailable or stale, read the source directly and state that graph verification was unavailable or not current.
 
 ## 2. Choose the tool for the task
 
@@ -85,7 +85,7 @@ The envelope wraps the result in `payload`. MCP and CLI use TOON by default; CLI
 | `bootstrapping` or `index_locked` | Follow the index preparation steps. For a writer lock, wait for that run to finish; do not start another index run in a loop. |
 | `cursor_invalid`, `cursor_expired`, or `cursor_mismatch` | Drop the cursor and restart at the first page. |
 | `budget_too_large` | Remove the custom `budget`. Page or narrow the query. |
-| `wrong_project_db` | Check `--repo-root` and `--data-dir`. Use the intended checkout's own graph; do not retry unchanged. |
+| `wrong_project_db` | Check `--repo-root` and `--data-dir`. Use the intended checkout's own graph; do not retry unchanged. A recorded root that no longer exists is served instead, with `read_status.stale_reason: "root_mismatch"` and lower-bound (`gte`) totals. |
 | `schema_too_new` or `unsupported_filesystem` | Report the error message and hint. Use source inspection if the graph is unavailable. |
 | `internal` | Retry once if the response marks it retryable. Otherwise report the error and inspect source directly. |
 
@@ -101,6 +101,6 @@ sangkar impact --repo-root "$worktree" --paths src/file.rs --json
 
 - **Queries:** Exit `0` for `ok`, `ambiguous`, or `not_found`; `1` for `error` or `bootstrapping`; `2` for a usage refusal. For a missing or empty graph, plain `status` prints a message and exits `0`; `status --json` returns `bootstrapping` and exits `1`.
 - **Indexing:** Exit `0` for a publish, `1` for a failed run, `2` for no changes (or a usage refusal), `75` for a writer lock. Use `index --json` for the run envelope; progress goes to stderr.
-- **Watching:** `sangkar repo add <path>` registers a checkout. `sangkar daemon start` starts watching registered checkouts. Neither is an MCP tool.
+- **Watching:** `sangkar repo add <path>` registers a checkout. `sangkar daemon start` starts watching registered checkouts and the verified linked worktrees it derives from them. Neither is an MCP tool, and no query starts a watcher or runs a worker.
 
 See the [agent setup guide](https://github.com/Alfar-Lab/sangkar-mcp/blob/main/agent/README.md) to install the skill and configure MCP.

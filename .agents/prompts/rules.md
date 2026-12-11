@@ -46,8 +46,9 @@ Other invariants that break the product when violated:
   `rusqlite`, does not read `std::env`: the settings that do come from the environment are read once, in
   `rust/crates/sangkar-core/src/config.rs` (`SANGKAR_CURSOR_KEY`, `SANGKAR_TELEMETRY`, `SANGKAR_PASSWORD`,
   the machine-level `SANGKAR_HOME`, and `SANGKAR_WORKER_CMD` for the command an index run spawns).
-  `rust/crates/sangkar-cli/src/dispatch.rs` starts no watcher — the daemon owns every poller, one per
-  registered repository.
+  `rust/crates/sangkar-cli/src/dispatch.rs` starts no watcher — the daemon owns every poller and the
+  scheduler that admits one worker at a time, over each registered tree it is told to watch and the
+  verified linked checkouts it derives for that tree's Git family (in memory only, never registered).
 - **Never build a query inside a handler or a loop.** Prepared statements only, through the bounded LRU in
   `rust/crates/sangkar-store/src/db.rs` (`STATEMENT_CACHE_CAPACITY`, 200) over the driver's own capped
   statement cache; `health.statement_cache_entries` publishes the size, so unbounded growth is observable

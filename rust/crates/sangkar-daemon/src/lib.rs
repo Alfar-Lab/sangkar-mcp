@@ -6,4 +6,7 @@ pub mod cli;
 pub mod lifecycle;
 pub mod main;
 pub mod reconcile;
+// The worker gate the daemon shares with every watcher: one child at a time, registered refreshes
+// first. See the module docs for why it is a value the composition root owns rather than a service.
+pub mod scheduler;
 pub mod types;

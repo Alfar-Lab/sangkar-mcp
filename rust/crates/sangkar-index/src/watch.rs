@@ -31,6 +31,22 @@
 //!   polling delay backs off to `min(interval * 2^failures, 300 s)` so a run that dies on a broken
 //!   tree cannot be respawned every two seconds forever.
 //!
+//! A gate, when the caller installs one ([`WatchOptions::acquire`]): the daemon runs one worker at
+//! a time across every tree it watches, so before each spawn this loop asks the gate for a slot and
+//! holds the [`WorkerPermit`] it gets back until the child has been reaped. The loop never learns
+//! what the slot protects — it only knows that a declined job never ran, so it counts nothing and
+//! leaves the change uncovered for the next tick — and a standalone watcher installs no gate, which
+//! is why the defaults here are unchanged by it.
+//!
+//! A linked checkout's first build is the one job this loop asks for without a change, and only when
+//! the caller asked for it ([`WatchOptions::bootstrap_linked`], off by default): a checkout attached
+//! by the daemon has a graph nobody may have built yet, and waiting for an edit would leave it
+//! unindexed for as long as it is only read. The destination decides — `worker::inspect_destination`
+//! answers *missing* or *a same-family copy to repair* — and the answer is read again after the gate
+//! grants, because a manual run that published while the job queued is the work, already done. A
+//! refusal is not a spawn: this loop must not write another checkout's graph, so it logs one note
+//! and probes again later, and a change noticed meanwhile cannot turn it into a refresh.
+//!
 //! What differs from the TypeScript, and why: the loop is one thread with an interruptible
 //! [`Condvar`] sleep instead of an event loop with `setTimeout`, a child is awaited by polling
 //! `try_wait` instead of `await child.exited`, and the wall clock is a [`Clock`] the caller can
@@ -53,6 +69,7 @@ use sangkar_domain::diff::sha256_hex;
 
 use crate::discover::ALWAYS_EXCLUDED;
 use crate::lang::registry::detect_language;
+use crate::worker::{Destination, inspect_destination};
 
 /// `TECH-SPEC.md` §8: poll every 2 s — cheap enough that a change is noticed while the editor saves.
 pub const DEFAULT_INTERVAL_MS: u64 = 2_000;
@@ -161,6 +178,41 @@ pub type SpawnWorker =
 /// Called once per spawn, before the child's exit is awaited.
 pub type OnSpawn = Arc<dyn Fn(SpawnNotice) + Send + Sync>;
 
+/// Called once per distinct note the loop logs, so a caller can surface a degraded tree without
+/// reading this process's stderr. Deduped exactly as the log line is: a note that repeats every tick
+/// is reported once, and a note that changes is reported when it does.
+pub type OnNote = Arc<dyn Fn(&'static str) + Send + Sync>;
+
+/// Why the watcher wants to run a worker. A dispatcher decides its slots per kind of work: the
+/// first run of a tree the graph has never covered is not the same claim on the budget as a change
+/// the poll just noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    /// The caller's first run for a tree, produced by whoever attaches it.
+    Bootstrap,
+    /// A change this loop observed and debounced.
+    Refresh,
+}
+
+/// The right to run one worker, held for as long as the child it admitted.
+///
+/// The trait is deliberately empty: holding the value is the claim and dropping it is the release,
+/// so this module never learns what the slot protects. A permit that outlived its child would let
+/// the next job start beside a worker still writing the graph, so the loop holds it across the
+/// child's exit and the reap that follows.
+pub trait WorkerPermit: Send {}
+
+/// The gate: asked once per spawn, before the child exists, for permission to run `kind` against
+/// `target`. `None` declines, and a declined job is not a failure — it never looked at the tree, so
+/// there is nothing to retry but the change itself.
+///
+/// The third argument is the watcher's own stop predicate, because a gate may wait minutes for a
+/// slot and an unanswerable wait would make the watch thread impossible to join. A gate that answers
+/// after the stop began still runs nothing: the loop drops a late permit unspent.
+pub type AcquireWorker = Arc<
+    dyn Fn(&SpawnTarget, JobKind, &dyn Fn() -> bool) -> Option<Box<dyn WorkerPermit>> + Send + Sync,
+>;
+
 /// The loop's only source of wall-clock time, so a caller (or a test) can pin what a spawn reports.
 pub trait Clock: Send + Sync {
     /// Milliseconds since the UNIX epoch — the unit a JavaScript date is an integer count of.
@@ -194,6 +246,16 @@ pub struct WatchOptions {
     pub spawn: Option<SpawnWorker>,
     /// Called once per spawn, before the child's exit is awaited.
     pub on_spawn: Option<OnSpawn>,
+    /// Asked for a slot before each spawn; unset means this loop runs every change it observes
+    /// itself. The daemon installs one so its worktrees share a single writer slot.
+    pub acquire: Option<AcquireWorker>,
+    /// Ask for a first build when this checkout's graph is missing, or is a same-family copy to
+    /// repair, instead of waiting for an edit. Off by default: a checkout that is merely read at
+    /// startup is the caller's run to make, and the daemon sets this only for a target it verified
+    /// as linked. It changes nothing about the change path once the graph is this checkout's.
+    pub bootstrap_linked: bool,
+    /// Called once per distinct note the loop logs. Unset means the note is only written to stderr.
+    pub on_note: Option<OnNote>,
     /// Injected by tests; the default reads the system clock.
     pub clock: Option<Arc<dyn Clock>>,
 }
@@ -209,6 +271,9 @@ impl Default for WatchOptions {
             debounce_ms: None,
             spawn: None,
             on_spawn: None,
+            acquire: None,
+            bootstrap_linked: false,
+            on_note: None,
             clock: None,
         }
     }
@@ -326,7 +391,22 @@ struct Plan {
     debounce_ms: u64,
     spawn: SpawnWorker,
     on_spawn: Option<OnSpawn>,
+    acquire: Option<AcquireWorker>,
+    /// Whether a cold job may be requested without an observed change (see
+    /// [`WatchOptions::bootstrap_linked`]).
+    bootstrap_linked: bool,
+    on_note: Option<OnNote>,
     clock: Arc<dyn Clock>,
+}
+
+impl Plan {
+    /// The child's view of this watcher, built where it is used so no caller can hold a stale one.
+    fn target(&self) -> SpawnTarget {
+        SpawnTarget {
+            repo_root: self.repo_root.clone(),
+            data_dir: self.data_dir.clone(),
+        }
+    }
 }
 
 /// Starts the poll loop. The first poll only records the baseline — the watcher reports *changes*,
@@ -341,6 +421,9 @@ pub fn start_watch(options: &WatchOptions) -> WatchHandle {
         debounce_ms: options.debounce_ms.unwrap_or(DEFAULT_DEBOUNCE_MS),
         spawn: options.spawn.clone().unwrap_or_else(default_spawn),
         on_spawn: options.on_spawn.clone(),
+        acquire: options.acquire.clone(),
+        bootstrap_linked: options.bootstrap_linked,
+        on_note: options.on_note.clone(),
         clock: options
             .clock
             .clone()
@@ -357,6 +440,7 @@ pub fn start_watch(options: &WatchOptions) -> WatchHandle {
                 plan: &plan,
                 baseline: None,
                 last_note: "",
+                bootstrap_due: false,
             };
             watch.pump();
         })
@@ -450,6 +534,10 @@ struct Loop<'a> {
     /// The last message [`Self::note`] logged, so a persistently degraded repo does not flood
     /// stderr with one line per tick.
     last_note: &'static str,
+    /// A cold job is owed: the caller attached this tree before its graph existed, and no run has
+    /// published one since. While this is set the change path waits, because a refresh of a graph
+    /// this checkout does not own is exactly what the destination just refused.
+    bootstrap_due: bool,
 }
 
 impl Loop<'_> {
@@ -493,7 +581,16 @@ impl Loop<'_> {
         });
         if self.baseline.is_none() {
             // The first poll only records the baseline; the watcher reports *changes*.
-            self.baseline = Some(seen.key);
+            self.baseline = Some(seen.key.clone());
+            // Except for the one job that is not a change: a linked checkout attached before its
+            // first build has nothing to report, because the gap *is* the work.
+            self.bootstrap_due = self.plan.bootstrap_linked;
+        }
+        if self.bootstrap_due {
+            // Offered before the change path, never beside it: an uncovered first build must not be
+            // replaced by a refresh, and a destination this checkout may not write must not be
+            // written just because an edit happened to arrive.
+            self.bootstrap();
             return Ok(());
         }
         if self.baseline.as_deref() == Some(seen.key.as_str()) {
@@ -519,12 +616,117 @@ impl Loop<'_> {
             // The tree settled back to what the graph already has (a save that was undone).
             return Ok(());
         }
-        self.run(&confirmed.key);
+        let permit = match self.admit(JobKind::Refresh) {
+            Admission::Granted(permit) => permit,
+            Admission::Declined => return Ok(()),
+        };
+        // A gate may have waited a long time for its slot, so the tree is read again before the
+        // spawn: a change that reverted while the job queued is covered by the baseline, and the
+        // run it would have caused is exactly the one the dispatcher was trying to avoid. The latest
+        // signature is also what the run is credited with, so a newer change is not adopted as
+        // covered by a run that saw an older tree.
+        let latest = observe(&self.plan.repo_root, &self.plan.data_dir)?;
+        self.with_counters(|counters| counters.detector = Some(latest.detector));
+        if self.baseline.as_deref() == Some(latest.key.as_str()) {
+            return Ok(());
+        }
+        self.run(&latest.key, permit);
         Ok(())
     }
 
+    /// Offers the first run a checkout's graph still needs: a cold build, or the whole-file repair of
+    /// a same-family copy.
+    ///
+    /// This is the one job the loop requests without an observed change, so the destination is the
+    /// decision rather than the tree. It is read twice — before the slot is requested, and again
+    /// after the gate grants — because a manual build that published while the job queued is the
+    /// work, already done, and its spawn is redundant. The intent survives a declined slot, a held
+    /// lock and a failed run, so the retry is the ordinary one: the next tick, with the existing
+    /// backoff, and no second timer.
+    fn bootstrap(&mut self) {
+        if !self.first_build_wanted() {
+            return;
+        }
+        let permit = match self.admit(JobKind::Bootstrap) {
+            Admission::Granted(permit) => permit,
+            Admission::Declined => return,
+        };
+        // A granted slot arrives after a wait of unknown length. A graph that is this checkout's by
+        // now makes the queued spawn redundant; the permit goes back unspent and nothing is counted.
+        if !self.first_build_wanted() {
+            return;
+        }
+        // The tree is read again for the reason the refresh path reads it: the key this run is
+        // credited with must be the one it started from, so an edit that landed while the job waited
+        // is covered by this build instead of being adopted from a run that saw an older tree.
+        let latest = match observe(&self.plan.repo_root, &self.plan.data_dir) {
+            Ok(latest) => latest,
+            Err(_error) => {
+                self.note("watch.poll_failed");
+                return;
+            }
+        };
+        self.with_counters(|counters| counters.detector = Some(latest.detector));
+        self.run(&latest.key, permit);
+    }
+
+    /// Whether the destination still wants a first run, and what that answer leaves behind.
+    ///
+    /// `Missing` and `RepairCopy` are the two states a cold job exists for. `Owned` is nothing left
+    /// to do, so the intent is cleared and the loop returns to reporting changes. A refusal — a
+    /// foreign or unprovable graph, a shared store, an unsafe data dir, a store the probe will not
+    /// open — is neither a failure of this loop nor something it may retry past: it logs one note and
+    /// keeps the intent, so the next tick probes again instead of refreshing a file this checkout
+    /// must not write.
+    fn first_build_wanted(&mut self) -> bool {
+        match inspect_destination(&self.plan.repo_root, &self.plan.data_dir) {
+            Ok(Destination::Owned) => {
+                self.bootstrap_due = false;
+                false
+            }
+            Ok(Destination::Missing | Destination::RepairCopy) => true,
+            Err(_error) => {
+                self.note("watch.bootstrap_refused");
+                false
+            }
+        }
+    }
+
+    /// Asks the gate for this run's slot and decides whether the run may happen at all.
+    ///
+    /// A declined admission is not a failure and advances no baseline: the job never ran, so the
+    /// change it would have covered is still uncovered and the next tick offers it again. The stop
+    /// flag is read on both sides of the gate because the wait is unbounded from here — a permit
+    /// that arrives after `stop()` began is released unspent, since the graph must not be written by
+    /// a job whose watcher is already gone.
+    fn admit(&self, kind: JobKind) -> Admission {
+        if self.stopped() {
+            return Admission::Declined;
+        }
+        let Some(acquire) = &self.plan.acquire else {
+            return Admission::Granted(None);
+        };
+        let target = self.plan.target();
+        let stop = || self.stopped();
+        let Some(permit) = acquire(&target, kind, &stop) else {
+            return Admission::Declined;
+        };
+        if self.stopped() {
+            drop(permit);
+            return Admission::Declined;
+        }
+        Admission::Granted(Some(permit))
+    }
+
     /// Runs one worker, then folds its exit code into the baseline, the streak and the delay.
-    fn run(&mut self, key: &str) {
+    ///
+    /// `permit` is the dispatched slot for this run, and it is held until this function returns —
+    /// that is, until the child has been reaped. Every way out of here releases it: a spawn that
+    /// could not start a process, a cancellation and the lock-contention exit end the run just as
+    /// cleanly as a publish, and none of them may leave the slot claimed by a worker that is gone.
+    fn run(&mut self, key: &str, permit: Option<Box<dyn WorkerPermit>>) {
+        // Nothing below reads the permit: holding it for the scope of the run is the whole claim.
+        let _permit = permit;
         let started_at = self.plan.clock.now_ms();
         let failures = self.with_counters(|counters| {
             counters.spawns += 1;
@@ -538,10 +740,7 @@ impl Loop<'_> {
             });
         }
 
-        let target = SpawnTarget {
-            repo_root: self.plan.repo_root.clone(),
-            data_dir: self.plan.data_dir.clone(),
-        };
+        let target = self.plan.target();
         let child = match (self.plan.spawn)(&target) {
             Ok(child) => child,
             // A binary that cannot be spawned is a failure like any other, and retrying it after the
@@ -575,6 +774,9 @@ impl Loop<'_> {
             self.last_note = "";
             // The state this run saw is now covered; anything newer differs from the new baseline.
             self.baseline = Some(key.to_owned());
+            // A cold job that ended here is the bootstrap this loop was waiting for. A lock or a
+            // failure leaves the intent alone, which is what makes the retry retry the first build.
+            self.bootstrap_due = false;
             log::debug("watch.worker_done", &[]);
             return;
         }
@@ -644,13 +846,26 @@ impl Loop<'_> {
     }
 
     /// Logs one message per distinct note, so a persistently degraded repo does not flood stderr.
+    /// The caller's observer sees exactly the notes the log does, which is what makes "once per
+    /// distinct message" an assertion a caller can make instead of a claim about stderr.
     fn note(&mut self, msg: &'static str) {
         if self.last_note == msg {
             return;
         }
         self.last_note = msg;
         log::warn(msg, &[]);
+        if let Some(on_note) = &self.plan.on_note {
+            on_note(msg);
+        }
     }
+}
+
+/// One spawn's dispatch answer, with the permit that has to outlive it.
+enum Admission {
+    /// The run may proceed. `None` when the caller installed no gate, so there is nothing to hold.
+    Granted(Option<Box<dyn WorkerPermit>>),
+    /// The gate declined, or the loop is stopping: nothing spawns and nothing is counted.
+    Declined,
 }
 
 /// One poll's observation. The mtime path reports an error when the tree cannot be read at all, and

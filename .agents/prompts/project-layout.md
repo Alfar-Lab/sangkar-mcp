@@ -37,14 +37,18 @@ rust/crates/sangkar-core/           the kernel: no workspace dependency, so ever
   rust/crates/sangkar-core/src/config.rs         repo root, data dir, machine home; the environment, read once
   rust/crates/sangkar-core/src/global_config.rs  the installation's settings file and its defaults
   rust/crates/sangkar-core/src/repo_config.rs    one tree's settings: watch, watch_interval, telemetry
-  rust/crates/sangkar-core/src/registry.rs       the machine registry and which tree a call selects
+  rust/crates/sangkar-core/src/registry.rs       the machine registry and which tree a call selects;
+                                                 `git_common_dir`/`linked_common_dir` prove the Git family
+                                                 a linked checkout shares, through Git's admin directory
+                                                 and its `gitdir` backlink
   rust/crates/sangkar-core/src/pidlock.rs        the daemon's pid file: acquire, heartbeat, release, reclaim
   rust/crates/sangkar-core/src/platform.rs       liveness and file identity, the probes no crate below this one
                                                  may own: `/proc/<pid>` and `OpenProcess`, `ino()` and the
-                                                 volume-serial/file-index fold; the one crate allowed to carry
-                                                 `windows-sys`
+                                                 volume-serial/file-index fold, the hard-link count and the
+                                                 reparse points the ownership probe reads; the one crate
+                                                 allowed to carry `windows-sys`
   rust/crates/sangkar-core/src/runtime.rs        the process facts telemetry records
-  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 5858 bytes
+  rust/crates/sangkar-core/assets/INSTRUCTIONS.md  the embedded routing guide, pinned at 6971 bytes
   rust/crates/sangkar-core/build.rs              records RUSTC_VERSION for runtime_version()
 
 rust/crates/sangkar-store/          the only crate that links rusqlite: SQLite, migrations, publish
@@ -96,7 +100,13 @@ rust/crates/sangkar-index/          the writer — runs in a spawned process, ne
   rust/crates/sangkar-index/src/persist/         unit.rs (one unit's rows), finalize.rs (the whole-graph derivations),
                                                  health.rs (coupling counts, components, the cycle flag)
   rust/crates/sangkar-index/src/worker.rs        the index process: lock, routing, publish, exit codes
-  rust/crates/sangkar-index/src/watch.rs         debounced polling that decides *when* a run is due
+  rust/crates/sangkar-index/src/worker/ownership.rs  who owns the graph at a data dir — missing, owned, or a
+                                                 same-family copy that is rebuilt whole from an empty stage;
+                                                 every write is classified before the data dir exists and
+                                                 again under the held `write.lock`
+  rust/crates/sangkar-index/src/watch.rs         debounced polling that decides *when* a run is due, the worker
+                                                 permit it waits for, and the cold bootstrap/repair
+                                                 decision for a linked checkout
 
 rust/crates/sangkar-telemetry/      execution, for_repo, identity, record, report, sink, telemetry; depends on core and nothing else
   rust/crates/sangkar-telemetry/src/execution.rs compact execution schema and immediate append
@@ -110,7 +120,15 @@ rust/crates/sangkar-telemetry/      execution, for_repo, identity, record, repor
 rust/crates/sangkar-daemon/         the background process; never depends on tools
   rust/crates/sangkar-daemon/src/types.rs        DaemonStatus / RepoRuntime: what one status answer carries
   rust/crates/sangkar-daemon/src/lifecycle.rs    pid lock, foreground loop, start/stop/status
-  rust/crates/sangkar-daemon/src/reconcile.rs    one pass over the registry; live watchers match it afterwards
+  rust/crates/sangkar-daemon/src/reconcile.rs    one pass over the registry, registered roots first, then the
+                                                 verified linked checkouts of each watched Git family —
+                                                 adopted in memory, never registered and never a state row
+  rust/crates/sangkar-daemon/src/reconcile/worktrees.rs  `git worktree list --porcelain -z`, every candidate
+                                                 re-verified by its `gitdir` backlink; an unreadable listing
+                                                 is not an empty one
+  rust/crates/sangkar-daemon/src/scheduler.rs    the one worker slot: a registered `Refresh` before the FIFO
+                                                 queue, one pending ticket per canonical checkout, a
+                                                 cancelable wait, no preemption
   rust/crates/sangkar-daemon/src/main.rs         the composition order: lock, reconciler, report server, loop
   rust/crates/sangkar-daemon/src/cli.rs          the `daemon` verb: run | start | stop | status
 

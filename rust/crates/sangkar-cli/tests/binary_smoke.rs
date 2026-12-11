@@ -20,6 +20,14 @@
 //!   line, with no `Content-Length` framing and no notification answered;
 //! - the binary's own directory carries no `.wasm`, `.node` or `node_modules` beside it.
 //!
+//! Two later cases state the same binary's repair path on a linked worktree: a graph copied from
+//! the primary checkout of the same Git family is rebuilt for the worktree by one plain `index` run
+//! — no `--force` — and the primary and the registry stay byte-identical, while a graph published by
+//! an unrelated repository is refused on that same path even when forced. A child that must resolve
+//! a checkout's Git identity cannot do it from an empty `PATH`: the product asks `git`. Those cases
+//! therefore run the child with the host's `git` directory as its whole `PATH`; every case above
+//! keeps the empty one, because for them the empty path is the claim.
+//!
 //! Nothing is written where the repository lives: every run passes `--data-dir` under a temporary
 //! directory that removes itself, and the `mcp` case ends the session the way the recording's client
 //! did — by closing stdin — rather than by killing a process. The publish, the slowest thing here,
@@ -121,10 +129,29 @@ fn on_the_release_target(case: &str) -> bool {
     false
 }
 
-/// One machine: the home a run may write, the working directory it starts in, the empty directory
-/// that is its whole `PATH`, and the data dir its graph goes in.
+/// The host's own `git`, named by the one directory a child's `PATH` must carry to reach it. A
+/// checkout's identity is read by running `git` (`sangkar_core::registry`), so the linked-worktree
+/// cases cannot run on the empty `PATH` the interpreter cases use: with no `git` the child sees no
+/// Git family at all and would refuse the copy instead of repairing it.
+fn git_directory() -> PathBuf {
+    let name = if cfg!(windows) { "git.exe" } else { "git" };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .and_then(|candidate| candidate.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| {
+            panic!("no {name} on this host's PATH; the linked-worktree fixtures need one")
+        })
+}
+
+/// One machine: the home a run may write, the working directory it starts in, one directory that is
+/// its whole `PATH`, and the data dir its graph goes in.
 struct Machine {
     root: TempDir,
+    /// The child's whole `PATH`: empty for the interpreter cases, and the host's `git` directory for
+    /// the checkout-identity cases, whose fixtures cannot be told apart without it.
+    path: PathBuf,
 }
 
 impl Machine {
@@ -133,7 +160,16 @@ impl Machine {
         for name in ["home", "work", "empty-path", "data"] {
             fs::create_dir_all(root.join(name)).expect("create a machine directory");
         }
-        Self { root }
+        let path = root.join("empty-path");
+        Self { root, path }
+    }
+
+    /// The same machine with `git` reachable, and nothing else about it changed: the home, the
+    /// working directory and the two variables are what every case gets.
+    fn with_git(label: &str) -> Self {
+        let mut machine = Self::new(label);
+        machine.path = git_directory();
+        machine
     }
 
     fn home(&self) -> PathBuf {
@@ -144,10 +180,6 @@ impl Machine {
     /// cannot reach a tree this test did not choose.
     fn work(&self) -> PathBuf {
         self.root.join("work")
-    }
-
-    fn empty_path(&self) -> PathBuf {
-        self.root.join("empty-path")
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -172,7 +204,7 @@ impl Machine {
             .args(argv)
             .current_dir(self.work())
             .env_clear()
-            .env("PATH", self.empty_path())
+            .env("PATH", &self.path)
             .env("HOME", self.home())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -669,4 +701,383 @@ fn a_canonically_equal_recorded_root_is_fresh_and_keeps_an_exact_total() {
     assert!(envelope["read_status"].get("decisive").is_none());
     assert_eq!(envelope["coverage"]["complete"], Value::Bool(true));
     assert_eq!(envelope["totals"]["total_relation"], "eq");
+}
+
+/// The one file both checkouts carry, one only the primary carries, and one only the worktree
+/// carries. Each symbol is a single token on purpose: the index answers a search with the caller's
+/// own phrase, so a name that split into tokens another row also carries could answer a question
+/// about a row it does not describe.
+const SHARED_FILE: &str = "src/shared.py";
+const SHARED_SOURCE: &str = "def sharedanchor():\n    return 1\n";
+const PRIMARY_FILE: &str = "src/primary_side.py";
+const PRIMARY_SOURCE: &str = "def primaryanchor():\n    return 2\n";
+const WORKTREE_FILE: &str = "src/worktree_side.py";
+const WORKTREE_SOURCE: &str = "def worktreeanchor():\n    return 3\n";
+
+/// Runs `git` in `cwd` with a fixed identity, so the fixtures need no developer configuration.
+fn git(cwd: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=sangkar",
+            "-c",
+            "user.email=sangkar@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+}
+
+/// A primary checkout with one empty commit, and one detached linked worktree beside it: two trees
+/// of one Git family, which is the family rule the repair is allowed to cross.
+fn linked_worktree(machine: &Machine) -> (PathBuf, PathBuf) {
+    let primary = machine.root.join("main");
+    fs::create_dir_all(&primary).expect("create the primary checkout");
+    git(&primary, &["init", "-q"]);
+    git(&primary, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let worktree = machine.root.join("wt");
+    let spelled = worktree.to_str().expect("a UTF-8 temp path").to_owned();
+    git(
+        &primary,
+        &["worktree", "add", "-q", "--detach", spelled.as_str()],
+    );
+    (primary, worktree)
+}
+
+/// Writes one source per `(relative path, content)` pair under `tree`.
+fn write_sources(tree: &Path, files: &[(&str, &str)]) {
+    for (relative, content) in files {
+        let absolute = tree.join(relative);
+        fs::create_dir_all(absolute.parent().expect("a source file has a directory"))
+            .expect("create the source's directory");
+        fs::write(&absolute, content).expect("write the source file");
+    }
+}
+
+/// Commits everything in `root`, so the checkout is clean and its graph records the commit it was
+/// built at rather than a pending change.
+fn commit_all(root: &Path) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "sources"]);
+}
+
+/// Copies a published graph into `checkout`'s data dir, the way a copied-in graph arrives.
+fn copy_graph(from: &Path, checkout: &Path) {
+    let data_dir = checkout.join(".sangkar");
+    fs::create_dir_all(&data_dir).expect("create the copy's data directory");
+    fs::copy(
+        from.join(".sangkar").join("graph.db"),
+        data_dir.join("graph.db"),
+    )
+    .expect("copy the graph");
+}
+
+/// One `index` run against `tree`, with the data dir the product defaults to for a checkout and the
+/// registration these cases must not need.
+fn index_at(machine: &Machine, tree: &Path, extra: &[&str]) -> Run {
+    let mut argv = vec![
+        "index".to_owned(),
+        "--repo-root".to_owned(),
+        tree.display().to_string(),
+        "--no-register".to_owned(),
+    ];
+    argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    machine.run(&argv)
+}
+
+/// The path a publish records as a checkout's root: canonical, with no verbatim prefix.
+fn canonical(root: &Path) -> String {
+    fs::canonicalize(root)
+        .unwrap_or_else(|error| panic!("cannot canonicalize {}: {error}", root.display()))
+        .display()
+        .to_string()
+}
+
+/// A graph's bytes and each SQLite sidecar's, `None` where the file is absent.
+fn snapshot(graph: &Path) -> Vec<Option<Vec<u8>>> {
+    ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = graph.as_os_str().to_owned();
+            name.push(suffix);
+            fs::read(PathBuf::from(name)).ok()
+        })
+        .collect()
+}
+
+/// The stage files a publish would leave in a data dir; a refusal leaves none.
+fn stage_files(data_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(data_dir)
+        .expect("list the data directory")
+        .map(|entry| {
+            entry
+                .expect("read a directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".stage."))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The machine-level registry: `${XDG_CONFIG_HOME:-$HOME/.config}/sangkar/sangkar.json`, `None`
+/// while no run has written one. The machine carries `HOME` and nothing else, so the registry lands
+/// under the temporary home and nowhere else.
+fn registry_file(machine: &Machine) -> Option<Vec<u8>> {
+    fs::read(
+        machine
+            .home()
+            .join(".config")
+            .join("sangkar")
+            .join("sangkar.json"),
+    )
+    .ok()
+}
+
+#[test]
+fn a_copied_graph_is_repaired_by_the_cli_into_the_worktree_identity() {
+    if !on_the_release_target("the repair cases") {
+        return;
+    }
+    let machine = Machine::with_git("repair");
+    let (primary, worktree) = linked_worktree(&machine);
+
+    // The primary's own graph, published by the same binary whose repair path this case measures.
+    write_sources(
+        &primary,
+        &[(SHARED_FILE, SHARED_SOURCE), (PRIMARY_FILE, PRIMARY_SOURCE)],
+    );
+    index_at(&machine, &primary, &[]).exited_zero("the primary checkout's publish");
+    let primary_graph = primary.join(".sangkar").join("graph.db");
+    let primary_before = snapshot(&primary_graph);
+    let registry_before = registry_file(&machine);
+
+    // The worktree's tree: the shared file, its own file, and not the primary's.
+    write_sources(
+        &worktree,
+        &[
+            (SHARED_FILE, SHARED_SOURCE),
+            (WORKTREE_FILE, WORKTREE_SOURCE),
+        ],
+    );
+    commit_all(&worktree);
+    copy_graph(&primary, &worktree);
+
+    // The copy is really there and really the primary's: reading it here is refused by the identity
+    // guard, and `index` is the one path allowed to take a same-family copy over.
+    let copied = run_at(
+        &machine,
+        "status",
+        &worktree,
+        &worktree.join(".sangkar"),
+        &[],
+    );
+    assert_eq!(
+        copied.code,
+        1,
+        "a copied graph read under the worktree is refused; stderr was:\n{}",
+        copied.stderr.trim_end()
+    );
+    assert!(
+        copied.stdout.is_empty(),
+        "a refusal writes no envelope: {}",
+        copied.stdout
+    );
+    assert!(
+        copied.stderr.contains("belongs to")
+            && copied.stderr.contains(canonical(&primary).as_str()),
+        "the refusal does not name the checkout the copy records; stderr was:\n{}",
+        copied.stderr.trim_end()
+    );
+
+    // The case under test: a copy from the same Git family, with no `--force` and no registration.
+    let repaired = index_at(&machine, &worktree, &[]);
+    repaired.exited_zero("sangkar index on a linked worktree carrying a copied graph");
+    assert!(
+        repaired.stdout.is_empty(),
+        "sangkar index wrote {:?} on stdout; the worker's stderr is the report",
+        repaired.stdout
+    );
+
+    // The store now describes this checkout: fresh, and rooted at the worktree.
+    let data = worktree.join(".sangkar");
+    let status = run_at(&machine, "status", &worktree, &data, &[]);
+    status.exited_zero("sangkar status after the repair");
+    let envelope = status.envelope("status");
+    assert_eq!(
+        envelope["read_status"]["stale"],
+        Value::Bool(false),
+        "the repaired graph is not fresh: {}",
+        status.stdout.trim_end()
+    );
+    assert!(
+        envelope["read_status"].get("stale_reason").is_none(),
+        "a fresh answer carries no stale_reason: {}",
+        status.stdout.trim_end()
+    );
+    assert_eq!(
+        envelope["payload"]["project"]["root"],
+        canonical(&worktree),
+        "the graph still records another checkout as its root: {}",
+        status.stdout.trim_end()
+    );
+
+    // Contents, not identity: a symbol only the worktree's tree carries is found, and one only the
+    // primary's tree carried is not — rows served from the copy would answer the second one.
+    let found = run_at(
+        &machine,
+        "search",
+        &worktree,
+        &data,
+        &["--query", "worktreeanchor"],
+    );
+    found.exited_zero("sangkar search for the worktree's own symbol");
+    let envelope = found.envelope("search");
+    assert_eq!(
+        envelope["status"],
+        "ok",
+        "the worktree's own symbol is not in the repaired graph: {}",
+        found.stdout.trim_end()
+    );
+    let rows = envelope["payload"]["results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("search answered no results list: {}", found.stdout));
+    assert!(
+        !rows.is_empty(),
+        "search answered ok with no result: {}",
+        found.stdout.trim_end()
+    );
+    assert!(
+        rows.iter().all(|row| row["file"] == WORKTREE_FILE),
+        "search answered a row from a file the worktree does not carry: {}",
+        found.stdout.trim_end()
+    );
+
+    let miss = run_at(
+        &machine,
+        "search",
+        &worktree,
+        &data,
+        &["--query", "primaryanchor"],
+    );
+    miss.exited_zero("a search miss is an answer, not a failure");
+    let envelope = miss.envelope("search");
+    assert_eq!(
+        envelope["status"],
+        "not_found",
+        "the copy's rows answered a file the worktree does not carry: {}",
+        miss.stdout.trim_end()
+    );
+    assert!(
+        envelope["payload"]["results"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "a not_found answer carries no results: {}",
+        miss.stdout.trim_end()
+    );
+
+    // Nothing outside the worktree moved: the graph this repair read from, and the registry.
+    assert_eq!(
+        snapshot(&primary_graph),
+        primary_before,
+        "the repair wrote the primary checkout's graph"
+    );
+    assert_eq!(
+        registry_file(&machine),
+        registry_before,
+        "an index run with --no-register wrote the registry"
+    );
+    assert!(
+        data.join("graph.db").is_file(),
+        "the repair published no graph at {}",
+        data.join("graph.db").display()
+    );
+
+    // The control for the miss above: the primary's own graph answers that symbol, so the worktree's
+    // silence is missing rows rather than a query this index cannot express.
+    let control = run_at(
+        &machine,
+        "search",
+        &primary,
+        &primary.join(".sangkar"),
+        &["--query", "primaryanchor"],
+    );
+    control.exited_zero("sangkar search against the primary checkout's own graph");
+    assert_eq!(
+        control.envelope("search")["status"],
+        "ok",
+        "the primary's own graph does not answer its own symbol: {}",
+        control.stdout.trim_end()
+    );
+}
+
+#[test]
+fn a_foreign_graph_is_refused_by_the_cli_even_when_forced() {
+    if !on_the_release_target("the repair cases") {
+        return;
+    }
+    let machine = Machine::with_git("foreign");
+
+    // A graph published by an unrelated repository: a real checkout with no Git common dir shared
+    // with the tree that will carry its copy.
+    let foreign = machine.root.join("foreign");
+    fs::create_dir_all(&foreign).expect("create the foreign checkout");
+    git(&foreign, &["init", "-q"]);
+    git(&foreign, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    write_sources(&foreign, &[(SHARED_FILE, SHARED_SOURCE)]);
+    index_at(&machine, &foreign, &[]).exited_zero("the foreign repository's publish");
+
+    // This checkout's data dir holds nothing but the copy.
+    let checkout = machine.root.join("target");
+    write_sources(&checkout, &[(SHARED_FILE, SHARED_SOURCE)]);
+    let data = checkout.join(".sangkar");
+    fs::create_dir_all(&data).expect("create the checkout's data directory");
+    let graph = data.join("graph.db");
+    fs::copy(foreign.join(".sangkar").join("graph.db"), &graph).expect("copy the foreign graph");
+    let before = snapshot(&graph);
+
+    // `--force` asks for a rebuild of this checkout's graph; it does not ask for someone else's.
+    let forced = index_at(&machine, &checkout, &["--force"]);
+    assert_ne!(
+        forced.code, 0,
+        "a foreign graph is refused, not repaired; stdout was {:?}",
+        forced.stdout
+    );
+    assert!(
+        forced.stdout.is_empty(),
+        "a refusal writes no report on stdout: {:?}",
+        forced.stdout
+    );
+    assert!(
+        forced.stderr.contains("not in this checkout's Git family"),
+        "the refusal names the family the graph is not in; stderr was:\n{}",
+        forced.stderr.trim_end()
+    );
+
+    assert_eq!(
+        snapshot(&graph),
+        before,
+        "the refused run wrote the graph it refused"
+    );
+    assert_eq!(
+        stage_files(&data),
+        Vec::<String>::new(),
+        "the refused run left a stage behind in {}",
+        data.display()
+    );
+    assert!(
+        !data.join("write.lock").exists(),
+        "the refused run left its write lock behind in {}",
+        data.display()
+    );
 }

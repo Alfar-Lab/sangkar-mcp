@@ -276,6 +276,37 @@ is an `error` envelope whose `error.code` is one of those two on the MCP surface
 reached, so it appears in no payload, no `totals` key and no envelope: every payload table below
 (§2–§8) is unchanged, and the only number that moves is the argument count (§10).
 
+### 1.4 The read side: a read never indexes
+
+The six read tools (`status`, `trace`, `summary`, `search`, `impact`, `expand`) only read a published
+graph. On either surface, none of them starts a watcher, runs a worker, creates a database or writes
+the registry; `index` is the only tool that writes, and only because the caller asked.
+
+- **Cold reads are unchanged.** A checkout with no graph answers the cold `bootstrapping` envelope:
+  plain `status` prints the bare line and exits `0`, `status --json` exits `1` (§0.1). No read turns
+  that into an index run.
+- **One graph per answer.** An explicit `repo` or `--repo-root` is answered only from that checkout's
+  own graph, with no fallback to another checkout in the same Git family. A graph recorded for a
+  different checkout that still exists is refused with `wrong_project_db`, and the stderr message
+  names the recorded owner.
+- **A moved root is disclosed, not refused.** When the recorded root no longer exists, the graph is
+  served with `read_status.stale_reason: "root_mismatch"` and, through the §0.1 downgrade,
+  `totals.total_relation: "gte"`: lower-bound numbers, not exact ones.
+- **Freshness an agent checks.** After any run: `payload.project.root` is the intended checkout,
+  `read_status.stale` is `false` with no `stale_reason`, and `coverage.complete` is `true` for an
+  exact claim.
+
+Building without being asked is the daemon's job alone. `sangkar daemon run` watches registered checkouts and, in memory
+only, the verified linked worktrees it derives from a watched checkout, each with its own
+`<checkout>/.sangkar`; a derived checkout is never added to `sangkar.json` and never persisted in
+daemon state. A verified linked checkout, registered or derived, is opened with a bootstrap flag, so
+a missing graph — or a private same-family copy to repair — gets one first run with no edit, while a
+foreign, unknown or unsafe graph is refused with one deduplicated stderr note, no spawn, and a later
+re-probe. An agent that expects that first pass should retry `status` on the explicit checkout rather
+than call `index`, which duplicates the run or meets the daemon's writer lock. With no daemon
+running, `sangkar index --repo-root <path> --no-register` remains the fallback. No tool, payload
+field, registry entry or config key is added by any of this.
+
 ---
 
 ## 2. `status`

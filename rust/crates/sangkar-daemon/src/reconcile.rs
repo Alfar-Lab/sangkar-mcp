@@ -23,12 +23,32 @@
 //! and the exit-code ladder live in [`sangkar_index::watch`], and the data dir is
 //! `<root>/.sangkar` so the watcher and the worker always name the same graph.
 //!
+//! # Derived checkouts, and why they are not registrations
+//!
+//! One repository can have several checkouts (`git worktree add`), and the daemon cannot watch a
+//! tree nobody told it about. A pass therefore asks Git once per repository — once per common
+//! directory, at the first *watched* registered anchor in registry order, whose interval becomes the
+//! family's default — and adopts the verified linked checkouts the answer names. Adoption is
+//! policy, not membership: a derived checkout is opened with `registered: false`, its own
+//! `<checkout>/.sangkar/config.json` still decides its interval and can opt it out entirely, and
+//! nothing derived ever enters [`Reconciler::records`], the registry or the daemon's state file.
+//! Dropping the daemon drops the whole set, so a checkout that was never written down cannot outlive
+//! the memory that adopted it.
+//!
+//! Why a registered root is decided before any listing: the registry is the explicit statement, so a
+//! registered opt-out wins over a listing that proposes the same tree, and a checkout that is both
+//! registered and linked is opened once, as registered, still carrying the bootstrap. Why a failed
+//! listing is not an empty one: `Err` says the question could not be answered, so the checkouts the
+//! last good answer justified stay watched for as long as each is still there and still says
+//! `watch: true`; `Ok(vec![])` is an answer, and it removes that family's derived watchers.
+//!
 //! # What differs from the TypeScript, and why
 //!
 //! The watcher is `sangkar-index`'s [`WatchHandle`], driven through [`Watcher`] so a test can stand in
 //! a recorder and count opens, stops and stats without a thread or a child. The factory that builds
-//! the real one is [`worker_watchers`], which wraps `sangkar-index`'s own spawn seam — so production
-//! and the daemon's integration test go through the same worker entry point.
+//! the real one is [`worker_watchers`], which wraps `sangkar-index`'s own spawn seam and hands every
+//! watcher it opens the one [`Scheduler`] it owns — so production and the daemon's integration test
+//! go through the same worker entry point, and no two children of one daemon run at the same time.
 //!
 //! `tick` is synchronous and takes `&mut self`: the loop that owns it is one thread, so the
 //! TypeScript's promise queue (two overlapping passes would both see "no watcher for root" and open
@@ -47,14 +67,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sangkar_core::config::{DATA_DIR_NAME, RepoDefaults};
 use sangkar_core::log;
-use sangkar_core::registry::read_registry;
-use sangkar_core::repo_config::{WATCH_INTERVAL_MAX_MS, WATCH_INTERVAL_MIN_MS, read_repo_config};
+use sangkar_core::paths::same_path;
+use sangkar_core::registry::{git_common_dir, linked_common_dir, read_registry};
+use sangkar_core::repo_config::{
+    RepoConfig, WATCH_INTERVAL_MAX_MS, WATCH_INTERVAL_MIN_MS, read_repo_config,
+};
 use sangkar_index::watch::{
-    SpawnWorker, WatchHandle, WatchOptions, WatchStats, start_watch, worker_spawn,
+    AcquireWorker, SpawnWorker, WatchHandle, WatchOptions, WatchStats, start_watch, worker_spawn,
 };
 use serde_json::Value;
 
+use crate::scheduler::Scheduler;
 use crate::types::RepoRecord;
+
+// The verified linked checkouts of one repository, for the passes that adopt them. Public rather
+// than crate-private for the reason the rest of this module is: nothing consumes it yet, and a
+// dormant crate-private item is dead code to `-D warnings`, which would only buy a suppression.
+pub mod worktrees;
 
 /// The daemon's reconciliation period, consumed by the daemon's loop. This module has no timer.
 pub const RECONCILE_INTERVAL_MS: u64 = 5_000;
@@ -63,7 +92,8 @@ pub const RECONCILE_INTERVAL_MS: u64 = 5_000;
 const REGISTRY_FILE: &str = "sangkar.json";
 
 /// What one [`Reconciler::tick`] changed. Every list is in registry order, so two passes compare by
-/// equality.
+/// equality; a derived checkout is watched but is never a row, so its starts and stops are log lines
+/// and not entries here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReconcileReport {
     /// Roots with a live watcher after this pass, which is the invariant the daemon relies on.
@@ -100,7 +130,8 @@ impl Watcher for WatchHandle {
     }
 }
 
-/// What the factory needs to open one watcher: the two roots and the resolved poll period.
+/// What the factory needs to open one watcher: the two roots, the resolved poll period, and the two
+/// facts that separate a registration from an adoption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatcherOptions {
     /// The working tree to watch, in the registry's spelling.
@@ -109,6 +140,14 @@ pub struct WatcherOptions {
     pub data_dir: PathBuf,
     /// The interval this repository resolved to, already clamped to the contract's range.
     pub interval_ms: u64,
+    /// Whether the registry names this checkout. Only a registered checkout has a row in the
+    /// daemon's state file, so anything that records a run has to be able to tell the two apart and
+    /// leave a derived checkout's facts in memory.
+    pub registered: bool,
+    /// Whether this checkout is a verified linked worktree — registered or derived, because a
+    /// registered linked checkout wants the same bootstrap. A derived one is linked by construction:
+    /// only a verified linked checkout is ever adopted.
+    pub bootstrap_linked: bool,
 }
 
 /// The watcher factory seam: `sangkar-index`'s watcher in production ([`worker_watchers`]), a
@@ -123,24 +162,139 @@ pub type OpenWatcher =
 /// executable by default), and `worker_spawn` appends `worker --repo-root … --data-dir …` — so the
 /// daemon and the `index` tool drive the same worker entry point, and a test can substitute a
 /// script for it.
+///
+/// One [`Scheduler`] per factory, built here and cloned into every watcher's gate: two checkouts one
+/// daemon opens — two registrations, or a registration and a checkout derived from it — queue against
+/// the same slot, which is what keeps two children from writing two graphs at once. A second
+/// `worker_watchers` call gets a second gate, so two daemons in one process (the integration suite
+/// runs one per case) never serialise behind each other.
+///
+/// Each gate carries the role of the checkout it was opened for, because the queue's priority is a
+/// fact of the checkout and not of the job: a refresh of a registered tree goes first, and a bootstrap
+/// — or any job for a derived checkout — keeps arrival order behind it. `registered` and
+/// `bootstrap_linked` are the policy decisions made per checkout in [`Reconciler::tick`]; both change
+/// what the watcher does, so both are forwarded rather than re-derived in `sangkar-index`.
 #[must_use]
 pub fn worker_watchers(worker_cmd: Vec<OsString>) -> OpenWatcher {
+    let scheduler = Scheduler::default();
     let spawn: SpawnWorker = worker_spawn(worker_cmd);
     Arc::new(move |options: &WatcherOptions| {
+        // Cloned per open, so the gate outlives this closure call and is still the factory's own.
+        let scheduler = scheduler.clone();
+        let registered = options.registered;
+        let acquire: AcquireWorker = Arc::new(move |target, kind, canceled| {
+            scheduler.acquire(target, registered, kind, canceled)
+        });
         Ok(Box::new(start_watch(&WatchOptions {
             repo_root: options.repo_root.clone(),
             data_dir: options.data_dir.clone(),
             interval_ms: Some(options.interval_ms),
             spawn: Some(Arc::clone(&spawn)),
+            acquire: Some(acquire),
+            bootstrap_linked: options.bootstrap_linked,
             ..WatchOptions::default()
         })) as Box<dyn Watcher>)
     })
 }
 
-/// One live watcher and the interval it was opened with, which is what a retune compares.
+/// How one checkout relates to the Git repository whose metadata it shares.
+#[derive(Clone, Debug)]
+struct Checkout {
+    /// The repository's common directory: the family key, so two checkouts of one repository are one
+    /// family and one listing.
+    common: PathBuf,
+    /// `true` for a verified linked worktree, `false` for the primary checkout. Not a proxy for
+    /// "derived": a registered linked checkout wants the same bootstrap.
+    linked: bool,
+}
+
+/// The Git facts one pass needs, behind a seam for the reason [`OpenWatcher`] is behind one: a test
+/// must be able to present a family, a duplicate anchor and a listing failure without a `git` that
+/// can be made to fail on cue, and no case may depend on the machine's Git.
+trait Checkouts: Send + Sync {
+    /// The repository `root` belongs to, or `None` when it is not a checkout.
+    fn checkout(&self, root: &Path) -> Option<Checkout>;
+
+    /// The verified linked checkouts of `common`, asked at `anchor`: [`worktrees::list_linked`]'s
+    /// answer, whose `Err` is "the question could not be answered" — never "there are none".
+    fn linked(&self, anchor: &Path, common: &Path) -> Result<Vec<PathBuf>, String>;
+}
+
+/// Production's [`Checkouts`]: Git, through the identity helpers [`sangkar_core::registry`] owns.
+struct GitCheckouts;
+
+impl Checkouts for GitCheckouts {
+    fn checkout(&self, root: &Path) -> Option<Checkout> {
+        // The linked question is asked first, because its answer is already the common directory and
+        // a linked checkout would otherwise be asked twice. Both helpers test for `.git` before they
+        // run `git`, so a tree that is not a repository costs one `stat` and no child process.
+        if let Some(common) = linked_common_dir(root) {
+            return Some(Checkout {
+                common,
+                linked: true,
+            });
+        }
+        Some(Checkout {
+            common: git_common_dir(root)?,
+            linked: false,
+        })
+    }
+
+    fn linked(&self, anchor: &Path, common: &Path) -> Result<Vec<PathBuf>, String> {
+        worktrees::list_linked(anchor, common)
+    }
+}
+
+/// What one pass decided one checkout should be watched with: the decision [`Reconciler::apply`]
+/// copies into a watcher.
+#[derive(Clone, Debug)]
+struct Policy {
+    /// The checkout root, canonical.
+    root: PathBuf,
+    /// The interval its own file resolved to, already clamped to the contract's range.
+    interval_ms: u64,
+    /// Whether the registry named it — the flag that keeps a derived checkout out of every row.
+    registered: bool,
+    /// Whether it is a verified linked worktree, and so wants the bootstrap.
+    bootstrap_linked: bool,
+    /// The repository it belongs to; `None` for a tree that is not a checkout, which anchors no
+    /// family.
+    family: Option<PathBuf>,
+}
+
+/// What a pass refused, one key per steady state: a root that is missing or opted out, or a family
+/// whose listing could not be read.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Refusal {
+    Root(PathBuf),
+    Family(PathBuf),
+}
+
+/// One live watcher and the policy it was opened under: the values a later pass compares, so
+/// "nothing changed" is one comparison and every change is one stop followed by one start.
 struct Entry {
+    root: PathBuf,
     handle: Box<dyn Watcher>,
     interval_ms: u64,
+    registered: bool,
+    bootstrap_linked: bool,
+    family: Option<PathBuf>,
+}
+
+impl Entry {
+    /// Whether this watcher already runs `policy`, which is what keeps a steady state silent: a kept
+    /// handle keeps its baseline and its failure streak.
+    fn matches(&self, policy: &Policy) -> bool {
+        let same_family = match (&self.family, &policy.family) {
+            (None, None) => true,
+            (Some(left), Some(right)) => same_path(left, right),
+            _ => false,
+        };
+        self.interval_ms == policy.interval_ms
+            && self.registered == policy.registered
+            && self.bootstrap_linked == policy.bootstrap_linked
+            && same_family
+    }
 }
 
 /// The reconciler's whole memory. Built once per daemon start: the machine-level settings describe
@@ -152,12 +306,16 @@ pub struct Reconciler {
     /// What a repository inherits before its own `<dataDir>/config.json` speaks.
     repo_defaults: RepoDefaults,
     open: OpenWatcher,
-    /// Live watchers in the order they were opened — the TypeScript map's iteration order — so
-    /// `watched` is the registry's order rather than a sort of it.
-    live: Vec<(String, Entry)>,
-    /// Roots whose *current* refusal has already been logged, so a steady state stays silent.
-    refused: HashSet<String>,
-    /// Every root the last pass covered, in registry order: the rows a later `status` reads.
+    /// The Git facts a pass consults: production's [`GitCheckouts`], a recorder in a test.
+    checkouts: Arc<dyn Checkouts>,
+    /// Every live watcher — registered and derived — in the order it was opened, so a stop list is
+    /// that order and a derived checkout is never mistaken for a row.
+    live: Vec<Entry>,
+    /// The refusals the *previous* pass logged, replaced by each pass's own set, so a steady state
+    /// is one line per refusal and a recovery can warn again.
+    refused: HashSet<Refusal>,
+    /// Every registered root the last pass covered, in registry order: the rows a later `status`
+    /// reads, and never a derived checkout.
     seen: Vec<String>,
     /// ISO-8601 of the last completed pass, stamped on every row [`Self::records`] answers.
     last_pass: Option<String>,
@@ -174,6 +332,7 @@ impl Reconciler {
             registry_path: home.join(REGISTRY_FILE),
             repo_defaults,
             open,
+            checkouts: Arc::new(GitCheckouts),
             live: Vec::new(),
             refused: HashSet::new(),
             seen: Vec::new(),
@@ -182,11 +341,13 @@ impl Reconciler {
         }
     }
 
-    /// One reconciliation: the registry against the live watchers, root by root.
+    /// One reconciliation: the registry and its repositories' listings against the live watchers.
     ///
-    /// A pass is atomic with respect to [`Self::stop`]: both take `&mut self`, and the daemon's loop
-    /// is one thread, so a stop cannot land between a decision and the open that follows it — the
-    /// reason the TypeScript needs a queue and a mid-tick flag, and this port needs neither.
+    /// Registered roots are decided first, because the registry is the explicit statement; the
+    /// derived half then asks each watched anchor's repository once and adopts what it verifies. A
+    /// pass is atomic with respect to [`Self::stop`]: both take `&mut self`, and the daemon's loop is
+    /// one thread, so a stop cannot land between a decision and the open that follows it — the reason
+    /// the TypeScript needs a queue and a mid-tick flag, and this port needs neither.
     pub fn tick(&mut self) -> ReconcileReport {
         let mut report = ReconcileReport::default();
         if self.stopped {
@@ -194,103 +355,391 @@ impl Reconciler {
         }
         let at = iso8601_millis(now_millis());
         let registry = read_registry(&self.registry_path);
-        let mut seen: Vec<String> = Vec::with_capacity(registry.repos.len());
+        let registered = canonical_roots(&registry.repos);
+        let mut refused: HashSet<Refusal> = HashSet::new();
 
-        for path in &registry.repos {
-            let root = path.display().to_string();
-            seen.push(root.clone());
-            let data_dir = path.join(DATA_DIR_NAME);
+        let mut wanted = self.decide_registered(&registered, &at, &mut report, &mut refused);
+        let registered_count = wanted.len();
+        // Registered watchers first: the derived half builds only on anchors that are watching now,
+        // so a root that would not open anchors nothing and a family without a live anchor has no
+        // derived watchers either.
+        self.apply(&wanted[..registered_count], &at, &mut report);
+        let derived = self.decide_derived(&registered, &wanted[..registered_count], &mut refused);
+        wanted.extend(derived);
+        self.apply(&wanted[registered_count..], &at, &mut report);
+        self.remove_unwanted(&wanted, &registered, &at, &mut report);
 
-            if !path.is_dir() {
-                report.missing.push(root.clone());
-                self.note_once(&root, "reconcile.repo_missing", &[("at", text(&at))]);
-                self.end(&root, &mut report.stopped);
+        // Registered rows only: a derived checkout is watched but it is not a registration, so it is
+        // never a row — not in this report, not in `records()`, not in the state file.
+        report.watched = registered
+            .iter()
+            .filter(|root| self.index_of(root).is_some())
+            .map(|root| root.display().to_string())
+            .collect();
+        self.seen = registered
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect();
+        self.refused = refused;
+        self.last_pass = Some(at);
+        report
+    }
+
+    /// The registered half: one policy per root the registry names, and the two refusals a registered
+    /// root can earn without a watcher.
+    fn decide_registered(
+        &self,
+        registered: &[PathBuf],
+        at: &str,
+        report: &mut ReconcileReport,
+        refused: &mut HashSet<Refusal>,
+    ) -> Vec<Policy> {
+        let mut wanted = Vec::with_capacity(registered.len());
+        for root in registered {
+            let key = root.display().to_string();
+            if !root.is_dir() {
+                report.missing.push(key);
+                self.note_refusal(
+                    refused,
+                    Refusal::Root(root.clone()),
+                    "reconcile.repo_missing",
+                    &[
+                        ("repoRoot", text(&root.display().to_string())),
+                        ("at", text(at)),
+                    ],
+                );
                 continue;
             }
 
             // The repository's own file is re-read every pass, which is what makes a `watch: false`
             // or a retune visible without a restart.
-            let config = read_repo_config(path, Some(&data_dir), self.repo_defaults);
+            let data_dir = root.join(DATA_DIR_NAME);
+            let config = read_repo_config(root, Some(&data_dir), self.repo_defaults);
             if !config.watch {
-                report.skipped.push(root.clone());
-                self.note_once(
-                    &root,
+                report.skipped.push(key);
+                self.note_refusal(
+                    refused,
+                    Refusal::Root(root.clone()),
                     "reconcile.watch_off",
                     &[
-                        ("at", text(&at)),
+                        ("repoRoot", text(&root.display().to_string())),
+                        ("at", text(at)),
                         ("watchIntervalMs", Value::from(config.watch_interval_ms)),
                     ],
                 );
-                self.end(&root, &mut report.stopped);
                 continue;
             }
 
-            self.refused.remove(&root);
-            let interval_ms = config
-                .watch_interval_ms
-                .clamp(WATCH_INTERVAL_MIN_MS, WATCH_INTERVAL_MAX_MS);
-            if let Some(index) = self.index_of(&root) {
-                let opened_with = self.live[index].1.interval_ms;
-                if opened_with == interval_ms {
+            let checkout = self.checkouts.checkout(root);
+            wanted.push(Policy {
+                root: root.clone(),
+                interval_ms: config
+                    .watch_interval_ms
+                    .clamp(WATCH_INTERVAL_MIN_MS, WATCH_INTERVAL_MAX_MS),
+                registered: true,
+                bootstrap_linked: checkout.as_ref().is_some_and(|checkout| checkout.linked),
+                family: checkout.map(|checkout| checkout.common),
+            });
+        }
+        wanted
+    }
+
+    /// The derived half: one listing per repository that has a watched registered anchor, and one
+    /// policy per verified checkout that listing names.
+    ///
+    /// `registered` is every root the registry names — including the ones the pass refused, because a
+    /// registered checkout that would not open is skipped and never quietly re-adopted as derived —
+    /// and `anchors` is the registered policies that opened.
+    fn decide_derived(
+        &self,
+        registered: &[PathBuf],
+        anchors: &[Policy],
+        refused: &mut HashSet<Refusal>,
+    ) -> Vec<Policy> {
+        let mut derived: Vec<Policy> = Vec::new();
+        // One scan per family, asked at the first watched registered anchor in registry order, whose
+        // interval is the family's default: a derived checkout inherits the policy the operator gave
+        // the checkout they registered, not the machine default.
+        let mut families: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
+        for policy in anchors {
+            let Some(index) = self.index_of(&policy.root) else {
+                continue;
+            };
+            let Some(family) = &policy.family else {
+                continue;
+            };
+            let entry = &self.live[index];
+            if !entry.registered {
+                continue;
+            }
+            if !families.iter().any(|(known, ..)| same_path(known, family)) {
+                families.push((family.clone(), policy.root.clone(), entry.interval_ms));
+            }
+        }
+
+        for (family, anchor, default_ms) in families {
+            // The family's default is the anchor's resolved interval: a derived checkout that says
+            // nothing inherits the policy of the checkout the operator registered, not the machine
+            // value a repository outside any family would get.
+            let defaults = RepoDefaults {
+                watch_interval_ms: default_ms,
+                ..self.repo_defaults
+            };
+            match self.checkouts.linked(&anchor, &family) {
+                Ok(candidates) => {
+                    for candidate in candidates {
+                        // A registered checkout is already decided, and a spelling of one already
+                        // accepted is the same tree: one watcher, never two.
+                        if registered_root(registered, &candidate)
+                            || wanted_root(&derived, &candidate)
+                        {
+                            continue;
+                        }
+                        // `list_linked` canonicalises, which is also its existence test, so a
+                        // candidate whose directory left between the scan and this line is a tree
+                        // that cannot be watched now.
+                        if !candidate.is_dir() {
+                            self.note_refusal(
+                                refused,
+                                Refusal::Root(candidate.clone()),
+                                "reconcile.derived_refused",
+                                &[
+                                    ("repoRoot", text(&candidate.display().to_string())),
+                                    ("reason", text("missing")),
+                                ],
+                            );
+                            continue;
+                        }
+                        let config = self.checkout_config(&candidate, defaults);
+                        if !config.watch {
+                            self.note_refusal(
+                                refused,
+                                Refusal::Root(candidate.clone()),
+                                "reconcile.derived_refused",
+                                &[
+                                    ("repoRoot", text(&candidate.display().to_string())),
+                                    ("reason", text("watch_off")),
+                                ],
+                            );
+                            continue;
+                        }
+                        derived.push(Policy {
+                            root: candidate,
+                            interval_ms: config
+                                .watch_interval_ms
+                                .clamp(WATCH_INTERVAL_MIN_MS, WATCH_INTERVAL_MAX_MS),
+                            registered: false,
+                            bootstrap_linked: true,
+                            family: Some(family.clone()),
+                        });
+                    }
+                }
+                Err(message) => {
+                    self.note_refusal(
+                        refused,
+                        Refusal::Family(family.clone()),
+                        "reconcile.derived_listing_failed",
+                        &[
+                            ("family", text(&family.display().to_string())),
+                            ("anchor", text(&anchor.display().to_string())),
+                            ("message", text(&message)),
+                        ],
+                    );
+                    // A listing that could not be read says nothing about which checkouts exist. It
+                    // must not tear down what the last good listing justified, and it must not
+                    // invent a candidate either: each target of this family is re-asked its own
+                    // questions — is it still there, does it still say `watch` — and kept only when
+                    // both answers are yes.
+                    let retained: Vec<PathBuf> = self
+                        .live
+                        .iter()
+                        .filter(|entry| !entry.registered)
+                        .filter(|entry| {
+                            entry
+                                .family
+                                .as_ref()
+                                .is_some_and(|known| same_path(known, &family))
+                        })
+                        .map(|entry| entry.root.clone())
+                        .collect();
+                    for root in retained {
+                        if registered_root(registered, &root) || wanted_root(&derived, &root) {
+                            continue;
+                        }
+                        if !root.is_dir() {
+                            continue;
+                        }
+                        let config = self.checkout_config(&root, defaults);
+                        if !config.watch {
+                            continue;
+                        }
+                        derived.push(Policy {
+                            root,
+                            interval_ms: config
+                                .watch_interval_ms
+                                .clamp(WATCH_INTERVAL_MIN_MS, WATCH_INTERVAL_MAX_MS),
+                            registered: false,
+                            bootstrap_linked: true,
+                            family: Some(family.clone()),
+                        });
+                    }
+                }
+            }
+        }
+        derived
+    }
+
+    /// A checkout's own settings, from exactly `<checkout>/.sangkar`: the watcher and the worker name
+    /// one graph, and no other file may retune a tree the registry never named.
+    fn checkout_config(&self, root: &Path, defaults: RepoDefaults) -> RepoConfig {
+        read_repo_config(root, Some(&root.join(DATA_DIR_NAME)), defaults)
+    }
+
+    /// Makes the live watchers match the policies of one half of the pass: keeps a watcher that
+    /// already runs its policy, otherwise stops the old one before opening exactly one new one.
+    fn apply(&mut self, wanted: &[Policy], at: &str, report: &mut ReconcileReport) {
+        for policy in wanted {
+            let key = policy.root.display().to_string();
+            if let Some(index) = self.index_of(&policy.root) {
+                if self.live[index].matches(policy) {
                     // Unchanged: the running watcher keeps its baseline and its failure streak.
                     continue;
                 }
-                log::info(
-                    "reconcile.watcher_retuned",
-                    &[
-                        ("repoRoot", text(&root)),
-                        ("fromMs", Value::from(opened_with)),
-                        ("toMs", Value::from(interval_ms)),
-                    ],
-                );
-                self.end(&root, &mut report.stopped);
+                if policy.registered {
+                    let opened_with = self.live[index].interval_ms;
+                    let reason = if opened_with == policy.interval_ms {
+                        "membership"
+                    } else {
+                        "interval"
+                    };
+                    log::info(
+                        "reconcile.watcher_retuned",
+                        &[
+                            ("repoRoot", text(&key)),
+                            ("fromMs", Value::from(opened_with)),
+                            ("toMs", Value::from(policy.interval_ms)),
+                            ("reason", text(reason)),
+                        ],
+                    );
+                }
+                // Stop before start: two watchers must never target one graph, and a failed open
+                // must not leave the old one running either.
+                self.end(&policy.root);
+                if policy.registered {
+                    report.stopped.push(key.clone());
+                } else {
+                    log::info(
+                        "reconcile.derived_stopped",
+                        &[
+                            ("repoRoot", text(&key)),
+                            ("reason", text("policy")),
+                            ("at", text(at)),
+                        ],
+                    );
+                }
             }
-
-            match (self.open)(&WatcherOptions {
-                repo_root: path.clone(),
-                data_dir,
-                interval_ms,
+            // Cloned out of `self` so the open borrows no field while the entry list grows.
+            let open = Arc::clone(&self.open);
+            match open(&WatcherOptions {
+                repo_root: policy.root.clone(),
+                data_dir: policy.root.join(DATA_DIR_NAME),
+                interval_ms: policy.interval_ms,
+                registered: policy.registered,
+                bootstrap_linked: policy.bootstrap_linked,
             }) {
                 Ok(handle) => {
-                    self.live.push((
-                        root.clone(),
-                        Entry {
-                            handle,
-                            interval_ms,
-                        },
-                    ));
-                    report.started.push(root);
+                    self.live.push(Entry {
+                        root: policy.root.clone(),
+                        handle,
+                        interval_ms: policy.interval_ms,
+                        registered: policy.registered,
+                        bootstrap_linked: policy.bootstrap_linked,
+                        family: policy.family.clone(),
+                    });
+                    if policy.registered {
+                        report.started.push(key);
+                    } else {
+                        log::info(
+                            "reconcile.derived_started",
+                            &[
+                                ("repoRoot", text(&policy.root.display().to_string())),
+                                ("intervalMs", Value::from(policy.interval_ms)),
+                                ("at", text(at)),
+                            ],
+                        );
+                    }
                 }
                 Err(message) => {
                     // One tree that cannot be watched is not a reason to stop serving the others.
-                    report.skipped.push(root.clone());
+                    if policy.registered {
+                        report.skipped.push(key.clone());
+                    }
                     log::error(
-                        "reconcile.open_failed",
-                        &[("repoRoot", text(&root)), ("message", text(&message))],
+                        if policy.registered {
+                            "reconcile.open_failed"
+                        } else {
+                            "reconcile.derived_open_failed"
+                        },
+                        &[("repoRoot", text(&key)), ("message", text(&message))],
                     );
                 }
             }
         }
+    }
 
-        // De-registered roots: stopped and forgotten, in the order they were opened.
-        let dropped: Vec<String> = self
+    /// Ends every watcher this pass no longer wants, last, so a checkout that left one wanted set has
+    /// already had its chance to enter another: a tree is never stopped and immediately reopened.
+    fn remove_unwanted(
+        &mut self,
+        wanted: &[Policy],
+        registered: &[PathBuf],
+        at: &str,
+        report: &mut ReconcileReport,
+    ) {
+        let unwanted: Vec<(PathBuf, bool)> = self
             .live
             .iter()
-            .map(|(root, _)| root.clone())
-            .filter(|root| !seen.contains(root))
+            .filter(|entry| !wanted_root(wanted, &entry.root))
+            .map(|entry| (entry.root.clone(), entry.registered))
             .collect();
-        for root in dropped {
-            log::info(
-                "reconcile.unregistered",
-                &[("repoRoot", text(&root)), ("at", text(&at))],
-            );
-            self.end(&root, &mut report.stopped);
+        for (root, was_registered) in unwanted {
+            self.end(&root);
+            let key = root.display().to_string();
+            if was_registered {
+                // A root the registry dropped and a root the registry keeps but the policy refused
+                // are different events: the second already said `repo_missing` or `watch_off` in
+                // this pass, and calling it "unregistered" would be a lie.
+                if !registered_root(registered, &root) {
+                    log::info(
+                        "reconcile.unregistered",
+                        &[("repoRoot", text(&key)), ("at", text(at))],
+                    );
+                }
+                report.stopped.push(key);
+            } else {
+                let reason = self.departure(&root);
+                log::info(
+                    "reconcile.derived_stopped",
+                    &[
+                        ("repoRoot", text(&key)),
+                        ("reason", text(reason)),
+                        ("at", text(at)),
+                    ],
+                );
+            }
         }
+    }
 
-        report.watched = self.live.iter().map(|(root, _)| root.clone()).collect();
-        self.seen = seen;
-        self.last_pass = Some(at);
-        report
+    /// Why a derived watcher the pass did not want ended, in the words of its one log line: the
+    /// reason is what tells a retune apart from a checkout that left the listing.
+    fn departure(&self, root: &Path) -> &'static str {
+        if !root.is_dir() {
+            return "missing";
+        }
+        if !self.checkout_config(root, self.repo_defaults).watch {
+            return "watch_off";
+        }
+        "unlisted"
     }
 
     /// Ends every watcher and clears the refusal memory. A later [`Self::tick`] answers an empty
@@ -300,7 +749,7 @@ impl Reconciler {
         let live = std::mem::take(&mut self.live);
         self.refused.clear();
         self.seen.clear();
-        for (_, entry) in live {
+        for entry in live {
             entry.handle.stop();
         }
     }
@@ -323,39 +772,72 @@ impl Reconciler {
                 root: root.clone(),
                 last_run: Some(at.clone()),
                 last_exit: self
-                    .index_of(root)
-                    .and_then(|index| self.live[index].1.handle.stats().last_exit_code),
+                    .index_of(Path::new(root))
+                    .and_then(|index| self.live[index].handle.stats().last_exit_code),
                 generation: None,
             })
             .collect()
     }
 
-    /// The position of `root`'s watcher, or `None` when it has none.
-    fn index_of(&self, root: &str) -> Option<usize> {
-        self.live.iter().position(|(key, _)| key == root)
+    /// The position of `root`'s watcher, or `None` when it has none. Compared the way the filesystem
+    /// compares, so a second spelling of one tree is one watcher.
+    fn index_of(&self, root: &Path) -> Option<usize> {
+        self.live
+            .iter()
+            .position(|entry| same_path(&entry.root, root))
     }
 
-    /// Ends `root`'s watcher, if it has one, and records the stop.
-    fn end(&mut self, root: &str, stopped: &mut Vec<String>) {
+    /// Ends `root`'s watcher, if it has one. The caller records what the stop means, because a stop
+    /// is a row for a registered root and a log line for a derived one.
+    fn end(&mut self, root: &Path) {
         let Some(index) = self.index_of(root) else {
             return;
         };
-        let (_, entry) = self.live.remove(index);
-        stopped.push(root.to_owned());
+        let entry = self.live.remove(index);
         entry.handle.stop();
     }
 
-    /// Logs `msg` for `root` once per refusal, so a root that stays refused is one line, not one per
-    /// pass. A root that recovers clears its entry and can warn again when it refuses anew.
-    fn note_once(&mut self, root: &str, msg: &str, fields: &[(&str, Value)]) {
-        if !self.refused.insert(root.to_owned()) {
-            return;
+    /// Logs a refusal once per steady state: `next` becomes the next pass's `refused`, so a root or
+    /// family that stays refused is one line and one that recovers can warn again when it refuses
+    /// anew.
+    fn note_refusal(
+        &self,
+        next: &mut HashSet<Refusal>,
+        refusal: Refusal,
+        msg: &str,
+        fields: &[(&str, Value)],
+    ) {
+        if !self.refused.contains(&refusal) {
+            log::warn(msg, fields);
         }
-        let mut owned: Vec<(&str, Value)> = Vec::with_capacity(fields.len() + 1);
-        owned.push(("repoRoot", text(root)));
-        owned.extend(fields.iter().cloned());
-        log::warn(msg, &owned);
+        next.insert(refusal);
     }
+}
+
+/// The registry's roots, canonical and deduplicated: one tree is one watcher, whichever spelling the
+/// file used. [`read_registry`] already canonicalises and deduplicates by bytes; this second pass
+/// compares the way the filesystem does, which is what folds `C:\Repo` and `c:\repo` into one entry.
+fn canonical_roots(repos: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::with_capacity(repos.len());
+    for root in repos {
+        if !roots.iter().any(|known| same_path(known, root)) {
+            roots.push(root.clone());
+        }
+    }
+    roots
+}
+
+/// Whether the registry names `root`, comparing spellings rather than bytes: a candidate that is
+/// registered already has a policy, and one that refused keeps that refusal instead of becoming a
+/// derived watcher behind the operator's back.
+fn registered_root(registered: &[PathBuf], root: &Path) -> bool {
+    registered.iter().any(|known| same_path(known, root))
+}
+
+/// Whether `wanted` already names `root`, comparing spellings rather than bytes: a candidate listed
+/// twice, or listed under another spelling of a registered root, is one watcher.
+fn wanted_root(wanted: &[Policy], root: &Path) -> bool {
+    wanted.iter().any(|policy| same_path(&policy.root, root))
 }
 
 /// A JSON string field, spelled once so every log line in this module builds it the same way.
@@ -423,10 +905,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use sangkar_core::config::{DEFAULT_REPO_DEFAULTS, RepoDefaults};
+    use sangkar_core::paths::same_path;
     use sangkar_core::registry::{REGISTRY_VERSION, Registry, write_registry};
     use sangkar_index::watch::{Detector, WatchStats};
 
-    use super::{OpenWatcher, Reconciler, Watcher, WatcherOptions, iso8601_millis};
+    use super::{
+        Checkout, Checkouts, OpenWatcher, Reconciler, Watcher, WatcherOptions, iso8601_millis,
+    };
 
     /// A watcher that records how often it was stopped, so "unchanged means untouched" is a count and
     /// not an inference from a log line.
@@ -490,9 +975,101 @@ mod tests {
     }
 
     /// Complete repository files, so a read never warns about a key the fixture left out.
+    const FULL_CONFIG_3000: &str = r#"{"watch":true,"watch_interval":3000,"telemetry":true}"#;
     const FULL_CONFIG_4000: &str = r#"{"watch":true,"watch_interval":4000,"telemetry":true}"#;
     const FULL_CONFIG_5000: &str = r#"{"watch":true,"watch_interval":5000,"telemetry":true}"#;
     const PAUSED_CONFIG: &str = r#"{"watch":false,"watch_interval":5000,"telemetry":false}"#;
+
+    /// What a case says Git knows: one family per checkout and one answer per family's listing.
+    ///
+    /// The recorder for the checkout seam, beside [`Spy`] for the watcher seam. A case can present
+    /// two checkouts of one repository, a listing that could not be read and a listing that was read
+    /// and was empty — without a real `git` and without depending on the machine's Git.
+    #[derive(Clone, Default)]
+    struct CheckoutSpy {
+        families: Arc<Mutex<Vec<(PathBuf, Checkout)>>>,
+        listings: Arc<Mutex<Vec<(PathBuf, Listing)>>>,
+        scans: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    /// A family's listing as a case states it. `Unreadable` is the `Err` that must never collapse
+    /// into "this repository has no linked checkouts".
+    #[derive(Clone)]
+    enum Listing {
+        /// The verified checkouts Git answered with.
+        Linked(Vec<PathBuf>),
+        /// A listing that could not be read or could not be understood.
+        Unreadable,
+    }
+
+    impl CheckoutSpy {
+        /// `root` belongs to the family `common`, as a linked worktree when `linked`.
+        fn family(self, root: &Path, common: &Path, linked: bool) -> Self {
+            self.families.lock().expect("the family list").push((
+                root.to_path_buf(),
+                Checkout {
+                    common: common.to_path_buf(),
+                    linked,
+                },
+            ));
+            self
+        }
+
+        /// The answer [`Checkouts::linked`] gives for `common`.
+        fn listing(self, common: &Path, listing: Listing) -> Self {
+            self.listings
+                .lock()
+                .expect("the listing list")
+                .push((common.to_path_buf(), listing));
+            self
+        }
+
+        /// The answer for `common` from the next pass on.
+        fn set_listing(&self, common: &Path, listing: Listing) {
+            let mut listings = self.listings.lock().expect("the listing list");
+            match listings
+                .iter_mut()
+                .find(|(known, _)| same_path(known, common))
+            {
+                Some((_, slot)) => *slot = listing,
+                None => listings.push((common.to_path_buf(), listing)),
+            }
+        }
+
+        /// Every family scanned, in the order the pass asked.
+        fn scans(&self) -> Vec<PathBuf> {
+            self.scans.lock().expect("the scan list").clone()
+        }
+    }
+
+    impl Checkouts for CheckoutSpy {
+        fn checkout(&self, root: &Path) -> Option<Checkout> {
+            self.families
+                .lock()
+                .expect("the family list")
+                .iter()
+                .find(|(known, _)| same_path(known, root))
+                .map(|(_, checkout)| checkout.clone())
+        }
+
+        fn linked(&self, _anchor: &Path, common: &Path) -> Result<Vec<PathBuf>, String> {
+            self.scans
+                .lock()
+                .expect("the scan list")
+                .push(common.to_path_buf());
+            match self
+                .listings
+                .lock()
+                .expect("the listing list")
+                .iter()
+                .find(|(known, _)| same_path(known, common))
+            {
+                Some((_, Listing::Linked(paths))) => Ok(paths.clone()),
+                Some((_, Listing::Unreadable)) => Err("the listing could not be read".to_owned()),
+                None => Err("no listing was staged for this family".to_owned()),
+            }
+        }
+    }
 
     /// A temp home removed on drop, named uniquely so cases and runs never share a registry.
     struct Home(PathBuf);
@@ -543,6 +1120,45 @@ mod tests {
     fn reconciler(home: &Home, spy: &Spy) -> Reconciler {
         let defaults: RepoDefaults = DEFAULT_REPO_DEFAULTS;
         Reconciler::new(home.path(), defaults, spy.factory())
+    }
+
+    /// A reconciler whose checkout seam is the case's own, so no reconciliation case depends on the
+    /// machine's Git.
+    fn reconciler_with(home: &Home, spy: &Spy, checkouts: &CheckoutSpy) -> Reconciler {
+        let mut reconciler = reconciler(home, spy);
+        reconciler.checkouts = Arc::new(checkouts.clone());
+        reconciler
+    }
+
+    /// The (root, intervalMs, registered, bootstrapLinked) shape of every open, so one assertion
+    /// states the whole policy the factory was asked for.
+    fn opened_shapes(spy: &Spy) -> Vec<(String, u64, bool, bool)> {
+        spy.opened()
+            .iter()
+            .map(|options| {
+                (
+                    options.repo_root.display().to_string(),
+                    options.interval_ms,
+                    options.registered,
+                    options.bootstrap_linked,
+                )
+            })
+            .collect()
+    }
+
+    /// The same shape, written from fixture paths.
+    fn shapes(expected: &[(&PathBuf, u64, bool, bool)]) -> Vec<(String, u64, bool, bool)> {
+        expected
+            .iter()
+            .map(|(root, interval_ms, registered, bootstrap_linked)| {
+                (
+                    root.display().to_string(),
+                    *interval_ms,
+                    *registered,
+                    *bootstrap_linked,
+                )
+            })
+            .collect()
     }
 
     fn roots(paths: &[&PathBuf]) -> Vec<String> {
@@ -740,5 +1356,360 @@ mod tests {
         for (millis, expected) in cases {
             assert_eq!(iso8601_millis(millis), expected, "millis {millis}");
         }
+    }
+
+    /// One tree is one watcher and one repository is one listing: a second spelling of a registered
+    /// root adds nothing, and two registered checkouts of one repository are one family.
+    #[test]
+    fn duplicate_anchors_share_one_watcher_and_one_family_listing() {
+        let home = Home::new("duplicate");
+        let main = home.repo("main", None);
+        let sibling = home.repo("sibling", None);
+        let derived = home.repo("derived", None);
+        let family = home.path().join("shared-git-dir");
+        // The registry names `main` twice, in two spellings of one directory, and `sibling` is a
+        // second checkout of the same repository.
+        home.registry(&[main.clone(), main.join("."), sibling.clone()]);
+        let checkouts = CheckoutSpy::default()
+            .family(&main, &family, false)
+            .family(&sibling, &family, false)
+            .listing(&family, Listing::Linked(vec![derived.clone()]));
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        let report = reconciler.tick();
+
+        assert_eq!(report.watched, roots(&[&main, &sibling]));
+        assert_eq!(
+            opened_shapes(&spy),
+            shapes(&[
+                (&main, 2_000, true, false),
+                (&sibling, 2_000, true, false),
+                (&derived, 2_000, false, true),
+            ]),
+            "one watcher per checkout, never two for one tree"
+        );
+        assert_eq!(
+            checkouts.scans(),
+            vec![family],
+            "one repository, one listing"
+        );
+    }
+
+    /// A registered checkout that turned watching off is watched neither as a registration nor as a
+    /// derived checkout, even when a listing proposes it.
+    #[test]
+    fn a_registered_opt_out_wins_over_a_listing_that_names_it() {
+        let home = Home::new("opt-out");
+        let anchor = home.repo("anchor", None);
+        let paused = home.repo("paused", Some(PAUSED_CONFIG));
+        let derived = home.repo("derived", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(&[anchor.clone(), paused.clone()]);
+        let checkouts = CheckoutSpy::default()
+            .family(&anchor, &family, false)
+            .family(&paused, &family, true)
+            .listing(
+                &family,
+                Listing::Linked(vec![paused.clone(), derived.clone()]),
+            );
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        let report = reconciler.tick();
+
+        assert_eq!(report.skipped, roots(&[&paused]));
+        assert_eq!(
+            opened_shapes(&spy),
+            shapes(&[
+                (&anchor, 2_000, true, false),
+                (&derived, 2_000, false, true),
+            ]),
+            "the registered opt-out is never opened, and the listing does not reopen it as derived"
+        );
+    }
+
+    /// A registered checkout whose watcher will not open is skipped, and a listing that names it does
+    /// not quietly adopt it as derived: one tree has one policy, and the registry's is it.
+    #[test]
+    fn a_registered_root_that_will_not_open_is_not_adopted_as_derived() {
+        let home = Home::new("refused-anchor");
+        let anchor = home.repo("anchor", None);
+        let broken = home.repo("broken", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(&[anchor.clone(), broken.clone()]);
+        // One family, so the anchor's listing still runs while the sibling's registered open fails.
+        let checkouts = CheckoutSpy::default()
+            .family(&anchor, &family, false)
+            .family(&broken, &family, true)
+            .listing(
+                &family,
+                Listing::Linked(vec![anchor.clone(), broken.clone()]),
+            );
+        let spy = Spy::default();
+        let recording = spy.factory();
+        let open: OpenWatcher = Arc::new(move |options: &WatcherOptions| {
+            // Only the registered open of `broken` fails: a derived one for the same tree would
+            // succeed, which is what makes "never re-opened as derived" observable.
+            if options.registered && options.repo_root.ends_with("broken") {
+                return Err("no thread".to_owned());
+            }
+            recording(options)
+        });
+        let mut reconciler = Reconciler::new(home.path(), DEFAULT_REPO_DEFAULTS, open);
+        reconciler.checkouts = Arc::new(checkouts.clone());
+
+        let report = reconciler.tick();
+
+        assert_eq!(report.skipped, roots(&[&broken]));
+        assert_eq!(
+            opened_shapes(&spy),
+            shapes(&[(&anchor, 2_000, true, false)]),
+            "a refused registration is not re-opened as a derived watcher"
+        );
+    }
+
+    /// A derived checkout's own file sets its interval over the anchor's default and can opt it out
+    /// entirely; changing the interval later replaces exactly that watcher.
+    #[test]
+    fn a_derived_checkout_sets_its_own_interval_and_a_change_restarts_only_it() {
+        let home = Home::new("derived-retune");
+        let anchor = home.repo("anchor", Some(FULL_CONFIG_5000));
+        let tuned = home.repo("tuned", Some(FULL_CONFIG_4000));
+        let inherits = home.repo("inherits", None);
+        let paused = home.repo("paused", Some(PAUSED_CONFIG));
+        let family = home.path().join("shared-git-dir");
+        home.registry(std::slice::from_ref(&anchor));
+        let checkouts = CheckoutSpy::default()
+            .family(&anchor, &family, false)
+            .listing(
+                &family,
+                Listing::Linked(vec![tuned.clone(), inherits.clone(), paused.clone()]),
+            );
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        reconciler.tick();
+
+        assert_eq!(
+            opened_shapes(&spy),
+            shapes(&[
+                (&anchor, 5_000, true, false),
+                (&tuned, 4_000, false, true),
+                (&inherits, 5_000, false, true),
+            ]),
+            "the anchor's interval is the family default, the checkout's own file overrides it, and an opted-out checkout is never opened"
+        );
+        assert_eq!(checkouts.scans(), vec![family]);
+
+        fs::write(tuned.join(".sangkar").join("config.json"), FULL_CONFIG_3000)
+            .expect("a retuned derived config");
+        let retuned = reconciler.tick();
+
+        assert!(
+            retuned.started.is_empty() && retuned.stopped.is_empty(),
+            "no registered row changed: {retuned:?}"
+        );
+        assert_eq!(
+            spy.stop_counts(),
+            vec![0, 1, 0, 0],
+            "only the retuned derived watcher's first handle ended; the anchor, the untouched derived one and the replacement did not"
+        );
+        assert_eq!(spy.opened().len(), 4);
+        assert_eq!(spy.opened()[3].interval_ms, 3_000);
+        assert!(!spy.opened()[3].registered && spy.opened()[3].bootstrap_linked);
+    }
+
+    /// A listing that could not be read is not an empty one: one family's derived watchers survive
+    /// while they are still there and still watch, the other family's are removed by a listing that
+    /// answered with nothing, and no watcher is invented from a question nobody answered.
+    #[test]
+    fn a_failed_listing_retains_its_family_and_a_successful_empty_one_removes_it() {
+        let home = Home::new("partial");
+        let first = home.repo("first", None);
+        let second = home.repo("second", None);
+        let kept = home.repo("kept", None);
+        let removed = home.repo("removed", None);
+        let first_family = home.path().join("first-git-dir");
+        let second_family = home.path().join("second-git-dir");
+        home.registry(&[first.clone(), second.clone()]);
+        let checkouts = CheckoutSpy::default()
+            .family(&first, &first_family, false)
+            .family(&second, &second_family, false)
+            .listing(&first_family, Listing::Linked(vec![kept.clone()]))
+            .listing(&second_family, Listing::Linked(vec![removed.clone()]));
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+        reconciler.tick();
+
+        checkouts.set_listing(&first_family, Listing::Unreadable);
+        checkouts.set_listing(&second_family, Listing::Linked(Vec::new()));
+        let after = reconciler.tick();
+
+        assert_eq!(
+            spy.stop_counts(),
+            vec![0, 0, 0, 1],
+            "the retained checkout survived the failed listing, and the other family's empty answer ended its own"
+        );
+        assert_eq!(
+            spy.opened().len(),
+            4,
+            "a question nobody answered invents no candidate"
+        );
+        assert!(after.started.is_empty() && after.stopped.is_empty());
+
+        // Still failing, and now the derived tree itself is gone: a failed listing retains only what
+        // is independently still valid.
+        fs::remove_dir_all(&kept).expect("remove the retained checkout");
+        reconciler.tick();
+
+        assert_eq!(spy.stop_counts(), vec![0, 0, 1, 1]);
+        assert_eq!(
+            spy.opened().len(),
+            4,
+            "no candidate was invented, then or now"
+        );
+    }
+
+    /// A candidate a successful listing stops naming — or whose directory is gone — ends its
+    /// watcher, and the rest of the family keeps running.
+    #[test]
+    fn a_candidate_that_leaves_a_successful_listing_stops_its_watcher() {
+        let home = Home::new("unlisted");
+        let anchor = home.repo("anchor", None);
+        let stays = home.repo("stays", None);
+        let leaves = home.repo("leaves", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(std::slice::from_ref(&anchor));
+        let checkouts = CheckoutSpy::default()
+            .family(&anchor, &family, false)
+            .listing(
+                &family,
+                Listing::Linked(vec![stays.clone(), leaves.clone()]),
+            );
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+        reconciler.tick();
+
+        checkouts.set_listing(&family, Listing::Linked(vec![stays.clone()]));
+        reconciler.tick();
+
+        assert_eq!(
+            spy.stop_counts(),
+            vec![0, 0, 1],
+            "the checkout the listing dropped ended; the one it kept did not"
+        );
+        assert_eq!(
+            spy.opened().len(),
+            3,
+            "a checkout the listing still names is not restarted"
+        );
+
+        fs::remove_dir_all(&stays).expect("remove the kept checkout");
+        reconciler.tick();
+
+        assert_eq!(spy.stop_counts(), vec![0, 1, 1]);
+        assert_eq!(spy.opened().len(), 3);
+    }
+
+    /// A checkout that is both registered and linked is watched once, as registered, and still
+    /// carries the bootstrap: registering a linked checkout does not hide that it is one.
+    #[test]
+    fn a_registered_linked_checkout_is_watched_once_and_still_bootstraps() {
+        let home = Home::new("registered-linked");
+        let main = home.repo("main", None);
+        let linked = home.repo("linked", None);
+        let derived = home.repo("derived", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(&[main.clone(), linked.clone()]);
+        let checkouts = CheckoutSpy::default()
+            .family(&main, &family, false)
+            .family(&linked, &family, true)
+            .listing(
+                &family,
+                Listing::Linked(vec![linked.clone(), derived.clone()]),
+            );
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        reconciler.tick();
+
+        assert_eq!(
+            opened_shapes(&spy),
+            shapes(&[
+                (&main, 2_000, true, false),
+                (&linked, 2_000, true, true),
+                (&derived, 2_000, false, true),
+            ]),
+            "one open for the registered linked checkout, flagged registered and linked"
+        );
+        assert_eq!(checkouts.scans(), vec![family], "one family, one listing");
+    }
+
+    /// Derived membership is memory only: a pass that adopted two watchers still answers rows for the
+    /// registered roots alone, so nothing derived can reach the daemon's state file.
+    #[test]
+    fn derived_watchers_never_become_rows() {
+        let home = Home::new("derived-rows");
+        let anchor = home.repo("anchor", None);
+        let first = home.repo("first", None);
+        let second = home.repo("second", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(std::slice::from_ref(&anchor));
+        let checkouts = CheckoutSpy::default()
+            .family(&anchor, &family, false)
+            .listing(
+                &family,
+                Listing::Linked(vec![first.clone(), second.clone()]),
+            );
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        let report = reconciler.tick();
+
+        assert_eq!(
+            report.watched,
+            roots(&[&anchor]),
+            "a derived checkout is not a watched row"
+        );
+        assert_eq!(report.started, roots(&[&anchor]));
+        assert_eq!(
+            reconciler
+                .records()
+                .iter()
+                .map(|record| record.root.clone())
+                .collect::<Vec<String>>(),
+            roots(&[&anchor]),
+            "the rows a status reads name registered roots only"
+        );
+        assert_eq!(
+            reconciler.seen,
+            roots(&[&anchor]),
+            "and the pass memory names registered roots only"
+        );
+        assert_eq!(spy.opened().len(), 3, "while the adopted watchers are live");
+    }
+
+    /// A family whose registered checkout is not watched contributes nothing: the watched anchor is
+    /// what makes a derived checkout belong to the daemon at all, and without one no listing is even
+    /// asked for.
+    #[test]
+    fn a_family_without_a_watched_anchor_derives_nothing() {
+        let home = Home::new("no-anchor");
+        let paused = home.repo("paused", Some(PAUSED_CONFIG));
+        let derived = home.repo("derived", None);
+        let family = home.path().join("shared-git-dir");
+        home.registry(std::slice::from_ref(&paused));
+        let checkouts = CheckoutSpy::default()
+            .family(&paused, &family, false)
+            .listing(&family, Listing::Linked(vec![derived.clone()]));
+        let spy = Spy::default();
+        let mut reconciler = reconciler_with(&home, &spy, &checkouts);
+
+        let report = reconciler.tick();
+
+        assert_eq!(report.skipped, roots(&[&paused]));
+        assert!(spy.opened().is_empty(), "no anchor, no derived watcher");
+        assert!(checkouts.scans().is_empty(), "and no listing was asked for");
     }
 }

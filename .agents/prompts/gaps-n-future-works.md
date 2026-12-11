@@ -19,8 +19,8 @@ is quoted only here.
 One implementation: the nine-crate Rust workspace under `rust/`, shipped as two archives per release —
 `sangkar-<version>-x86_64-unknown-linux-gnu.tar.gz` and `sangkar-<version>-x86_64-pc-windows-msvc.zip`, which
 the root `install.sh` and `install.ps1` verify and install. The `rust-migration` plan is in its last phase —
-`ppm plan_status` is the state, not this file. What the tree carries: `cargo test --workspace` (1,218 passed,
-1 ignored, 77 suites), `cargo test -p sangkar-cli --test goldens` (60 goldens, 60 identical, none skipped),
+`ppm plan_status` is the state, not this file. What the tree carries: `cargo test --workspace` (1,324 passed,
+1 ignored, 78 suites), `cargo test -p sangkar-cli --test goldens` (60 goldens, 60 identical, none skipped),
 `cargo test -p sangkar-boundary` (8 tests), and the packaging checks — `sh -n install.sh`,
 `sh scripts/test-install.sh` (59 checks), the `install.ps1` parse check,
 `pwsh -NoProfile -File scripts/test-install.ps1` (57 checks), and the local asset-shape build, whose

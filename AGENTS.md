@@ -22,9 +22,14 @@ a single line, and `install.ps1` refuses every non-Windows one the same way.
 
 A call answers from one repository: `repo` selects among the registered ones by exact path or unique
 basename, and a path may also name a linked worktree of a registered checkout (same Git common
-directory), answered from its own graph without auto-registration or a watcher. A call that names
-none falls back to `--repo-root` or the tree autodetected from `cwd` — so no tool takes a `project`
-argument.
+directory), answered from its own graph — a call registers nothing and starts no watcher and no index
+run, even when the daemon is already watching that checkout. A call that names none falls back to
+`--repo-root` or the tree autodetected from `cwd` — so no tool takes a `project` argument.
+
+Reads never start a watcher. `sangkar index` and the `index` tool run one worker themselves; only
+`sangkar daemon run` watches anything, through the scheduler that admits one worker at a time over
+every registered tree it is told to watch and the verified linked checkouts it derives for that
+tree's Git family.
 
 ## Where to look
 
@@ -61,6 +66,6 @@ argument.
   `## Usage` (`### MCP & Skill`, `### CLI`), `## License`. Maintainer material
   belongs in `docs/maintainers.md`, not in a new top-level README section.
 - `rust/crates/sangkar-core/assets/INSTRUCTIONS.md` — the agent-facing text embedded as `INSTRUCTIONS_TEXT`;
-  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (5 858 bytes, 5 858 characters).
+  `rust/crates/sangkar-core/tests/instructions.rs` pins it byte for byte (6 971 bytes, 6 971 characters).
 
 Changing behaviour that a doc specifies means changing the doc in the same commit.

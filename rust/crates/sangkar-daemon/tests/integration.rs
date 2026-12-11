@@ -14,16 +14,20 @@
 //! directory under the temp dir, removed on drop. No pid is ever signalled: the only lock a case writes
 //! by hand is this process's own. No case needs a POSIX shell — the fake worker is this file's own
 //! binary, not a `#!/bin/sh` script — so the suite runs unchanged on a Windows host.
+//!
+//! The gate cases' worker is a second test in this file: it records when its hold began and ended, so
+//! "one child at a time" is asserted from the recorded interleaving rather than from a timing argument.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sangkar_core::errors::AppError;
 use sangkar_core::pidlock::{acquire_pid_lock, read_pid_lock, release_pid_lock};
@@ -49,6 +53,13 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The one test a spawned worker runs: `--exact` makes libtest skip the rest of this file, and the log
 /// path and the watcher's own arguments follow the `--` marker libtest stops parsing at.
 const WORKER_TEST: &str = "child_records_the_worker_arguments_it_was_given";
+
+/// The worker the gate cases spawn: the same binary and the same `--exact` rule, holding the slot for
+/// as long as its command line says and recording both ends of that hold.
+const SLOW_WORKER_TEST: &str = "child_holds_the_worker_slot_and_records_when_it_ran";
+
+/// Where the slow worker records its holds, in the home of the case that spawned it.
+const HOLD_LOG: &str = "hold-runs.log";
 
 // -------------------------------------------------------------------------------------------
 // The worker the watcher spawns: this test binary, one test selected.
@@ -81,6 +92,47 @@ fn child_records_the_worker_arguments_it_was_given() {
         .open(Path::new(log))
         .and_then(|mut file| file.write_all(recorded.as_bytes()))
         .expect("the worker records its run");
+    std::process::exit(0);
+}
+
+/// The worker the gate cases spawn: it records the tree and the moment it started, holds the slot for
+/// the milliseconds its command line names, records that it ended, and exits the way a published run
+/// does.
+///
+/// It is the observable the gate is asserted through: two children that ran together write a start
+/// line behind a start line, and a child that outlived a stop writes an end line after the daemon
+/// returned. In the parent's own run there is no `--` marker, or no hold behind the log, and this
+/// returns, exactly as the arguments case does.
+#[test]
+fn child_holds_the_worker_slot_and_records_when_it_ran() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let Some(marker) = args.iter().position(|arg| arg.to_str() == Some("--")) else {
+        return;
+    };
+    let Some(log) = args.get(marker + 1) else {
+        return;
+    };
+    let hold_ms = args
+        .get(marker + 2)
+        .and_then(|arg| arg.to_str())
+        .and_then(|hold| hold.parse::<u64>().ok());
+    let Some(hold_ms) = hold_ms else {
+        return;
+    };
+    let rest = &args[marker + 3..];
+    if rest.first().and_then(|arg| arg.to_str()) != Some("worker") {
+        return;
+    }
+    let Some(root) = rest
+        .iter()
+        .position(|arg| arg.to_str() == Some("--repo-root"))
+        .and_then(|at| rest.get(at + 1))
+    else {
+        return;
+    };
+    stamp(Path::new(log), "start", root);
+    thread::sleep(Duration::from_millis(hold_ms));
+    stamp(Path::new(log), "end", root);
     std::process::exit(0);
 }
 
@@ -275,6 +327,374 @@ fn a_run_watches_both_repositories_stops_one_and_status_json_reports_both() {
     assert!(
         !home.join("daemon.pid").exists(),
         "a clean stop removes the pid file"
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// The factory's gate: one child at a time across every watcher it opened.
+// -------------------------------------------------------------------------------------------
+/// How long the pair case's child holds its slot: long enough that two watchers polling the same
+/// one-second interval would overlap if nothing serialised them, short enough not to slow the suite.
+const PAIR_HOLD_MS: u64 = 600;
+
+/// How long the stop case's child holds its slot: the stop has to land while it is running and while
+/// the second watcher is parked on the gate, and the hold outlasts the case's own wait for the stop.
+const STOP_HOLD_MS: u64 = 3_000;
+
+/// How long the retune case's child holds its slot. Short: this case is about how many children a
+/// change and a retune produce, not about overlap, which the pair case asserts.
+const RETUNE_HOLD_MS: u64 = 300;
+
+/// The repository file the retune case writes: the same tree, asking for a longer poll.
+const RETUNED_CONFIG: &str = r#"{"watch":true,"watch_interval":2000,"telemetry":true}"#;
+
+/// Two watchers opened by one production factory never run two worker children at the same time.
+///
+/// Both trees are registered and no factory is injected, so both watchers come from
+/// `sangkar_daemon::reconcile::worker_watchers` — the factory production builds — and both ask it
+/// for a slot. Each child records its start and its end, so the proof is the recorded interleaving:
+/// a second child that began while the first was running wrote its start line behind the first's, and
+/// a start line behind a start line is exactly what [`assert_no_overlap`] refuses.
+#[test]
+fn two_watchers_of_one_factory_never_run_two_children_at_once() {
+    let home = TempHome::new("gate-pair");
+    let alpha = home.repo("alpha", Some(FAST_CONFIG));
+    let beta = home.repo("beta", Some(FAST_CONFIG));
+    home.registry(&[alpha.clone(), beta.clone()]);
+    bump(&alpha, 0);
+    bump(&beta, 0);
+
+    let reports: Arc<Mutex<Vec<ReconcileReport>>> = Arc::new(Mutex::new(Vec::new()));
+    let collector = Arc::clone(&reports);
+    let stop = Arc::new(Notify::new());
+    let run = DaemonRun::start(
+        ForegroundOptions {
+            home: home.path().to_path_buf(),
+            worker_cmd: home.slow_worker(PAIR_HOLD_MS),
+            interval_ms: Some(20),
+            on_tick: Some(Arc::new(move |report: &ReconcileReport| {
+                collector
+                    .lock()
+                    .expect("the report list")
+                    .push(report.clone());
+            })),
+            stop: Some(Arc::clone(&stop)),
+            ..ForegroundOptions::new(home.path().to_path_buf())
+        },
+        Arc::clone(&stop),
+    );
+
+    assert!(
+        wait_until(
+            || {
+                reports
+                    .lock()
+                    .expect("the report list")
+                    .iter()
+                    .any(|report| {
+                        report.started == vec![alpha.clone(), beta.clone()]
+                            && report.watched == vec![alpha.clone(), beta.clone()]
+                    })
+            },
+            PATIENCE
+        ),
+        "one production factory opened both watchers: {:?}",
+        reports.lock().expect("the report list").clone()
+    );
+
+    // The first poll only records a baseline, so a change has to land after it to earn a run; the
+    // bump repeats inside the probe so that at least one of them is certainly behind a baseline,
+    // which is this suite's existing way of not racing the baseline.
+    let mut generation = 1;
+    assert!(
+        wait_until(
+            || {
+                bump(&alpha, generation);
+                bump(&beta, generation);
+                generation += 1;
+                let recorded = holds(&home);
+                starts(&recorded, &alpha) > 0 && starts(&recorded, &beta) > 0
+            },
+            PATIENCE
+        ),
+        "both watchers ran a child: {:?}",
+        holds(&home)
+    );
+
+    assert_eq!(
+        run.finish_within(Duration::from_secs(10)),
+        0,
+        "the stop seam ends the loop cleanly"
+    );
+    // Read after the stop: a child the daemon killed on the way out writes no end, and that trailing
+    // start is the one unpaired line the recorder allows.
+    let recorded = holds(&home);
+    assert_no_overlap(&recorded);
+    assert!(
+        starts(&recorded, &alpha) > 0 && starts(&recorded, &beta) > 0,
+        "both trees were indexed through the one gate: {recorded:?}"
+    );
+}
+
+/// A stop while a child runs kills it, releases the slot only after the reap, and starts no successor.
+///
+/// The second watcher is the one that proves the release: its poll and debounce bring it to the same
+/// gate inside the first child's hold, so it is parked there when the stop arrives and must leave
+/// without spawning anything. Nothing is asserted about a child that can only be observed by waiting:
+/// the log is read after the daemon returned, and again past the end of the hold the killed child was
+/// inside, where a child nobody killed would have written its end.
+#[test]
+fn a_stop_during_a_run_kills_the_child_and_starts_no_successor() {
+    let home = TempHome::new("gate-stop");
+    let alpha = home.repo("alpha", Some(FAST_CONFIG));
+    let beta = home.repo("beta", Some(FAST_CONFIG));
+    home.registry(&[alpha.clone(), beta.clone()]);
+    bump(&alpha, 0);
+    bump(&beta, 0);
+
+    let stop = Arc::new(Notify::new());
+    let run = DaemonRun::start(
+        ForegroundOptions {
+            home: home.path().to_path_buf(),
+            worker_cmd: home.slow_worker(STOP_HOLD_MS),
+            interval_ms: Some(20),
+            stop: Some(Arc::clone(&stop)),
+            ..ForegroundOptions::new(home.path().to_path_buf())
+        },
+        Arc::clone(&stop),
+    );
+
+    let mut generation = 1;
+    assert!(
+        wait_until(
+            || {
+                bump(&alpha, generation);
+                bump(&beta, generation);
+                generation += 1;
+                !holds(&home).is_empty()
+            },
+            PATIENCE
+        ),
+        "one child is running: {:?}",
+        holds(&home)
+    );
+    // Inside the child's hold: long enough for the other watcher's poll and debounce to reach the
+    // gate and park there, short enough that the stop still lands before the hold ends.
+    thread::sleep(Duration::from_millis(1_500));
+    let running = holds(&home);
+    assert_eq!(
+        running.len(),
+        1,
+        "one child ran, and the gate kept the second watcher waiting: {running:?}"
+    );
+
+    assert_eq!(
+        run.finish_within(Duration::from_secs(10)),
+        0,
+        "the stop seam ends the loop cleanly"
+    );
+    assert_eq!(
+        holds(&home),
+        running,
+        "the child was killed before it could record its end"
+    );
+    // Past the end of the hold the killed child was inside: one that outlived the daemon would have
+    // recorded its end by now, and a watcher that did not leave the gate would have recorded a start.
+    thread::sleep(Duration::from_millis(STOP_HOLD_MS + 500));
+    assert_eq!(
+        holds(&home),
+        running,
+        "no child outlived the daemon and none started after the stop"
+    );
+    assert!(
+        !home.join("daemon.pid").exists(),
+        "a clean stop removes the pid file"
+    );
+
+    // The rows the daemon recorded: one per registered root, never one per child, and a stopped
+    // daemon says so.
+    let answer = run_cli(home.path(), &["status", "--json"], &home.fake_worker(), &[]);
+    assert_eq!(
+        answer.code, 1,
+        "a stopped daemon is not running: {answer:?}"
+    );
+    let status: Value = serde_json::from_str(&answer.stdout).expect("the DaemonStatus object");
+    assert_eq!(
+        status
+            .get("repositories")
+            .and_then(Value::as_array)
+            .map(|rows| rows
+                .iter()
+                .filter_map(|row| row.get("root").and_then(Value::as_str))
+                .collect::<Vec<&str>>()),
+        Some(vec![alpha.as_str(), beta.as_str()]),
+        "one row per registered root: {status}"
+    );
+    let recorded: Value = serde_json::from_str(
+        &fs::read_to_string(home.join("daemon.state.json")).expect("the daemon recorded its rows"),
+    )
+    .expect("the DaemonState object");
+    assert_eq!(
+        recorded
+            .get("repositories")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2),
+        "no run was recorded twice for one checkout: {recorded}"
+    );
+}
+
+/// A retune replaces one checkout's watcher, starts no second child for its tree, and leaves the other
+/// repository's watcher alone.
+///
+/// The case runs one change per tree first, so both counts start at one, then rewrites one repository's
+/// `watch_interval` and waits for the pass that reports a stop and a start for that root only. The
+/// second change is the duplicate hunt: a watcher that was not actually replaced is still behind a
+/// baseline that predates it, so it would spawn a second child for the same tree inside the window the
+/// case waits out at the end.
+#[test]
+fn a_retune_replaces_one_watcher_and_leaves_no_second_child_for_its_tree() {
+    let home = TempHome::new("gate-retune");
+    let alpha = home.repo("alpha", Some(FAST_CONFIG));
+    let beta = home.repo("beta", Some(FAST_CONFIG));
+    home.registry(&[alpha.clone(), beta.clone()]);
+    bump(&alpha, 0);
+    bump(&beta, 0);
+
+    let reports: Arc<Mutex<Vec<ReconcileReport>>> = Arc::new(Mutex::new(Vec::new()));
+    let collector = Arc::clone(&reports);
+    let stop = Arc::new(Notify::new());
+    let run = DaemonRun::start(
+        ForegroundOptions {
+            home: home.path().to_path_buf(),
+            worker_cmd: home.slow_worker(RETUNE_HOLD_MS),
+            interval_ms: Some(20),
+            on_tick: Some(Arc::new(move |report: &ReconcileReport| {
+                collector
+                    .lock()
+                    .expect("the report list")
+                    .push(report.clone());
+            })),
+            stop: Some(Arc::clone(&stop)),
+            ..ForegroundOptions::new(home.path().to_path_buf())
+        },
+        Arc::clone(&stop),
+    );
+
+    assert!(
+        wait_until(
+            || {
+                reports
+                    .lock()
+                    .expect("the report list")
+                    .iter()
+                    .any(|report| {
+                        report.started == vec![alpha.clone(), beta.clone()]
+                            && report.watched == vec![alpha.clone(), beta.clone()]
+                    })
+            },
+            PATIENCE
+        ),
+        "one factory opened both watchers: {:?}",
+        reports.lock().expect("the report list").clone()
+    );
+
+    // The first poll only records the baseline, and it lands one interval after the open: waiting past
+    // that makes the one bump per tree a change rather than the baseline itself, so each tree runs
+    // exactly once and both counts are exact from here on.
+    thread::sleep(Duration::from_millis(1_500));
+    bump(&alpha, 1);
+    bump(&beta, 1);
+    assert!(
+        wait_until(
+            || {
+                let recorded = holds(&home);
+                completed(&recorded, &alpha) >= 1 && completed(&recorded, &beta) >= 1
+            },
+            PATIENCE
+        ),
+        "each watcher ran its one child: {:?}",
+        holds(&home)
+    );
+
+    // The retune: a longer poll for one tree, which the pass turns into a stop and a start for that
+    // root and nothing else.
+    fs::write(
+        Path::new(&alpha).join(".sangkar").join("config.json"),
+        RETUNED_CONFIG,
+    )
+    .expect("the retuned repository file");
+    assert!(
+        wait_until(
+            || {
+                reports
+                    .lock()
+                    .expect("the report list")
+                    .iter()
+                    .any(|report| {
+                        report.stopped == vec![alpha.clone()]
+                            && report.started == vec![alpha.clone()]
+                    })
+            },
+            PATIENCE
+        ),
+        "the retune is one stop and one start for the retuned root: {:?}",
+        reports.lock().expect("the report list").clone()
+    );
+    let before = holds(&home);
+    assert_eq!(
+        completed(&before, &alpha),
+        1,
+        "the retune itself started no run: {before:?}"
+    );
+    assert_eq!(
+        completed(&before, &beta),
+        1,
+        "the untouched tree ran once: {before:?}"
+    );
+
+    // The retuned watcher now polls the 2000 ms it asks for, and its first poll is the baseline: wait
+    // past that poll, or the bump below would be adopted as the baseline instead of earning a run.
+    thread::sleep(Duration::from_millis(3_000));
+    bump(&alpha, 2);
+    assert!(
+        wait_until(|| completed(&holds(&home), &alpha) == 2, PATIENCE),
+        "the retuned watcher ran one child for the change: {:?}",
+        holds(&home)
+    );
+    // One interval plus the debounce of headroom: a replaced watcher that was left running is still
+    // behind a baseline that predates the change, so its second child for this tree starts in here.
+    thread::sleep(Duration::from_millis(2_500));
+    let after = holds(&home);
+    assert_eq!(
+        completed(&after, &alpha),
+        2,
+        "one child per change for one tree: {after:?}"
+    );
+    assert_eq!(
+        completed(&after, &beta),
+        1,
+        "the other repository's watcher was not restarted: {after:?}"
+    );
+    assert_no_overlap(&after);
+
+    let stopped: Vec<Vec<String>> = reports
+        .lock()
+        .expect("the report list")
+        .iter()
+        .map(|report| report.stopped.clone())
+        .filter(|stopped| !stopped.is_empty())
+        .collect();
+    assert_eq!(
+        stopped,
+        vec![vec![alpha.clone()]],
+        "only the retuned root was ever stopped"
+    );
+
+    assert_eq!(
+        run.finish_within(Duration::from_secs(10)),
+        0,
+        "the stop seam ends the loop cleanly"
     );
 }
 
@@ -896,6 +1316,22 @@ impl TempHome {
         write_registry(&self.0.join("sangkar.json"), &registry).expect("a registry");
     }
 
+    /// The slow worker's command line: this binary with [`SLOW_WORKER_TEST`] selected, then the log
+    /// and the hold in milliseconds behind the `--` marker. `sangkar-index` appends
+    /// `worker --repo-root … --data-dir …` behind them, exactly as it does for [`Self::fake_worker`],
+    /// so no script and no shell is involved either way.
+    fn slow_worker(&self, hold_ms: u64) -> Vec<OsString> {
+        let exe = std::env::current_exe().expect("the test binary's own path");
+        vec![
+            exe.into_os_string(),
+            OsString::from("--exact"),
+            OsString::from(SLOW_WORKER_TEST),
+            OsString::from("--"),
+            self.join(HOLD_LOG).into_os_string(),
+            OsString::from(hold_ms.to_string()),
+        ]
+    }
+
     /// The index worker command line: this binary with one test selected, the run log behind libtest's
     /// `--` marker and the `worker` word every run starts with ahead of the arguments `sangkar-index`
     /// appends. No script and no shell, so the same command line works on a Windows host.
@@ -941,6 +1377,21 @@ impl DaemonRun {
             .expect("a started run")
             .join()
             .expect("the daemon thread")
+    }
+
+    /// The same stop, bounded: the join runs on its own thread so a daemon that never returns — a
+    /// watcher still parked on the gate, a child nobody reaped — fails the case with a message instead
+    /// of hanging the suite. The answer is the exit code [`Self::finish`] reports.
+    fn finish_within(mut self, timeout: Duration) -> i32 {
+        self.stop.notify_one();
+        let handle = self.handle.take().expect("a started run");
+        let (answers, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = answers.send(handle.join().expect("the daemon thread"));
+        });
+        answer
+            .recv_timeout(timeout)
+            .unwrap_or_else(|_| panic!("the daemon returned within {timeout:?}"))
     }
 }
 
@@ -988,6 +1439,112 @@ fn index_runs(home: &TempHome) -> Vec<String> {
         |_| Vec::new(),
         |raw| raw.lines().map(str::to_owned).collect(),
     )
+}
+
+/// One half of a slow worker's hold: which end of it, the epoch milliseconds it was written at, and
+/// the tree the child was indexing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    /// `true` for the line written after the hold, `false` for the one written before it.
+    ended: bool,
+    at_ms: u128,
+    root: String,
+}
+
+impl Stamp {
+    /// One line of the slow worker's log, or `None` for anything that is not one. The tree is the
+    /// last field, so a root whose path contains a space still parses.
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.splitn(3, ' ');
+        let kind = fields.next()?;
+        let at_ms = fields.next()?.parse().ok()?;
+        let root = fields.next()?.to_owned();
+        Some(Self {
+            ended: kind == "end",
+            at_ms,
+            root,
+        })
+    }
+}
+
+/// Appends one half of a hold as one unbuffered append, so two children can never interleave inside a
+/// line, in the `start <ms> <root>` / `end <ms> <root>` order the cases parse.
+fn stamp(log: &Path, kind: &str, root: &OsStr) {
+    let at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let line = format!("{kind} {at_ms} {}\n", root.to_string_lossy());
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+        .expect("the worker records when it ran");
+}
+
+/// Every half of a hold recorded so far, in the order the children wrote them.
+fn holds(home: &TempHome) -> Vec<Stamp> {
+    fs::read_to_string(home.join(HOLD_LOG)).map_or_else(
+        |_| Vec::new(),
+        |raw| raw.lines().filter_map(Stamp::parse).collect(),
+    )
+}
+
+/// Children that started for `root`.
+fn starts(stamps: &[Stamp], root: &str) -> usize {
+    stamps
+        .iter()
+        .filter(|stamp| !stamp.ended && stamp.root == root)
+        .count()
+}
+
+/// Children that started and finished for `root`.
+fn completed(stamps: &[Stamp], root: &str) -> usize {
+    stamps
+        .iter()
+        .filter(|stamp| stamp.ended && stamp.root == root)
+        .count()
+}
+
+/// Asserts every recorded hold is one child at a time.
+///
+/// Two checks for one invariant: a start line written while another child was between its own start
+/// and its end is an overlap, and so are two completed holds whose recorded windows intersect. A
+/// trailing start with no end is allowed and is not an overlap — it is the child the daemon killed on
+/// its way out, and a child that failed to be killed would have written its end.
+fn assert_no_overlap(stamps: &[Stamp]) {
+    let mut runs: Vec<(String, u128, u128)> = Vec::new();
+    let mut live: Option<(String, u128)> = None;
+    for stamp in stamps {
+        if stamp.ended {
+            let (root, since) = live
+                .take()
+                .unwrap_or_else(|| panic!("an end line with no start before it: {stamps:?}"));
+            assert_eq!(
+                root, stamp.root,
+                "a hold ended for another tree: {stamps:?}"
+            );
+            assert!(
+                stamp.at_ms >= since,
+                "a hold ended before it began: {stamps:?}"
+            );
+            runs.push((root, since, stamp.at_ms));
+        } else {
+            assert!(
+                live.is_none(),
+                "two children were running at the same time: {stamps:?}"
+            );
+            live = Some((stamp.root.clone(), stamp.at_ms));
+        }
+    }
+    for (index, earlier) in runs.iter().enumerate() {
+        for later in &runs[index + 1..] {
+            assert!(
+                earlier.2 <= later.1,
+                "two holds overlapped: {earlier:?} and {later:?}"
+            );
+        }
+    }
 }
 
 /// Writes a parseable file into `root`, so the watcher's signature differs from its baseline. The
