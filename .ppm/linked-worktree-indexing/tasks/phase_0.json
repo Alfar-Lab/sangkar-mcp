@@ -166,9 +166,14 @@
         "steps": [],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test binary_smoke\nDone when: CLI repairs only independent eligible copies and existing status compatibility tests remain green."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T06:59:40Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T08:54:17Z",
+          "detail": "2 cases added: CLI repairs copied same-family graph in linked worktree (status fresh, worktree root, worktree-only symbol found, primary symbol absent, primary bytes+registry unchanged) and refuses foreign graph with --force (exit 1, bytes identical, no stage/lock). binary_smoke 10 passed (baseline 8); fmt clean."
+        }
+      ],
+      "updated_at": "2026-12-10T08:54:54Z"
     },
     {
       "id": "WT-007",
@@ -190,10 +195,10 @@
         "steps": [],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test worker && cargo test --locked -j 1 -p sangkar-cli --test binary_smoke --test index_gate\nDone when: all green and review confirms lock/ownership precede live writes."
       },
-      "status": "todo",
+      "status": "completed",
       "progress": [],
-      "updated_at": "2026-12-10T06:59:40Z"
+      "updated_at": "2026-12-10T09:03:09Z"
     }
   ],
-  "updated_at": "2026-12-10T08:02:32Z"
+  "updated_at": "2026-12-10T09:03:09Z"
 }

@@ -21,9 +21,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib worktrees\nDone when: only verified candidates appear and nonzero/listing failure is distinguishable from successful empty output."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:16:48Z",
+          "detail": "reconcile/worktrees.rs: list_linked(anchor,common) runs git -C anchor worktree list --porcelain -z (null stdin, GIT_* overrides removed), NUL-token parse, drops bare/prunable/absent/anchor/non-linked via linked_common_dir+same_path, dedups in order; Err on nonzero/broken framing. 14 tests; daemon lib 12->26 pass; fmt+clippy clean. Module pub (dormant pub(crate)=dead_code under -D warnings)."
+        }
+      ],
+      "updated_at": "2026-12-10T09:17:24Z"
     },
     {
       "id": "WT-102",
@@ -44,9 +49,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch\nDone when: waiting or canceled jobs do not count as spawns, and old un-gated watcher tests pass."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:11:48Z",
+          "detail": "Added WatchOptions::acquire gate (JobKind Bootstr/Refresh, WorkerPermit, AcquireWorker) in watch.rs: stop checked before+after grant, re-observe after grant, permit held to reap, counter/notice moved after admission. watch tests 12->19 pass (7 new, 6x stable); worker 18 pass; fmt+clippy -D warnings clean."
+        }
+      ],
+      "updated_at": "2026-12-10T09:17:41Z"
     },
     {
       "id": "WT-103",
@@ -69,9 +79,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib scheduler\nDone when: deterministic tests prove one slot, bounded pending per checkout, priority, and wakeup after drop/cancel."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:35:37Z",
+          "detail": "WT-103: scheduler.rs adds Scheduler (Clone/Default) + acquire matching AcquireWorker; one slot + (class,seq) queue on Mutex/Condvar, 25ms bounded waits, RAII permit, panic-safe ticket. 7 tests: 3x 7/7 green, lib 33/33 (base 26). check + clippy -D warnings clean; my files fmt-clean (package fmt blocked by WT-105 reconcile.rs). Duplicate and cancel-at-grant both decline."
+        }
+      ],
+      "updated_at": "2026-12-10T09:36:03Z"
     },
     {
       "id": "WT-104",
@@ -94,9 +109,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch\nDone when: unchanged cold worktree requests a bootstrap, a manual build suppresses redundant queued spawn, and locked/failed first builds can retry."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:10Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:41:00Z",
+          "detail": "bootstrap_linked (default false) + bootstrap_due intent: first tick probes inspect_destination, Missing/RepairCopy -> admit(Bootstrap), Owned/refused never spawn (refusal noted once via new on_note seam, re-probed), post-grant resample cancels redundant bootstrap; exits 1/75 retain intent. watch 28/28 x3 (+9 tests), worker 18/18, fmt+clippy clean."
+        }
+      ],
+      "updated_at": "2026-12-10T09:41:51Z"
     },
     {
       "id": "WT-105",
@@ -118,9 +138,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --lib reconcile\nDone when: policy changes stop exactly the affected watcher, derived rows never persist, ordinary registry tests remain green."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:35Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:41:03Z",
+          "detail": "WatcherOptions +registered/+bootstrap_linked; tick = registered decide/apply -> one scan per family (anchor interval default) -> derived apply -> removal. 9 new tests; 30/30 --lib reconcile, 42/42 --lib, fmt+clippy clean. Red-proved registered-not-readopted-as-derived guard."
+        }
+      ],
+      "updated_at": "2026-12-10T09:42:26Z"
     },
     {
       "id": "WT-106",
@@ -145,9 +170,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-daemon --test integration --test lifecycle\nDone when: factory/lifecycle tests pass and scheduler lifetime is exactly the production daemon factory, not per checkout."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:35Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T09:57:41Z",
+          "detail": "worker_watchers owns one Scheduler per factory; per-open AcquireWorker carries options.registered, WatchOptions gets acquire+bootstrap_linked, stale doc para rewritten. Added slow worker + 3 integration cases (pair non-overlap, stop kills child/no successor, retune one child/tree). Verify: integration 11/11 x3, lifecycle 17/17, lib 42/42, fmt+clippy -D warnings clean; unwired gate fails pair case."
+        }
+      ],
+      "updated_at": "2026-12-10T09:59:40Z"
     },
     {
       "id": "WT-107",
@@ -169,9 +199,14 @@
         ],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test worktree_daemon\nDone when: live daemon scenarios pass and cleanup leaves no process, registration or DB outside the fixture."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:00:35Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T10:59:41Z",
+          "detail": "WT-107 done: new tests/worktree_daemon.rs, 4 live tests (cold publish after ready, burst isolation via worker.published counts, copy repair, removal+Drop teardown). 3x 4/4 green ~19.9s; binary_smoke 10/10; fmt+clippy clean. Product race (not fixed): reader during first-build migration -> journal_mode=DELETE busy -> bootstrap_refused; harness waits for worker.published first."
+        }
+      ],
+      "updated_at": "2026-12-10T11:02:31Z"
     },
     {
       "id": "WT-108",
@@ -194,10 +229,10 @@
         "steps": [],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-index --test watch && cargo test --locked -j 1 -p sangkar-daemon && cargo test --locked -j 1 -p sangkar-cli --test worktree_daemon\nDone when: focused checks pass and native-Windows status is explicit."
       },
-      "status": "todo",
+      "status": "completed",
       "progress": [],
-      "updated_at": "2026-12-10T07:00:35Z"
+      "updated_at": "2026-12-10T11:20:05Z"
     }
   ],
-  "updated_at": "2026-12-10T07:00:35Z"
+  "updated_at": "2026-12-10T11:20:05Z"
 }

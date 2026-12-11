@@ -20,9 +20,14 @@
         "steps": [],
         "verify": "git diff --check -- README.md docs/my-product/INDEXING-PIPELINE.md docs/my-product/DATABASE.md CHANGELOG.md\nDone when: examples cover daemon-on/off and instructions never bypass ownership with --force."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:01:12Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T11:30:41Z",
+          "detail": "WT-201 docs done: README + INDEXING-PIPELINE §5 + DATABASE §5.1 + CHANGELOG entry cover derived watchers, bootstrap first build, one-slot queue, manual --no-register fallback, wrong-owner/repair policy. `git diff --check` silent exit=0. Verified vs reconcile.rs, scheduler.rs, watch.rs, ownership.rs, publish.rs."
+        }
+      ],
+      "updated_at": "2026-12-10T11:31:17Z"
     },
     {
       "id": "WT-202",
@@ -42,9 +47,14 @@
         "steps": [],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-core --test instructions && cargo test --locked -j 1 -p sangkar-cli --test mcp_surface\nDone when: operational docs agree, embedded instructions are pinned, and MCP shapes remain valid."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:01:12Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T11:26:13Z",
+          "detail": "WT-202: SKILL.md + INSTRUCTIONS.md now separate daemon bootstrap from non-indexing reads; TOOLS-SPEC §1.4 added read-side contract; pins 6971B/6971C. cargo test -p sangkar-core --test instructions: 13 passed. -p sangkar-cli --test mcp_surface: 27 passed. fmt clean, git diff --check clean. Unfixed (not owned): .agents/prompts/project-layout.md still says pinned at 5858 bytes."
+        }
+      ],
+      "updated_at": "2026-12-10T11:32:22Z"
     },
     {
       "id": "WT-203",
@@ -65,9 +75,14 @@
         "steps": [],
         "verify": "git diff --check -- AGENTS.md .agents/prompts/rules.md .agents/prompts/project-layout.md .agents/prompts/test-map.md docs/my-product/DESIGN.md\nDone when: docs name real modules/tests and describe same process ownership."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:01:12Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T11:25:26Z",
+          "detail": "Synced 5 docs (AGENTS.md, rules.md, project-layout.md, test-map.md, DESIGN.md): watcher scope now registered trees + verified in-memory linked checkouts, added ownership/scheduler/worktrees modules and test rows. Verified: git diff --check exit 0; every named module/test path + 5 cited test fns exist (test -f/grep). No cargo run."
+        }
+      ],
+      "updated_at": "2026-12-10T11:32:18Z"
     },
     {
       "id": "WT-204",
@@ -86,9 +101,14 @@
         "steps": [],
         "verify": "cd rust && cargo test --locked -j 1 -p sangkar-cli --test mcp_surface\nDone when: cold reads leave no graph and ready reads use only the linked graph."
       },
-      "status": "todo",
-      "progress": [],
-      "updated_at": "2026-12-10T07:01:12Z"
+      "status": "completed",
+      "progress": [
+        {
+          "time": "2026-12-10T11:47:14Z",
+          "detail": "WT-204: 3 cases added in mcp_surface.rs; suite 27->30 green x3; binary_smoke 10; fmt+clippy clean. Cold linked target: 2x status/search bootstrapping, absent-worker tripwire, no data dir/registry/primary write. CLI publish -> fresh+isolated both ways. Foreign copy -> wrong_project_db in-band, bytes unchanged, no family fallback (refusal names refused file's generation per route.rs)."
+        }
+      ],
+      "updated_at": "2026-12-10T11:47:39Z"
     },
     {
       "id": "WT-205",
@@ -108,10 +128,10 @@
         "steps": [],
         "verify": "cd rust && cargo fmt --all -- --check\ncd rust && cargo clippy --locked -j 1 --workspace --all-targets -- -D warnings\ncd rust && cargo test --locked -j 1 --workspace\ncd rust && cargo test --locked -j 1 -p sangkar-cli --test goldens\nsh -n install.sh\ngit diff --check\nDone when: all applicable gates pass; record Windows CI as a separate release condition if unavailable locally."
       },
-      "status": "todo",
+      "status": "completed",
       "progress": [],
-      "updated_at": "2026-12-10T07:01:12Z"
+      "updated_at": "2026-12-10T11:57:00Z"
     }
   ],
-  "updated_at": "2026-12-10T07:01:12Z"
+  "updated_at": "2026-12-10T11:57:00Z"
 }
