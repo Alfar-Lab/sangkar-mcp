@@ -113,7 +113,7 @@ schtasks /Query /TN Sangkar
 sangkar daemon status
 ```
 
-`0.13.0-beta.2` is the version this tag ships: it lives in `rust/Cargo.toml` under
+`0.13.0-beta.3` is the version this tag ships: it lives in `rust/Cargo.toml` under
 `[workspace.package]`, and the binary reports it during MCP initialization. Pin a release through the
 installer's version flag — `--version`, or `-Version` on Windows; the CLI has no flag that prints a
 version.
@@ -357,6 +357,48 @@ To pin a separate session to the worktree, use `--repo-root /work/app.feature` a
 `--data-dir /work/app.feature/.sangkar`. Sharing one data directory between checkouts causes
 `wrong_project_db`.
 
+**A registered checkout’s worktrees are built for you.** While the daemon runs, every repository
+family with at least one registered checkout that is watched and reachable is asked once by Git
+(`git worktree list --porcelain -z`), at the first watched anchor in registry order, which linked
+checkouts exist; each verified one is watched with its own `<checkout>/.sangkar` and its own graph.
+The set is adopted in memory — a derived checkout is never added to `sangkar.json` — so it ends with
+the daemon process. That checkout’s own `<checkout>/.sangkar/config.json` still decides its interval
+and `watch: false` there opts it out; a registered `watch: false` wins over the listing, and a family
+with no watched registered anchor derives nothing.
+
+**The first graph needs no edit.** A checkout the daemon adopts is asked for a run without waiting
+for an edit: on its first observation a missing graph, or a private copy of a same-family checkout’s
+graph that may be repaired, is built immediately. A graph that checkout already owns is left
+untouched, and a graph it cannot prove it may write is refused with one note on stderr and no run at
+all — a change noticed meanwhile does not turn the refusal into a refresh. The daemon runs one index
+child at a time across every checkout it watches, registered refreshes first and then arrival order;
+nothing is preempted, and a queued job is dropped rather than left hanging when the daemon stops.
+
+With the daemon stopped, or automation unavailable, the checkout stays cold — `bootstrapping` until
+something builds it, because a read never indexes:
+
+```sh
+# daemon on: the checkout is watched, and its first graph is built for you
+sangkar status --repo-root /work/app.feature --json
+
+# daemon off, or a daemon that cannot cover this checkout: build its own graph
+sangkar index --repo-root /work/app.feature --no-register
+sangkar status --repo-root /work/app.feature --json
+```
+
+`--no-register` leaves the worktree out of `sangkar.json`; dropping it registers the tree after a
+successful run. `sangkar index` spawns the same worker the daemon does, so both paths meet the same
+ownership checks.
+
+**Never share a graph between checkouts, and never delete one.** A data dir belongs to the checkout
+whose canonical directory it is. Only a private copy of a same-family checkout’s graph is repaired
+automatically, and that repair rebuilds every row from *this* checkout’s tree into a new file and
+renames it over the copy — the copy is never migrated from, seeded from, mutated or deleted first. A
+foreign or shared graph, a link or a hard link where a plain file belongs, an unsealed header and a
+newer schema are all refused and left exactly as they were, `--force` included (`wrong_project_db`
+naming the owner for the ownership cases). The way out is `--data-dir` pointing at a fresh private
+directory inside the checkout.
+
 `agent/SKILL.md` is a portable [Agent Skills](https://agentskills.io/specification) skill telling an
 agent which tool to call, in what order, and how to read the envelope it gets back. `agent/install.sh`
 symlinks it into the skill directories of Claude Code, Codex, OpenCode and Pi (`--scope project`
@@ -387,6 +429,7 @@ sangkar <tool> [arguments] [global flags] — the name is the first token that i
 | `sangkar trace 'db.write' --depth 1 --direction out` | Callees of one symbol, one hop. |
 | `sangkar impact` | What the working-tree diff reaches. |
 | `sangkar index --mode fast --force` | Force a fast re-index. |
+| `sangkar index --repo-root /work/app.feature --no-register` | Build one linked worktree’s own graph, without adding it to the registry. |
 | `sangkar repo add .` / `sangkar daemon start` | Register this tree, then start the daemon that watches it. |
 | `sangkar trace --help` | `trace`'s own usage, exit 0. |
 
